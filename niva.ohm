@@ -4,9 +4,26 @@ Niva {
   // STATEMENTS
   statements = 
     | returnStatement dot?  -- returnStatement
+    | typeDeclaration dot? -- typeDeclarationStatement
+    | methodDeclaration dot? -- methodDeclarationStatement
   	| expression (dot statements)? -- expressionStatement
 
 
+
+  // TYPE DECLARATION
+	typeDeclaration = "type" spaces untypedIdentifier spaces "=" spaces typedProperties
+    typedProperties = typedProperty (spaces "," spaces typedProperty)*
+    typedProperty = untypedIdentifier ":" spaces untypedIdentifier
+    
+  // METHOD DECLARATION
+  
+  methodDeclaration = untypedIdentifier keywordMethodDeclarationArgs spaces "=" spaces blockConstructor
+  
+  // min: x::int max: y::int from: z
+  keywordMethodDeclarationArgs = spaces keywordMethodDeclarationArg ( spaces keywordMethodDeclarationArg spaces )+
+  keywordMethodDeclarationArg = untypedIdentifier ":" spaces identifier 
+  
+  
   // EXPRESSION
   expression = assignment | basicExpression
   
@@ -45,8 +62,9 @@ Niva {
   
   // BLOCKS
   blockConstructor = "[" spaces blockBody spaces "]"
-  blockBody = (blockArgument* "|")? 
-  blockArgument = ":" identifier spaces
+  blockBody = (blockArgument* "|")? spaces statements? 
+  // blockArgument = ":" identifier spaces
+  blockArgument = identifier spaces
   
   // STATEMENT
   // ReturnStatement
@@ -54,7 +72,11 @@ Niva {
      
   // IDENTEFIER
   
-  identifier (an identifier) = ~reservedWord identifierName
+  identifier = typedIdentifier | untypedIdentifier
+  untypedIdentifier = ~reservedWord identifierName
+  type = untypedIdentifier
+  typedIdentifier = untypedIdentifier "::" type
+  
   identifierName = identifierStart identifierPart*
   identifierStart = letter | "$" | "_"
   identifierPart = identifierStart | letter
