@@ -1,0 +1,11 @@
+type Box x: T y: G
+type Xob box: Box(T, G) box2: Box(Q, W)
+
+box =  Box x: 1 y: "sas"
+box2 = Box x: "sus" y: 2
+boxInXob = Xob box: box box2: box2
+
+boxInXob box x echo
+boxInXob box y echo
+boxInXob box2 x echo
+boxInXob box2 y echo

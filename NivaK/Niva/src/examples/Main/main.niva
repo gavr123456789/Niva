@@ -1,19 +1,11 @@
-type HyperCube x: Int y: Int z: Int
+type Box x: T y: G
+type Xob box: Box(T, G) box2: Box(Q, W)
 
-cube = HyperCube x: 1
+box =  Box x: 1 y: "sas"
+box2 = Box x: "sus" y: 2
+boxInXob = Xob box: box box2: box2
 
-1 to: 2 do: [ it echo ]
-2 downTo: 1 do: [ it echo ]
-
-
-mut x = 2
-"whileTrue" echo
-[x > 0] whileTrue: [
-    x echo
-    x <- x dec
-]
-"whileFalse" echo
-[x == 7] whileFalse: [
-    x echo
-    x <- x inc
-]
+boxInXob box x echo
+boxInXob box y echo
+boxInXob box2 x echo
+boxInXob box2 y echo
