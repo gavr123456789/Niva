@@ -1,0 +1,10 @@
+type Box x: T
+
+Int box::Box::Int = [
+  (box x + this) echo
+]
+
+box = Box x: 40
+
+2 box: box
+

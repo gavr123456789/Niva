@@ -1,11 +1,10 @@
-type Box x: T y: G
-type Xob box: Box(T, G) box2: Box(Q, W)
+type Box x: T
 
-box =  Box x: 1 y: "sas"
-box2 = Box x: "sus" y: 2
-boxInXob = Xob box: box box2: box2
+Int box::Box::Int = [
+  (box x + this) echo
+]
 
-boxInXob box x echo
-boxInXob box y echo
-boxInXob box2 x echo
-boxInXob box2 y echo
+box = Box x: 40
+
+2 box: box
+
