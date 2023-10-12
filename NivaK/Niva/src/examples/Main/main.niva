@@ -1,8 +1,9 @@
-Wallet something = [
-    "wallet" echo
-]
-person = Person name: "sas"
-person buy
-type Person name: String
+union Shape area: Int =
+    | Rectangle => width: Int height: Int
+    | Circle    => radius: Int
 
-
+x = Rectangle width: 1 height: 41 area: 5
+x height echo
+x width echo
+x area echo
+"Hello tagged unions!" echo
