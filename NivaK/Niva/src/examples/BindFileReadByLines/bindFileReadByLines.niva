@@ -1,0 +1,34 @@
+
+Bind package: "java.io" content: [
+    type File pathname: String
+    File exists -> Boolean = []
+    File readText -> String
+] getters: [
+    File absoluteFile -> File = []
+    File absolutePath -> String = []
+    File canonicalPath -> String = []
+    File isDirectory -> String = []
+]
+
+Bind package: "kotlin.text" content: [
+    String split::String -> List::String = []
+]
+
+strings = "a.b" split: "."
+//> [a, b]
+> strings
+
+x = File pathname: "sas.txt"
+//> true
+>x exists
+| x exists not => ^
+
+text = x readText
+
+lines = (text split: "\n") dropLast: 1
+
+lines forEach: [ line ->
+    r = line split: " "
+    first = r get: 0
+    second = r get: 1
+]

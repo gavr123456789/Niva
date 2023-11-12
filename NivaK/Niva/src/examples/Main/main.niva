@@ -1,21 +1,33 @@
 
-
-MutableList::Int bubble = [
-    array = this
-    0 to: array count do: [ i ->
-        0 to: array count - 2 - i do: [ j ->
-            curr = array get: j
-            next = array get: j + 1
-            | curr > next => [
-                temp = curr
-                array at: j put: next
-                array at: j + 1 put: temp
-            ]
-        ]
-    ]
+Bind package: "java.io" content: [
+    type File pathname: String
+    File exists -> Boolean = []
+    File readText -> String
+] getters: [
+    File absoluteFile -> File = []
+    File absolutePath -> String = []
+    File canonicalPath -> String = []
+    File isDirectory -> String = []
 ]
 
-list = {3 2 1}
-list bubble
-//> [1, 2, 3]
-> list
+Bind package: "kotlin.text" content: [
+    String split::String -> List::String = []
+]
+
+x = File pathname: "sas.txt"
+//> true
+>x exists
+| x exists not => ^
+
+text = x readText
+lines = (text split: "\n") dropLast: 1
+
+lines forEach: [ line ->
+    r = line split: " "
+    first = r get: 0
+    second = r get: 1
+//> monday, tuesday, wednesday, thursday, friday
+    >10 first
+//> 5, 3, 7, 6, 8
+    >10 second
+]
