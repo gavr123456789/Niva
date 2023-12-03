@@ -1,34 +1,54 @@
-
-//type Person name: String
-//
-//x = Person name: "sas"
-
-union Hat =
-| TopHat
-| Bowler
-| Fedora
-
-union LoggedIn hat: Hat =
-| Admin
-| Moder
-| Usual
-
-union User hat: Hat =
-| LoggedIn
-| Guest
+program = "++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++."
 
 
+mut ip = 0
+mut buf::MutableList::Int = {}
+mut ptr = 0
 
-user = Moder hat: TopHat
-user hat echo
 
+[ip == program count] whileFalse: [
+  char = program get: ip
+  | buf count dec < ptr => buf add: 0
+  bufAtPtr = buf get: ptr
 
-//sealed class Hat()
-//class TopHat() : Hat()
-//class Bowler() : Hat()
-//class Fedora() : Hat()
-//
-//sealed class User(var hat: Hat)
-//sealed class LoggedIn(var name: String, hat: Hat) : User(hat)
-//class Admin(name: String, hat: Hat): LoggedIn(name, hat)
-//class Guest(hat: Hat) : User(hat)
+  | char
+  | '>' => ptr <- ptr inc
+  | '<' => ptr <- ptr dec
+  | '+' => buf at: ptr put: bufAtPtr inc
+  | '-' => buf at: ptr put: bufAtPtr dec
+  | '.' => ((buf viewFrom: ptr to: ptr inc) get: 0) toChar echonnl
+  | ',' => "readln needed" echo
+  | '[' =>
+    | bufAtPtr == 0 => [
+      ip <- ip inc
+      mut layer = 0
+      [layer == 0 && ((program get: ip) == ']')] whileFalse: [
+        char = program get: ip
+        | char
+        | '[' => layer <- layer inc
+        | ']' => layer <- layer dec
+
+        ip <- ip inc
+      ]
+    ]
+
+  | ']' =>
+    | bufAtPtr == 0 => [
+      // exit loop
+    ]
+    |=> [
+      ip <- ip dec
+      mut layer = 0
+      [layer == 0 && ((program get: ip) == '[')] whileFalse: [
+        char = program get: ip
+        | char
+        | '[' => layer <- layer dec
+        | ']' => layer <- layer inc
+
+        ip <- ip dec
+      ]
+    ]
+
+  ip <- ip inc
+]
+
