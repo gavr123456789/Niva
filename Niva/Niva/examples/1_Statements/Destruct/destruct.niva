@@ -1,0 +1,8 @@
+type Person name: String age: Int
+
+person = Person name: "Alice" age: 24
+
+{name age} = person
+
+name echo
+age echo
