@@ -1,34 +1,34 @@
+type Pair
+    x: T
+    y: G
 
-errordomain MyError =
-| Error1 text: String
-| Error2 code: Int
-
-Int sas2 -> Int! = [
-    x = Error2 code: 42
-    x throw
-    ^ this != 0 => x throw |=> 1
-]
-
-Int sas -> Int!Error1 = [
-    x = Error1 text: "Important error information ^_^"
-    x throw
-    ^ this != 0 => x throw |=> 1
-]
-
-Int sus -> Int = [
-
-    y = 1 sas ifError: [
-        "got some error!!!" echo
-        | it
-        | Error1 => it text echo
-        42
+Pair(MutableList::T, MutableList::T) forEach: block::[T, T -> Unit] = [
+    iterate = [x::MutableList::T, y::MutableList::T ->
+        x forEachIndexed: [ i, first ->
+            second = y at: i
+            block T: first T: second
+        ]
     ]
-    y echo
-    ^3
+    x count < y count
+        ifTrue:  [iterate x: x y: y]
+        ifFalse: [iterate x: y y: x]
 ]
 
-Int sus2 -> Int! = [
-    ^5 sus
+list1 = {1 2 3 4}
+list2 = {5 6 7}
+
+Pair x: list1 y: list2 |> forEach: [a, b ->
+    "$a + $b = ${a + b}" echo
 ]
 
-1 sus
+
+MutableList::T forEachBreak::[T -> Boolean] -> Unit = [
+ this forEach: [
+   forEachBreak T: it |> not => ^
+ ]
+]
+
+{1 2 3} forEachBreak: [
+    it echo
+    false
+]
