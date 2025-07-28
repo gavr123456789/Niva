@@ -1,5 +1,31 @@
-union Color t: T = ^Green
-union Green t: T = LightGreen | DarkGreen
+Red::Type printX = [
+    x echo
+]
 
-type Sas = Color::Unit
+type Type name: String
+
+union Statement =
+| ^Expr
+| Declaration
+
+union Expr t: T =
+| Red x: Int later: Expr::T
+| Blue y: Int
+
+type TypedExpr = Expr::Type
+type UntypedExpr = Expr::Unit
+type Later
+//Int x::Statement = [
+//
+//  | x
+//  | Red => []
+//  | Blue => []
+//  | Declaration => []
+//]
+//
+//TypedExpr printType = [
+//    this t name echo
+//]
+
+
 
