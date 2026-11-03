@@ -230,6 +230,18 @@ Test cljBabashkaTargetRunsGeneratedProgram = [
   io deleteRecursively path: root
 ]
 
+Test cljJoltTargetEmitsPortableProgram = [
+  fileMain = "type Person name: String\np = Person name: \"Ada\"\np name"
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  output = CljBackend fullOutputFromIrModuleForTarget: (result toIrModule)
+    debug: false mode: CljEmitMode.Program target: CljTarget.Jolt
+  Assert that: output target equals: CljTarget.Jolt
+  Assert that: (output legacyMainShim contains: ":gen-class") equals: false
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
+  Assert that: (main contains: ":gen-class") equals: false
+]
+
 Test cljManifestIsDeterministicAndUnchangedShapeIsCompatible = [
   sources = #{
     "model" "type Person name: String"

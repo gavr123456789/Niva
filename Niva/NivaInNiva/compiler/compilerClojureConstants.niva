@@ -4,6 +4,11 @@ constructor CompilerConstants cljProjectDepsSource -> String = "{:paths [\"gener
 constructor CompilerConstants cljPlainDepsSource -> String = "{:paths [\"generated\" \".\"]}\n"
 
 // host deps come from bind files as coord and edn value pairs
+constructor CompilerConstants joltDepsSource(hostDeps): List(String) -> String = [
+  parts::mut List(String) = {"io.github.jolt-lang/jolt-crypto {:git/url \"https://github.com/jolt-lang/crypto\" :git/sha \"e6981b853adc543120b785a0c29b6d7d6a10f0fe\"}"}!
+  hostDeps forEach: [parts add: it]
+  ^ "{:paths [\"generated\" \".\"] :deps {" + (parts joinWith: " ") + "}}\n"
+]
 constructor CompilerConstants cljDepsSource(hostDeps): List(String) hotReload: Bool -> String = [
   parts::mut List(String) = {}!
   hotReload ifTrue: [parts add: "io.github.tonsky/clj-reload {:mvn/version \"1.0.0\"}"]
@@ -21,8 +26,7 @@ constructor CompilerConstants nivaCoreSource -> String = """
 (ns niva.core
   (:refer-clojure :exclude [filter first last random reduce replace])
   (:require [clojure.string :as str] [clojure.pprint :refer [pprint]])
-  (:import [java.util ArrayList Collections]
-           [java.lang Character StringBuilder]))
+  (:import [java.lang Character StringBuilder]))
 
 ;; (defrecord Unit [])
 ;; (def UnitInstance (->Unit))
@@ -287,7 +291,7 @@ constructor CompilerConstants nivaCoreSource -> String = """
        v)
 
      (boolean? v)
-     (Boolean/toString v)
+     (str v)
 
      :else
      (str v))))
@@ -439,7 +443,7 @@ constructor CompilerConstants nivaCoreSource -> String = """
 
 ;; Bool
 
-(defn Bool__toString [s] (Boolean/toString s))
+(defn Bool__toString [s] (str s))
 (defn Bool__not [s] (not s))
 (defn Bool__isTrue [s] s)
 (defn Bool__isFalse [s] (not s))
@@ -516,9 +520,7 @@ constructor CompilerConstants nivaCoreSource -> String = """
 (defn List__toList [s] (vec s))
 
 (defn List__shuffled [s]
-  (let [copy (ArrayList. s)]
-    (Collections/shuffle copy)
-    (vec copy)))
+  (vec (shuffle s)))
 
 (defn List__isEmpty [s] (empty? s))
 (defn List__isNotEmpty [s] (not (empty? s)))
