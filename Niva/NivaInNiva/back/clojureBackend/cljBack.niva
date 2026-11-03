@@ -17,7 +17,7 @@ CljOutput legacyMainShim -> String = [
 ]
 
 enum CljEmitMode = Program | Repl | ReplWatch | HotReload
-enum CljTarget = Jvm | Bb
+enum CljTarget = Jvm | Bb | Jolt
 
 type CljContext
   imports: mut Set(String)

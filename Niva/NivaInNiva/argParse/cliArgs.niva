@@ -18,6 +18,7 @@ String compilerRuntimeFromCli -> CompilerRuntime? =
   | true
   | this == "jvm" => CompilerRuntime.Jvm
   | this == "bb" => CompilerRuntime.Bb
+  | this == "jolt" => CompilerRuntime.Jolt
   |=> null
 
 String compilerTargetFromCli -> CompilerTarget? =
@@ -26,6 +27,7 @@ String compilerTargetFromCli -> CompilerTarget? =
   | this == "bb" => CompilerTarget.Bb
   | this == "go" => CompilerTarget.Go
   | this == "ixgo" => CompilerTarget.Ixgo
+  | this == "jolt" => CompilerTarget.Jolt
   |=> null
 
 constructor ArgsParsed help = ArgsParsed path: null option: CompilerOption.Help
@@ -56,9 +58,9 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
         --repl-line=N — with build --repl emit entry expressions starting at source line N
         --native — compile a Clojure build to a native executable with GraalVM native-image
         --incremental — opt in to a persistent compiler session
-        --runtime=jvm|bb — select the Clojure runtime for run/watch
+        --runtime=jvm|bb|jolt — select the Clojure runtime for run/watch
         --args="..." — extra space-separated arguments for the delegated runtime
-        --target=jvm|bb|go|ixgo — select the Clojure output target or the Go toolchain
+        --target=jvm|bb|jolt|go|ixgo — select the Clojure output target or the Go toolchain
         --verbose
         --help
     """ trimIndent
@@ -198,6 +200,17 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   goTarget = (target == CompilerTarget.Go) || (target == CompilerTarget.Ixgo)
   goTarget ifTrue: [backend <- CompilerBackend.Go]
 
+  // a jolt target or runtime selects the clojure backend
+  target == CompilerTarget.Jolt ifTrue: [
+    backend <- CompilerBackend.Clj
+    runtime <- CompilerRuntime.Jolt
+    runtimeExplicit <- true
+  ]
+  runtime == CompilerRuntime.Jolt ifTrue: [
+    backend <- CompilerBackend.Clj
+    target <- CompilerTarget.Jolt
+  ]
+
   // a repl run is a watched niva session so edits recompile into the live session
   replWatch = (option == CompilerOption.Run) && repl && (backend == CompilerBackend.Clj)
   replSession = repl && ((option == CompilerOption.Run) || (option == CompilerOption.Watch)) &&
@@ -215,5 +228,5 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
 
 enum CompilerOption = Run | Build | Watch | Ir | Daemon | RunTests | Info | InfoFull | Help
 enum CompilerBackend = Go  | Clj | Lsp
-enum CompilerRuntime = Jvm | Bb
-enum CompilerTarget = Jvm | Bb | Go | Ixgo
+enum CompilerRuntime = Jvm | Bb | Jolt
+enum CompilerTarget = Jvm | Bb | Go | Ixgo | Jolt

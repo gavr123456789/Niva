@@ -321,7 +321,11 @@ type CljGenerationResult
 constructor CljGenerationResult notPublished -> CljGenerationResult =
   CljGenerationResult generationId: "" published: false generatedRoot: "" manifestPath: ""
 
-CljOutput publishTo(root): String withIO(io): IO_Container hotReload: Bool -> CljGenerationResult = [
+CljOutput publishTo(root): String withIO(io): IO_Container hotReload: Bool -> CljGenerationResult =
+  this publishTo: root withIO: io :hotReload target: CljTarget.Jvm
+
+CljOutput publishTo(root): String withIO(io): IO_Container hotReload: Bool
+    target: CljTarget -> CljGenerationResult = [
   generationId = (System currentTimeMillis toString) + "-" + (System nanoTime toString)
   stagingRoot = root + "/staging/" + generationId
   stagingGenerated = stagingRoot + "/generated"
@@ -345,9 +349,11 @@ CljOutput publishTo(root): String withIO(io): IO_Container hotReload: Bool -> Cl
 
   io writeFile file: stagingManifest content: manifest edn
   io writeFile file: stagingShim content: this legacyMainShim
-  depsContent = CompilerConstants cljDepsSource: (this hostDeps) hotReload: hotReload
+  depsContent = target == CljTarget.Jolt
+    ifTrue: [CompilerConstants joltDepsSource: (this hostDeps)]
+    ifFalse: [CompilerConstants cljDepsSource: (this hostDeps) hotReload: hotReload]
   needsPublishedDeps = io cljDepsFileNeedsWrite: publishedDeps
-  needsPublishedBbDeps = io cljDepsFileNeedsWrite: publishedBbDeps
+  needsPublishedBbDeps = (target != CljTarget.Jolt) && (io cljDepsFileNeedsWrite: publishedBbDeps)
   needsPublishedDeps ifTrue: [
     io writeFile file: stagingDeps content: depsContent
   ]
@@ -411,9 +417,10 @@ constructor NivaCompiler [
 
         argsParsed = ArgParser :args
         {option path backend runtime target debug repl replLine nativeBuild runtimeArgs} = argsParsed
-        cljTarget = target == CompilerTarget.Bb
-          ifTrue: [CljTarget.Bb]
-          ifFalse: [CljTarget.Jvm]
+        cljTarget = | target
+          | CompilerTarget.Bb => CljTarget.Bb
+          | CompilerTarget.Jolt => CljTarget.Jolt
+          |=> CljTarget.Jvm
         // the Go backend runs either as a native binary (go) or interpreted (ixgo)
         goInterprets = target == CompilerTarget.Ixgo
 
@@ -434,7 +441,12 @@ constructor NivaCompiler [
         option == CompilerOption.Watch ifTrue: [
           backend != CompilerBackend.Clj
             ifTrue: [TO DO: "watch is only supported for the Clojure backend"]
-          repl && (runtime != CompilerRuntime.Jvm)
+          target == CompilerTarget.Jolt
+            ifTrue: [
+              repl ifTrue: [TO DO: "jolt repl is not supported yet"]
+              (repl not) ifTrue: [TO DO: "jolt watch is not supported yet"]
+            ]
+          repl && (runtime != CompilerRuntime.Jvm) && (runtime != CompilerRuntime.Jolt)
             ifTrue: [TO DO: "--repl requires --runtime=jvm"]
         ]
 
@@ -481,7 +493,7 @@ constructor NivaCompiler [
             ] ifFalse: [
               output = CljBackend fullOutputFromIrModuleForTarget: irModule
                 :debug :mode target: cljTarget
-              output publishTo: realCljPath withIO: io hotReload: false
+              output publishTo: realCljPath withIO: io hotReload: false target: cljTarget
               ()
             ]
         ]
@@ -735,6 +747,15 @@ constructor NivaCompiler [
                     io runProgramFromPath path: realCljPath args: cljRunArgs
                     ()
                   ] ifFalse: [
+                    runtime == CompilerRuntime.Jolt ifTrue: [
+                      joltReplExpr = "(do (load-file \"main.clj\") (in-ns (quote " + replNamespace +
+                        ")) (clojure.main/repl :prompt (fn [])))"
+                      cljRunArgs = repl
+                        ifTrue: [{"jolt"} + runtimeArgs + {"-e" joltReplExpr}]
+                        ifFalse: [{"jolt"} + runtimeArgs + {"-M" "-m" "main"}]
+                      io runProgramFromPath path: realCljPath args: cljRunArgs
+                      ()
+                    ] ifFalse: [
                     repl ifTrue: [
                       // babashka always opens its repl in `user`, so load the
                       // module and refer its vars into `user` via an init file
@@ -748,6 +769,7 @@ constructor NivaCompiler [
                       io runProgram args: {"bb" "-cp" (generatedPath + ":" + realCljPath) "-m" "main" }
                       ()
                     ]
+                    ]
                   ]
 
                   t7 = measureTimeFrom from: t6 text: "run binary"
@@ -755,6 +777,14 @@ constructor NivaCompiler [
                 option == CompilerOption.Build ifTrue: [
                   // REPL builds intentionally only emit a loadable Clojure module.
                   repl ifFalse: [
+                    cljTarget == CljTarget.Jolt ifTrue: [
+                      buildArgs = {"jolt" "build" "-m" "main" "-o" "niva_jolt"} + runtimeArgs
+                      buildResult = io runProgramFromPath path: realCljPath args: buildArgs
+                      buildResult != 0 ifTrue: [
+                        TO DO: "Jolt build failed"
+                        ()
+                      ]
+                    ] ifFalse: [
                     nativeBuild ifTrue: [
                       nativeImageVersionResult = io runProgram args: {"sh" "-c" "native-image --version"}
                       nativeImageVersionResult != 0 ifTrue: [
@@ -794,6 +824,7 @@ constructor NivaCompiler [
                         TO DO: "Babashka failed to build main.jar"
                         ()
                       ]
+                    ]
                     ]
                   ]
                 ]

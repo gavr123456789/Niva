@@ -59,6 +59,20 @@ Test cliArgsCljTargetKeepsCljBackend = [
   Assert that: result target equals: CompilerTarget.Bb
 ]
 
+Test cliArgsJoltTargetSelectsCljBackendAndRuntime = [
+  result = ArgParser args: {"run" "main.niva" "--target=jolt"} toList
+  Assert that: result backend equals: CompilerBackend.Clj
+  Assert that: result runtime equals: CompilerRuntime.Jolt
+  Assert that: result target equals: CompilerTarget.Jolt
+]
+
+Test cliArgsJoltRuntimeSetsTarget = [
+  result = ArgParser args: {"build" "main.niva" "--runtime=jolt"} toList
+  Assert that: result backend equals: CompilerBackend.Clj
+  Assert that: result runtime equals: CompilerRuntime.Jolt
+  Assert that: result target equals: CompilerTarget.Jolt
+]
+
 Test cliArgsReplEmission = [
   args = {"build" "main.niva" "--backend=clojure" "--repl" "--repl-line=7"} toList
   result = ArgParser :args
