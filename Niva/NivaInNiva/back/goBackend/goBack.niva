@@ -1489,7 +1489,8 @@ extend IrExpr [
         | errorBranchMaybe
           | null => [argsStr == "" ifTrue: [name + "{}"] ifFalse: [name + "{" + argsStr + "}"]]
           // trailing implicit fields: nivaMessage, nivaCause, nivaStack
-          |=> [argsStr == "" ifTrue: [name + "{nivaMessage: \"\"}"] ifFalse: [name + "{" + argsStr + ", \"\", nil, \"\"}"]]
+          // a fresh thrown error captures the current go stack
+          |=> [argsStr == "" ifTrue: [name + "{nivaMessage: \"\", nivaStack: string(debug.Stack())}"] ifFalse: [name + "{" + argsStr + ", \"\", nil, string(debug.Stack())}"]]
         ]
       ]
     | IrCollectionLiteral => this collectionToGoExpr: ctx :scope

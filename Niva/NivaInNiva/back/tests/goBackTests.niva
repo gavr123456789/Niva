@@ -1216,3 +1216,16 @@ extend Vec2 [
   go = GoBackend fullFromIrModule: (result toIrModule)
   go assertGoContents: {"type t_Vec2 struct" "t_Vec2{ 1, 2 }"} excludes: {}
 ]
+
+// a normal niva throw captures the stack, so rethrown errors keep it too
+Test goThrowCapturesStack = [
+  Assert nivaToGo: """
+    errordomain MyError =
+    | Boom text: String
+
+    Unit fail -> Int!{Boom} = [
+      (Boom text: "bad") throw
+      ^ 0
+    ]
+  """ containsAll: {"\"runtime/debug\"" "main_Boom{\"bad\", \"\", nil, string(debug.Stack())}"}
+]

@@ -37,6 +37,8 @@ IrStmt collectGoImportsInto(imports): mut Set(String) -> Unit = [
       | IrTypeRefExpr => [
         (throwErrExpr ref typeId goNormalizeTypeId) == "core_Error" ifTrue: [imports add: "fmt"]
       ]
+      // a newly built error needs the stack helper
+      | IrNewExpr => imports add: "runtime/debug"
       |=> []
       throwErrExpr collectGoImportsInto: imports
     ]
