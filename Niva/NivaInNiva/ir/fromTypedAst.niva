@@ -203,7 +203,7 @@ extend MessageDecl [
       |=> false
   ]
 
-  on bindPlanWith(db): TyperDB -> IrBind? = [
+  on bindPlanWith(db): TyperDB declaredTypeRef: IrTypeRef? -> IrBind? = [
     isBind = db isBindMessageDecl: this
     isBind ifFalse: [^ null]
 
@@ -224,7 +224,7 @@ extend MessageDecl [
           | null => ()
           |=> imports <- importsMaybe
           asExitCode = this bindHasConfigArg: "asExitCode"
-          bindPlanResult <- IrBindEmit template: tmplValue :imports
+          bindPlanResult <- IrBindEmit :declaredTypeRef template: tmplValue :imports
             hasImports: (importsMaybe != null) asExitCode: asExitCode
           ()
         ]
@@ -235,7 +235,7 @@ extend MessageDecl [
         pkgValue isEmpty ifTrue: [TO DO: "Bind pkg must not be empty"]
         explicitName isEmpty ifTrue: [TO DO: "Bind name must not be empty"]
         asString = this bindHasConfigArg: "asString"
-        bindPlanResult <- IrBindByName pkg: pkgValue name: explicitName isStatic: isConstructor asString: asString
+        bindPlanResult <- IrBindByName :declaredTypeRef pkg: pkgValue name: explicitName isStatic: isConstructor asString: asString
         ()
       ]
       ()
@@ -834,7 +834,7 @@ MessageSendT toIrExprFromMsg(db): TyperDB currentPkg: String typeFieldsById: Map
   dbMsgDeclMaybe = dbMsg decl
   bindPlan = | dbMsgDeclMaybe
     | null => null
-    |=> dbMsgDeclMaybe bindPlanWith: db
+    |=> dbMsgDeclMaybe bindPlanWith: db declaredTypeRef: (dbMsg returnType toIrTypeRefWithMutErrors: false errorsList: (dbMsg returnErrors))
   isReceiverFunction = | receiverType
     | FuntionT => true
     |=> false
