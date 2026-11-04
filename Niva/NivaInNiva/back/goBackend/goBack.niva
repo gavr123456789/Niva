@@ -200,9 +200,31 @@ IrTypeRef coreFuncNameFromCall(name): String forMut(isMutable): Bool -> String =
 ]
 
 IrCall goWrapBindError(output): String ctx: GoContext -> String = [
-  hasErrors = typeRef errors isNotEmpty
+  // use the bind return type because try and match strip errors from call type
+  bindMaybe = bind
+  declaredTypeRefMaybe = | bindMaybe
+    | null => null
+    |=> bindMaybe declaredTypeRef
+  outputTypeRef = declaredTypeRefMaybe orElse: typeRef
+  emitBindMaybe = | bindMaybe
+    | null => null
+    |=> [
+      | bindMaybe
+      | IrBindEmit => [bindMaybe]
+      |=> null
+    ]
+  isHostTuple = | emitBindMaybe
+    | null => false
+    |=> (emitBindMaybe template contains: "(func() (") && (emitBindMaybe template contains: ", error")
+  // some host emits still return an error without a niva error type
+  hostTupleWithoutErrors = isHostTuple && (outputTypeRef errors isEmpty)
+  hasErrors = outputTypeRef errors isNotEmpty
+  hostTupleWithoutErrors ifTrue: [
+    ^ "func() (" + (outputTypeRef toGoType: ctx) + ") { __bindValue, __bindErr := " + output +
+      "; if __bindErr != nil { panic(__bindErr) }; return __bindValue }()"
+  ]
   hasErrors ifFalse: [^ output]
-  errorRef = typeRef errors first
+  errorRef = outputTypeRef errors first
   branchTypeIdMaybe = ctx symbols errorBranchTypeId: (errorRef typeId)
   errorExpr = | branchTypeIdMaybe
     // built-in Error: keep the raw host error, so its object and unwrap chain survive untouched
@@ -213,12 +235,12 @@ IrCall goWrapBindError(output): String ctx: GoContext -> String = [
       (ctx goTypeNameFor: branchTypeIdMaybe) +
         "{nivaMessage: __bindErr.Error(), nivaCause: __bindErr, nivaStack: string(debug.Stack())}"
     ]
-  typeRef isGoUnitType
+  outputTypeRef isGoUnitType
     ifTrue: [
       "func() error { _, __bindErr := " + output + "; if __bindErr != nil { return " + errorExpr + " }; return nil }()"
     ] ifFalse: [
-      "func() (" + (typeRef toGoType: ctx) + ", error) { __bindValue, __bindErr := " + output +
-        "; if __bindErr != nil { return " + (typeRef goZeroValue: ctx) + ", " + errorExpr + " }; return __bindValue, nil }()"
+      "func() (" + (outputTypeRef toGoType: ctx) + ", error) { __bindValue, __bindErr := " + output +
+        "; if __bindErr != nil { return " + (outputTypeRef goZeroValue: ctx) + ", " + errorExpr + " }; return __bindValue, nil }()"
     ]
 ]
 
@@ -231,6 +253,8 @@ IrCall toGoTryExpr(ctx): GoContext scope: GoScope -> String = [
   isOrPanic = (msgNameLocal == "orPANIC") || (msgNameLocal == "unpackOrPANIC")
   inputHasNoValue = inputType isGoUnitType && (isNullable not)
   inputStr = input toGoExpr: ctx :scope
+  // a unit call without errors has no value so it cannot be assigned
+  ((inputHasNoValue) && (inputType errors isEmpty)) ifTrue: [^ inputStr]
   outputType = typeRef
   outputHasErrors = outputType errors isNotEmpty
 

@@ -134,7 +134,7 @@ union IrStmt token: Token =
 | IrWhile cond: IrExpr body: IrExpr
 | IrThrow errExpr: IrExpr
 
-union IrBind =
+union IrBind declaredTypeRef: IrTypeRef? =
 | IrBindByName pkg: String name: String isStatic: Bool asString: Bool
 | IrBindEmit template: String imports: Set(String) hasImports: Bool asExitCode: Bool
 
