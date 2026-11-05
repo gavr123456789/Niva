@@ -11,6 +11,7 @@ constructor NivaProtocol stringFromDefaultTypes(dtc): DefaultTypesContainer  -> 
   strProto addMethod: (NivaMethod unary: "lowercase" receiverType: str returnT: str)
   strProto addMethod: (NivaMethod unary: "uppercase" receiverType: str returnT: str)
   strProto addMethod: (NivaMethod unary: "trimIndent" receiverType: str returnT: str)
+  strProto addMethod: (NivaMethod unary: "sanitizeGoIdent" receiverType: str returnT: str)
   strProto addMethod: (NivaMethod unary: "trim" receiverType: str returnT: str)
   strProto addMethod: (NivaMethod unary: "isEmpty" receiverType: str returnT: bool)
   strProto addMethod: (NivaMethod singleArgKw: "toIntOr" receiverType: str argT: int returnT: int)

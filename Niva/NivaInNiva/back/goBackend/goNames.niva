@@ -9,30 +9,7 @@ extend String [
   on goImportQualifier -> String = this substringAfterLast: "/"
 
   // verrry badd, need iterate over symbols
-  on goSanitizeIdent -> String =
-        this replace: "..<" with: "rangeUntil"
-        ,replace: ".." with: "rangeTo"
-        ,replace: "==" with: "equals"
-        ,replace: "!=" with: "notEquals"
-        ,replace: ">=" with: "gte"
-        ,replace: "<=" with: "lte"
-        ,replace: ">" with: "gt"
-        ,replace: "<" with: "lt"
-        ,replace: "||" with: "or"
-        ,replace: "&&" with: "and"
-        ,replace: "+" with: "plus"
-        ,replace: "-" with: "minus"
-        ,replace: "*" with: "times"
-        ,replace: "/" with: "div"
-        ,replace: "%" with: "rem"
-        //,replace: ":" with: "__"
-        ,replace: "." with: "_"
-        ,replace: "/" with: "_"
-        ,replace: "?" with: "_Nullable"
-        ,replace: "(" with: "_"
-        ,replace: ")" with: "_"
-        ,replace: "," with: "_"
-        ,replace: " " with: "_"
+  on goSanitizeIdent -> String = this sanitizeGoIdent
 
   on toSafeGoIdent -> String = [
     mut s = this goSanitizeIdent
