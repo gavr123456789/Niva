@@ -1395,7 +1395,7 @@ IrInstantiation toKey -> String = [
   receiverType toKeyPart + "|" + argKey + "|" + returnType toKeyPart
 ]
 
-TypedExpr2 collectInstantiationsFromExpr(db): TyperDB currentPkg: String instMap: mut Map(String, mut List::IrInstantiation) specializationUses: mut Map(String, mut Set(String)) -> Unit = [
+TypedExpr2 collectInstantiationsFromExpr(db): TyperDB currentPkg: String instMap: mut Map(String, mut List::IrInstantiation) instKeys: mut Map(String, mut Set(String)) specializationUses: mut Map(String, mut Set(String)) -> Unit = [
   | this
   | MessageSendT => [
     funcId = this dbMsg toCanonicalIrFunctionId: db
@@ -1418,15 +1418,28 @@ TypedExpr2 collectInstantiationsFromExpr(db): TyperDB currentPkg: String instMap
       ]
       |=> instListMaybe
 
+    instKeySetMaybe = instKeys at: funcId
+    instKeySet::mut Set(String) = | instKeySetMaybe
+      | null => [
+        newKeySet::mut Set(String) = #()!
+        instKeys at: funcId put: newKeySet
+        newKeySet
+      ]
+      |=> instKeySetMaybe
+
     inst = IrInstantiation
       receiverType: (receiverType toIrTypeRefWithMutErrors: false errorsList: {})
       argTypes: (argTypes map: [it toIrTypeRefWithMutErrors: false errorsList: {}])
       returnType: (returnType toIrTypeRefWithMutErrors: false errorsList: {})
 
-    exists = instList any: [it toKey == inst toKey]
-    exists ifFalse: [instList add: inst]
+    key = inst toKey
+    exists = instKeySet contains: key
+    exists ifFalse: [
+      instKeySet add: key
+      instList add: inst
+    ]
 
-    specializationId = this dbMsg pkgName + "|" + funcId + "|" + inst toKey
+    specializationId = this dbMsg pkgName + "|" + funcId + "|" + key
     contributorsMaybe = specializationUses at: specializationId
     contributors::mut Set(String) = | contributorsMaybe
       | null => [
@@ -1437,42 +1450,42 @@ TypedExpr2 collectInstantiationsFromExpr(db): TyperDB currentPkg: String instMap
       |=> contributorsMaybe
     contributors add: currentPkg
 
-    receiver collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses
-    argExprs forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses]
+    receiver collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses
+    argExprs forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses]
   ]
-  | VarDeclarationT => value collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses
-  | AssignT => value collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses
-  | DestructingAssignT => value collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses
+  | VarDeclarationT => value collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses
+  | AssignT => value collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses
+  | DestructingAssignT => value collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses
   | ReturnStatementT => [
     valueMaybe = value
     | valueMaybe
     | null => []
-    |=> valueMaybe collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses
+    |=> valueMaybe collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses
   ]
-  | CodeBlockT =>         body v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses]
+  | CodeBlockT =>         body v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses]
   | MatchT => [
-    subject collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses
+    subject collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses
     branches forEach: [br ->
-      br condition collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses
-      br additionalConditions v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses]
-      br body v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses]
+      br condition collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses
+      br additionalConditions v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses]
+      br body v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses]
     ]
     elseBranchMaybe = elseBranch
     | elseBranchMaybe
     | null => []
-    |=> elseBranchMaybe v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses]
+    |=> elseBranchMaybe v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses]
   ]
-  | CollectionLiteralT => elements v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses]
-  | ExprInBracketsT =>    value collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses
+  | CollectionLiteralT => elements v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses]
+  | ExprInBracketsT =>    value collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses
   |=> []
 ]
 
-List(TypedStatement) collectInstantiationsFromStatements(db): TyperDB currentPkg: String instMap: mut Map(String, mut List::IrInstantiation) specializationUses: mut Map(String, mut Set(String)) -> Unit = [
+List(TypedStatement) collectInstantiationsFromStatements(db): TyperDB currentPkg: String instMap: mut Map(String, mut List::IrInstantiation) instKeys: mut Map(String, mut Set(String)) specializationUses: mut Map(String, mut Set(String)) -> Unit = [
   this forEach: [st ->
     | st
-    | MessageDeclT => st body v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses]
+    | MessageDeclT => st body v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses]
     | ExtendDeclT =>  st messages forEach: [msg ->
-        msg body v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :specializationUses]
+        msg body v forEach: [it collectInstantiationsFromExpr: db :currentPkg :instMap :instKeys :specializationUses]
       ]
     |=> []
   ]
@@ -1480,12 +1493,13 @@ List(TypedStatement) collectInstantiationsFromStatements(db): TyperDB currentPkg
 
 ResolverHelper specializationUses -> Map(String, Set(String)) = [
   instMap::mut Map(String, mut List::IrInstantiation) = #{}!
+  instKeys::mut Map(String, mut Set(String)) = #{}!
   uses::mut Map(String, mut Set(String)) = #{}!
   fileToStatements forEach: [file, statements ->
-    statements collectInstantiationsFromStatements: db currentPkg: file :instMap specializationUses: uses
+    statements collectInstantiationsFromStatements: db currentPkg: file :instMap :instKeys specializationUses: uses
   ]
   entryPointExpressions forEach: [
-    it collectInstantiationsFromExpr: db currentPkg: entryPointName :instMap specializationUses: uses
+    it collectInstantiationsFromExpr: db currentPkg: entryPointName :instMap :instKeys specializationUses: uses
   ]
   uses
 ]
@@ -1513,10 +1527,11 @@ ResolverHelper toIrModuleUncheckedFromEntryLine(startLine): Int -> IrModule = [
   ]
 
   instMap::mut Map(String, mut List::IrInstantiation) = #{}!
+  instKeys::mut Map(String, mut Set(String)) = #{}!
   specializationUses::mut Map(String, mut Set(String)) = #{}!
 
   fileToStatements forEach: [file, statements ->
-    statements collectInstantiationsFromStatements: resolverDb currentPkg: file :instMap :specializationUses
+    statements collectInstantiationsFromStatements: resolverDb currentPkg: file :instMap :instKeys :specializationUses
   ]
 
   // entry point
@@ -1531,6 +1546,7 @@ ResolverHelper toIrModuleUncheckedFromEntryLine(startLine): Int -> IrModule = [
   entryExprs forEach: [it collectInstantiationsFromExpr: resolverDb
                                       currentPkg: entryPointName
                                       :instMap
+                                      :instKeys
                                       :specializationUses]
   rawEntryBlock = entryBody toIrBlock: resolverDb currentPkg: entryPointName :typeFieldsById thisTypeRef: null
 
