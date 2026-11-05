@@ -431,7 +431,7 @@ constructor NivaCompiler [
 
 
         argsParsed = ArgParser :args
-        {option path backend runtime target verbose debug repl replLine nativeBuild runtimeArgs} = argsParsed
+        {option path backend runtime target verbose debug repl replLine nativeBuild capability runtimeArgs} = argsParsed
         cljTarget = | target
           | CompilerTarget.Bb => CljTarget.Bb
           | CompilerTarget.Jolt => CljTarget.Jolt
@@ -540,7 +540,7 @@ constructor NivaCompiler [
           sources = NivaBuildSystem findAllFilesFrom: path withIO: io backend: backendStr
           //t3 = measureTimeFrom from: t2 text: "collect-files"
 
-          resolver = ResolverHelper resolveSources: sources :entryPoint backend: backendStr
+          resolver = ResolverHelper resolveSources: sources :entryPoint backend: backendStr capability: capability
           resolverErrors = (resolver db listOfErrors) + (resolver db nonInlineReturnErrors values toList)
           allResolverErrors = resolverErrors
           allResolverErrors isNotEmpty ifTrue: [

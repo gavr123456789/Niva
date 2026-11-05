@@ -178,6 +178,7 @@ union AstType2 tok: Token name: String =
   errors: AstTypeErrors?
 | AstLambdaType
   args: List(AstType2)
+  argNames: List(String)
   returnType: AstType2
 
 AstType toString -> String = [

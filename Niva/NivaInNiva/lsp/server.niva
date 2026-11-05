@@ -15,7 +15,7 @@ constructor LspServerState fresh(rootFile): String withIO(io): IO_Container verb
 ]
 
 LspServerState logEvent(text): String -> Unit = [
-  verbose ifTrue: [("lsp " + text) lspLogStderr] ifFalse: [()]
+  verbose ifTrue: [("lsp " + text) lspLogStderr]
 ]
 
 type LspHandleResult

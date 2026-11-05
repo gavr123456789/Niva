@@ -408,8 +408,11 @@ CodeBlock resolveWithExpectedType(db): TyperDB withContext(upperContext): Contex
       ]
     | expectedFields count == 1 => [
         expectedField = expectedFields first
-        c defineVar: expectedField name withType: expectedField typeT toTypeInfoDefault
-        { expectedField }
+        // a nameless expected arg still gets the it var inside the block
+        blockArgName = (expectedField name) isEmpty ifTrue: ["it"] ifFalse: [expectedField name]
+        c defineVar: blockArgName withType: expectedField typeT toTypeInfoDefault
+        blockArgField = TypeTField name: (expectedField name) typeT: expectedField typeT isMut: expectedField isMut
+        { blockArgField }
       ]
     |=> [
         expectedFields isNotEmpty ifTrue: [

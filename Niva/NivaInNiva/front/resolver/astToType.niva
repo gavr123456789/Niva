@@ -85,9 +85,13 @@ AstType2 toNivaTypefromDB2(db): TyperDB inPkg: String? knownTypes: Map?(String, 
     isNullable ifTrue: [NullableT v: result] ifFalse: [result]
   ]
   | AstLambdaType => [
-    argFields = args map: [
-      argType = it toNivaTypefromDB2: db :inPkg :knownTypes
-      TypeTField name: "it" typeT: argType isMut: false
+    // empty arg names mean the lambda type was declared without names
+    // they get a placeholder so no consumer sees an empty name
+    argFields = args mapIndexed: [i, argAst ->
+      argType = argAst toNivaTypefromDB2: db :inPkg :knownTypes
+      rawName = argNames at: i
+      argName = rawName isEmpty ifTrue: ["__unnamed"] ifFalse: [rawName]
+      TypeTField name: argName typeT: argType isMut: false
     ]
     returnT = returnType toNivaTypefromDB2: db :inPkg :knownTypes
 
