@@ -635,6 +635,21 @@ MessageSendT toIrInlineIterationWithLambda(callback): IrLambda db: TyperDB curre
   boolTypeRef = (db dtc bool) toIrTypeRefWithMutErrors: false errorsList: {}
   unitTypeRef = (db dtc unit) toIrTypeRefWithMutErrors: false errorsList: {}
 
+  isStringReceiver = receiverType isCoreTypeNamed: "String"
+  isStringReceiver ifTrue: [
+    forEachCall = IrCall
+      typeRef: unitTypeRef :token
+      funcId: (receiverType toIrFunctionId: "forEach" declPkg: "core")
+      callee: null
+      args: {receiverIr callback}
+      paramTypes: {receiverTypeRef (callback typeRef)}
+      genericArgs: {}
+      isConstructor: false isBindCall: false isInline: false
+      msgName: "forEach" declPkg: "core" receiverType: receiverTypeRef
+      propagatingErrVar: null bind: null
+    ^ forEachCall
+  ]
+
   site = token line toString + "_" + token start toString
   receiverName = "__niva_inline_source_" + site
   countName = "__niva_inline_count_" + site
