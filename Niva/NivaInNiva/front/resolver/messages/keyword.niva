@@ -194,6 +194,12 @@ KeywordMsg resolveKeywordFromDb2(db): TyperDB withContext(c): Context receiverTy
     db findMsgFromReceiver: receiverTypedExpr byName: msgName currentPkg: c currentPkg :bucket
   ]
 
+  // a recovery method means the lookup failed and the error is already recorded
+  isRecovery = kwMsgDB protocolName == "recovery"
+  isRecovery ifTrue: [
+    kwMsgDB <- (db recoveryMethodFor: receiverTypedExpr name: msgName bucket: bucket args: this args)
+  ]
+
   // unary and keyword can share the same name, so if current not match, there might be generic kinda overloading
   kwMsgDB args count != args count ifTrue: [
     genericCandidateMaybe = db findGenericReceiverMethod: msgName forType: receiverType :bucket
@@ -204,7 +210,11 @@ KeywordMsg resolveKeywordFromDb2(db): TyperDB withContext(c): Context receiverTy
 
 
   kwMsgDB args count != args count ifTrue: [
-    TO DO: "keyword " + msgName + " at " + receiverTyped token toPosition + " on " + receiverType toString + " expects " + kwMsgDB args count toString + " arguments but got " + args count toString
+    db addErrorMessage: (LazyError
+      tok: this token
+      msg: "keyword " + msgName + " at " + (receiverTypedExpr token toPosition) + " on " + (receiverType toString) +
+        " expects " + (kwMsgDB args count toString) + " arguments but got " + (args count toString))
+    kwMsgDB <- (db recoveryMethodFor: receiverTypedExpr name: msgName bucket: bucket args: this args)
   ]
 
 
@@ -300,13 +310,14 @@ KeywordMsg resolveKeywordFromDb2(db): TyperDB withContext(c): Context receiverTy
           newDecl = MessageDecl
             token: originalDecl token
             receiver: (instReceiverType toFakeAstType)
-            name: newMethod name // mangled name if method was generic
+            name: newMethod name
             args: newArgs
             returnType: (newMethod returnType toFakeAstType)
             body: newBody
             isSingleExpr: originalDecl isSingleExpr
             isConstructor: originalDecl isConstructor
             isInline: originalDecl isInline
+            declNameToken: originalDecl declNameToken
           newDecl resolveBodyWithDb: db pkg: c currentPkg extraTypes: letterToType
 
           db addGeneratedMessageDecl: newDecl

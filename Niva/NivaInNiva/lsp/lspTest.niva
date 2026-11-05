@@ -1,0 +1,709 @@
+// unit tests for the lsp transport and lifecycle
+// they never touch stdio so the jvm bootstrap can run them
+
+Test lspFormatFrame = [
+  frame = LspTransport formatFrame: "{\"jsonrpc\":\"2.0\"}"
+  Assert that: frame equals: "Content-Length: 17\r\n\r\n{\"jsonrpc\":\"2.0\"}"
+]
+
+Test lspFormatFrameCountsUtf8Bytes = [
+  frame = LspTransport formatFrame: "{\"id\":1}"
+  Assert that: (frame startsWith: "Content-Length: 8") equals: true
+]
+
+Test lspFormatFrameCountsUtf8NotUtf16 = [
+  frame = LspTransport formatFrame: "{\"a\":\"é\"}"
+  Assert that: (frame startsWith: "Content-Length: 10") equals: true
+]
+
+Test lspParseInitializeRequest = [
+  parsed = LspTransport parseMessage: """{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}"""
+  | parsed
+  | LspParseOk => [
+      Assert that: (parsed message isRequest) equals: true
+      Assert that: (parsed message method) equals: "initialize"
+      idMaybe = LspJson doubleOf: (parsed message id)
+      idMaybe ifNotNull: [value -> Assert that: value equals: 1.0]
+    ]
+  | LspParseFailed => [Assert that: true equals: false]
+]
+
+Test lspParseNotificationWithoutId = [
+  parsed = LspTransport parseMessage: """{"jsonrpc": "2.0", "method": "initialized"}"""
+  | parsed
+  | LspParseOk => [
+      Assert that: (parsed message isRequest) equals: false
+      Assert that: (parsed message method) equals: "initialized"
+    ]
+  | LspParseFailed => [Assert that: true equals: false]
+]
+
+Test lspParseMessageWithParams = [
+  parsed = LspTransport parseMessage: """{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"text": "hello"}}"""
+  | parsed
+  | LspParseOk => [
+      textMaybe = LspJson stringOf: (LspJson member: (parsed message params) key: "text")
+      textMaybe ifNotNull: [value -> Assert that: value equals: "hello"]
+    ]
+  | LspParseFailed => [Assert that: true equals: false]
+]
+
+Test lspInitializeResponse = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  raw = """{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}"""
+  handled = state processRawMessage: raw
+  rawFrame = (handled frame) expect: "initialize must answer"
+  Assert that: (rawFrame startsWith: "Content-Length: ") equals: true
+  Assert that: (rawFrame contains: "capabilities") equals: true
+  Assert that: (rawFrame contains: "textDocumentSync") equals: true
+  Assert that: (handled state isInitialized) equals: true
+]
+
+Test lspShutdownAndExit = [
+  init = (LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false) processRawMessage: """{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}"""
+  shutdown = (init state) processRawMessage: """{"jsonrpc": "2.0", "id": 2, "method": "shutdown"}"""
+  Assert that: ((shutdown frame) != null) equals: true
+  Assert that: ((shutdown state) isShutdown) equals: true
+  exit = (shutdown state) processRawMessage: """{"jsonrpc": "2.0", "method": "exit"}"""
+  Assert that: ((exit state) isExited) equals: true
+  Assert that: ((exit frame) == null) equals: true
+]
+
+Test lspMethodNotFound = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  handled = state processRawMessage: """{"jsonrpc": "2.0", "id": 42, "method": "custom/unknown"}"""
+  rawFrame = (handled frame) expect: "unknown request must answer"
+  Assert that: (rawFrame contains: "method not found") equals: true
+]
+
+Test lspUnknownNotificationIsSilent = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  handled = state processRawMessage: """{"jsonrpc": "2.0", "method": "custom/unknown"}"""
+  Assert that: ((handled frame) == null) equals: true
+]
+
+Test lspParseErrorAnswer = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  handled = state processRawMessage: "{bad"
+  rawFrame = (handled frame) expect: "invalid json must answer"
+  Assert that: (rawFrame contains: "parse error") equals: true
+]
+
+Test lspParseErrorForArrayMessage = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  handled = state processRawMessage: "[]"
+  rawFrame = (handled frame) expect: "invalid json must answer"
+  Assert that: (rawFrame contains: "parse error") equals: true
+]
+
+Test lspUriBecomesPath = [
+  Assert that: (LspDocument pathFromUri: "file:///tmp/x.niva") equals: "/tmp/x.niva"
+  Assert that: (LspDocument pathFromUri: "untitled:1") equals: null
+]
+
+Test lspDocumentOpensFromParams = [
+  params = """{"textDocument": {"uri": "file:///tmp/doc.niva", "version": 3}, "text": "1 + 1"}""" toJson
+  docMaybe = LspDocument open: params
+  doc = docMaybe expect: "document must open"
+  Assert that: doc path equals: "/tmp/doc.niva"
+  Assert that: doc version equals: 3.0
+  Assert that: doc content equals: "1 + 1"
+]
+
+Test lspDocumentChangesContent = [
+  openParams = """{"textDocument": {"uri": "file:///tmp/doc.niva", "version": 1}, "text": "old"}""" toJson
+  previousMaybe = LspDocument open: openParams
+  previous = previousMaybe expect: "document must open"
+  changeParams = """{"textDocument": {"uri": "file:///tmp/doc.niva", "version": 2}, "contentChanges": [{"text": "new"}]}""" toJson
+  changedMaybe = LspDocument changed: changeParams previous: previous
+  changed = changedMaybe expect: "document must change"
+  Assert that: changed content equals: "new"
+  Assert that: changed version equals: 2.0
+]
+
+Test lspDidOpenPublishesClearDiagnostics = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  init = state processRawMessage: """{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}"""
+  handled = (init state) processRawMessage: """{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///tmp/doc.niva", "version": 1}, "text": "1 echo"}}"""
+  rawFrame = (handled frame) expect: "did open must publish"
+  Assert that: (rawFrame contains: "publishDiagnostics") equals: true
+]
+
+Test lspCompilerDiagnosticCarriesTokenPositions = [
+  tok = Token kind: TokenType.Identifier lexeme: "keks" line: 3 start: 5 end: 9
+    file: (SourceFile fake)
+  error::ResolveErrors = LazyError :tok msg: "bad code"
+  diagnostic = CompilerDiagnostic fromError: error requestVersion: 5
+  Assert that: diagnostic line equals: 2
+  Assert that: diagnostic start equals: 4
+  Assert that: diagnostic end equals: 8
+]
+
+Test lspDiagnosticJsonUsesZeroBasedCharacters = [
+  tok = Token kind: TokenType.Identifier lexeme: "keks" line: 1 start: 1 end: 5
+    file: (SourceFile path: "/tmp/doc.niva")
+  error::ResolveErrors = LazyError :tok msg: "bad code"
+  diagnostic = CompilerDiagnostic fromError: error requestVersion: 1
+  notice = LspDiagnosticNotice forPath: "/tmp/doc.niva"
+    compilerDiagnostics: {diagnostic} workspace: (LspWorkspace fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false)
+  text = (notice publishParams) toJsonStr
+  Assert that: (text contains: "\"line\": 0.0") equals: true
+  Assert that: (text contains: "\"character\": 0.0") equals: true
+  Assert that: (text contains: "\"character\": 4.0") equals: true
+]
+
+Test lspDiagnosticItemBuildsJson = [
+  item = LspDiagnosticItem path: "/tmp/doc.niva" line: 2 start: 3 end: 7 message: "bad code"
+  json = item toJson
+  text = json toJsonStr
+  Assert that: (text contains: "\"line\": 2.0") equals: true
+  Assert that: (text contains: "\"character\": 3.0") equals: true
+
+  Assert that: (text contains: "\"severity\": 1.0") equals: true
+  Assert that: (text contains: "\"source\": \"niva\"") equals: true
+]
+
+Test lspCancelRequestStaysSilent = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  handled = state processRawMessage: """{"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": 3}}"""
+  Assert that: ((handled frame) == null) equals: true
+]
+
+Test lspSafeTextReplacesControls = [
+  Assert that: ("\n" lspSafeText) equals: " "
+  Assert that: ("\t" lspSafeText) equals: " "
+]
+
+Test lspTokenAtFindsCursorToken = [
+  sf = SourceFile path: "/tmp/hover.niva"
+  tokens = Lexer get-tokens: "hello world" file: sf
+  first = LspNavigation tokenAt: tokens line: 0 character: 1
+  second = LspNavigation tokenAt: tokens line: 0 character: 7
+  Assert that: ((first expect: "first token") lexeme) equals: "hello"
+  Assert that: ((second expect: "second token") lexeme) equals: "world"
+]
+
+Test lspTokenAtExactUsesUtf16 = [
+  sf = SourceFile path: "/tmp/utf.niva"
+  content = "abc def"
+  tokens = Lexer get-tokens: content file: sf
+  wordTokenMaybe = tokens find: [token -> token lexeme == "def"]
+  wordToken = wordTokenMaybe expect: "word token must exist"
+  foundMaybe = LspNavigation tokenAtExact: tokens line: 0 character: 1 content: content
+  found = foundMaybe expect: "exact token must exist"
+  Assert that: found lexeme equals: "abc"
+]
+
+Test lspHoverOnTypeUsage = [
+  source = """
+    type Person
+      name: String
+
+    p = Person name: "x"
+  """ trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: (resolver db listOfErrors count) equals: 0
+  sf = SourceFile path: "main.niva"
+  tokens = Lexer get-tokens: source file: sf
+  usages = tokens filter: [token -> token lexeme == "Person"]
+  typeToken = usages last
+  nodes = LspNavigation typedNodes: resolver
+  personNodes = nodes filter: [node -> (node token lexeme) == "Person"]
+  Assert that: personNodes count equals: 2
+  nodeMaybe = LspNavigation typedNodeAt: nodes token: typeToken
+  node = nodeMaybe expect: "typed node must exist"
+  textMaybe = LspNavigation hoverTextFrom: resolver node: node
+  text = textMaybe expect: "hover text must exist"
+  Assert that: (text contains: "type Person") equals: true
+  fallbackTextMaybe = LspNavigation hoverText: resolver token: typeToken
+  Assert that: fallbackTextMaybe != null equals: true
+]
+
+Test lspHoverOnTypeShowsStaticMethods = [
+  source = """
+type Person
+  name: String
+
+constructor Person name: String -> Person = [
+  this name: name
+]
+
+p = Person name: "x"
+""" trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  sf = SourceFile path: "main.niva"
+  tokens = Lexer get-tokens: source file: sf
+  usages = tokens filter: [token -> token lexeme == "Person"]
+  typeToken = usages last
+  textMaybe = LspNavigation hoverText: resolver token: typeToken
+  text = textMaybe expect: "type hover must exist"
+  Assert that: (text contains: "#### Static") equals: true
+  Assert that: (text contains: "Person name: String -> Person") equals: true
+]
+
+Test lspHoverOnMethodUsage = [
+  source = """
+    type Person
+      name: String
+
+    Person greet -> String = "hi"
+
+    p = Person name: "x"
+    p greet
+  """ trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: (resolver db listOfErrors count) equals: 0
+  sf = SourceFile path: "main.niva"
+  tokens = Lexer get-tokens: source file: sf
+  usages = tokens filter: [token -> token lexeme == "greet"]
+  token = usages last
+  nodes = LspNavigation typedNodes: resolver
+  nodeMaybe = LspNavigation typedNodeAt: nodes token: token
+  node = nodeMaybe expect: "typed node must exist"
+  textMaybe = LspNavigation hoverTextFrom: resolver node: node
+  text = textMaybe expect: "hover text must exist"
+  Assert that: (text contains: "Person greet -> String") equals: true
+]
+
+Test lspDefinitionOnMethodUsage = [
+  source = """
+    type Person
+      name: String
+
+    Person greet -> String = "hi"
+
+    p = Person name: "x"
+    p greet
+  """ trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: (resolver db listOfErrors count) equals: 0
+  sf = SourceFile path: "main.niva"
+  tokens = Lexer get-tokens: source file: sf
+  usages = tokens filter: [token -> token lexeme == "greet"]
+  token = usages last
+  nodes = LspNavigation typedNodes: resolver
+  nodeMaybe = LspNavigation typedNodeAt: nodes token: token
+  node = nodeMaybe expect: "typed node must exist"
+  declTokenMaybe = LspNavigation definitionTokenFor: resolver token: token nodes: nodes
+  declToken = declTokenMaybe expect: "definition token must exist"
+  Assert that: declToken lexeme equals: "greet"
+  Assert that: declToken line equals: 4
+]
+
+Test lspDefinitionOnTypeUsage = [
+  source = """
+    type Person
+      name: String
+
+    p = Person name: "x"
+  """ trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: (resolver db listOfErrors count) equals: 0
+  Assert that: (resolver db typeDeclarationNameTokens count) equals: 1
+  Assert that: (resolver db typeDeclarationNameTokens containsKey: "main.Person") equals: true
+  sf = SourceFile path: "main.niva"
+  tokens = Lexer get-tokens: source file: sf
+  usages = tokens filter: [token -> token lexeme == "Person"]
+  token = usages last
+  nodes = LspNavigation typedNodes: resolver
+  nodeMaybe = LspNavigation typedNodeAt: nodes token: token
+  node = nodeMaybe expect: "typed node must exist"
+  typeMaybe = resolver db tryFindTypeByName: token lexeme
+  foundType = typeMaybe expect: "type must exist"
+  Assert that: foundType pkgName equals: "main"
+  declTokenMaybe = LspNavigation definitionTokenFor: resolver token: token nodes: nodes
+  declToken = declTokenMaybe expect: "definition token must exist"
+  Assert that: declToken lexeme equals: "Person"
+  Assert that: declToken line equals: 1
+]
+
+Test lspTokenAtExactFindsPersonToken = [
+  content = "type Person\n  name: String\n\nPerson greet -> String = \"hi\"\n\np = Person name: \"x\"\np greet\n"
+  sf = SourceFile path: "main.niva"
+  tokens = Lexer get-tokens: content file: sf
+  foundMaybe = LspNavigation tokenAtExact: tokens line: 5 character: 4 content: content
+  found = foundMaybe expect: "person token must exist"
+  Assert that: found lexeme equals: "Person"
+]
+
+Test lspCompletionTokenAtCursorIncludesWordEnd = [
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: "abc def" file: sf
+  tokMaybe = LspCompletion tokenAtCursor: tokens line: 0 character: 3
+  tok = tokMaybe expect: "cursor after word must find token"
+  Assert that: tok lexeme equals: "abc"
+  noneMaybe = LspCompletion tokenAtCursor: tokens line: 5 character: 0
+  Assert that: noneMaybe equals: null
+]
+
+Test lspCompletionItemBuildsJson = [
+  item = LspCompletionItem label: "inc" kind: 2 detail: "Int.inc -> Int" snippet: "" sortText: ""
+  text = (item toJson) toJsonStr
+  Assert that: (text contains: "\"label\": \"inc\"") equals: true
+  Assert that: (text contains: "\"kind\": 2.0") equals: true
+  Assert that: (text contains: "\"detail\": \"Int.inc -> Int\"") equals: true
+]
+
+// triple quoted literals keep the surrounding indent in generated tests
+// so cursors are computed from token positions instead of hardcoded columns
+type LspTestHelper
+
+static LspTestHelper completionItemsAtWordEnd(content): String word: String -> List(LspCompletionItem) = [
+  resolver = ResolverHelper resolve: #{"main" content} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  allTokens = Lexer get-tokens: content file: sf
+  tokens = (allTokens filter: [t -> t lexeme == word]) toList
+  target = tokens last
+  ^ LspCompletion itemsFor: content line: (target line - 1)
+    character: (target end - 1) resolver: resolver
+]
+
+Test lspCompletionSuggestsMethodsForReceiver = [
+  fileMain = """
+Int double -> Int = this * 2
+
+x = 1 doub
+"""
+  items = LspTestHelper completionItemsAtWordEnd: fileMain word: "doub"
+  labels = items map: [it label]
+  Assert that: (labels contains: "double") equals: true
+  Assert that: (labels contains: "inc") equals: false
+  itemMaybe = items find: [it -> it label == "double"]
+  item = itemMaybe expect: "double item must exist"
+  Assert that: item kind equals: 2
+]
+
+Test lspCompletionSuggestsLocals = [
+  fileMain = """
+value = 1
+x = valu
+"""
+  items = LspTestHelper completionItemsAtWordEnd: fileMain word: "valu"
+  labels = items map: [it label]
+  Assert that: (labels contains: "value") equals: true
+]
+
+Test lspCompletionSuggestsTypes = [
+  fileMain = """
+type Person
+  name: String
+
+x = Pers
+"""
+  items = LspTestHelper completionItemsAtWordEnd: fileMain word: "Pers"
+  labels = items map: [it label]
+  Assert that: (labels contains: "Person") equals: true
+  typeMaybe = items find: [it -> it label == "Person"]
+  itemType = typeMaybe expect: "person item must exist"
+  Assert that: itemType kind equals: 7
+]
+
+// a gap right after an expression offers the members of its type
+Test lspCompletionAfterGapSuggestsReceiverMembers = [
+  fileMain = """
+type Person
+  name: String
+
+value = 1
+x = 1
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  lineTokens = (tokens filter: [t -> t line == 5]) toList
+  lastTok = lineTokens last
+  items = LspCompletion itemsFor: fileMain line: (lastTok line - 1)
+    character: (lastTok end) resolver: resolver
+  labels = items map: [it label]
+  Assert that: (labels contains: "inc") equals: true
+  Assert that: (labels contains: "value") equals: false
+  Assert that: (labels contains: "Person") equals: false
+]
+
+// a gap after = has no expression so every scope candidate shows up
+Test lspCompletionAfterGapWithoutExpressionListsScope = [
+  fileMain = """
+type Person
+  name: String
+
+value = 1
+x = 1
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  lineTokens = (tokens filter: [t -> t line == 5]) toList
+  oneTok = lineTokens last
+  // cursor sits in the space between = and 1
+  items = LspCompletion itemsFor: fileMain line: (oneTok line - 1)
+    character: (oneTok start - 2) resolver: resolver
+  labels = items map: [it label]
+  Assert that: (labels contains: "value") equals: true
+  Assert that: (labels contains: "Person") equals: true
+  Assert that: (labels contains: "inc") equals: false
+]
+
+// the second selector of a chain gets its own token now so it completes too
+Test lspCompletionSuggestsMethodsForChainedSelector = [
+  fileMain = """
+x = 1 inc i
+"""
+  items = LspTestHelper completionItemsAtWordEnd: fileMain word: "i"
+  labels = items map: [it label]
+  Assert that: (labels contains: "inc") equals: true
+]
+
+Test lspCompletionSuggestsMethodsAfterChainedTypeChange = [
+  fileMain = """
+x = 1 toDouble i
+"""
+  items = LspTestHelper completionItemsAtWordEnd: fileMain word: "i"
+  labels = items map: [it label]
+  Assert that: (labels contains: "inc") equals: true
+  Assert that: (labels contains: "toDouble") equals: false
+]
+
+// unary and keyword methods come before binary operators in member completion
+Test lspCompletionOrdersUnaryBeforeBinary = [
+  fileMain = """
+x = 1
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  oneTok = ((tokens filter: [t -> t lexeme == "1"]) toList) last
+  // cursor in the gap right after 1 shows all Int members
+  items = LspCompletion itemsFor: fileMain line: (oneTok line - 1) character: (oneTok end) resolver: resolver
+  labels = items map: [it label]
+  plain = ((items filter: [it -> (it label isBinaryOperator) not]) toList map: [it label]) toList
+  operators = ((items filter: [it -> it label isBinaryOperator]) toList map: [it label]) toList
+  Assert that: labels equals: (plain + operators)
+  Assert that: (labels contains: "inc") equals: true
+  Assert that: (labels contains: "==") equals: true
+  Assert that: ((labels first) isBinaryOperator) equals: false
+  Assert that: ((labels last) isBinaryOperator) equals: true
+]
+
+Test lspCompletionFieldsComeBeforeOperators = [
+  fileMain = """
+type Box
+  size: Int
+
+x = (Box size: 1) si
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  items = LspTestHelper completionItemsAtWordEnd: fileMain word: "si"
+  labels = items map: [it label]
+  Assert that: (labels contains: "size") equals: true
+  fieldMaybe = items find: [it -> it label == "size"]
+  field = fieldMaybe expect: "field item must exist"
+  Assert that: field kind equals: 5
+]
+
+// keyword methods complete as snippets with a tab stop per argument
+Test lspCompletionKeywordBuildsSnippet = [
+  fileMain = """
+Int foo: String bar: Bool -> Int = 1
+
+x = 1 fo
+"""
+  items = LspTestHelper completionItemsAtWordEnd: fileMain word: "fo"
+  labels = items map: [it label]
+  Assert that: (labels contains: "foo:bar:") equals: true
+  itemMaybe = items find: [it -> it label == "foo:bar:"]
+  item = itemMaybe expect: "keyword item must exist"
+  dollar = (36 toChar) toString
+  Assert that: item snippet equals: ("foo: " + dollar + "{1:String} bar: " + dollar + "{2:Bool}")
+  Assert that: item kind equals: 2
+  text = (item toJson) toJsonStr
+  Assert that: (text contains: "\"insertTextFormat\": 2.0") equals: true
+  Assert that: (text contains: "\"insertText\"") equals: true
+  plainItemMaybe = items find: [it -> it label == "double"]
+]
+
+Test lspCompletionBoolKeywordsAreNotMangled = [
+  fileMain = """
+x = 1 > 0
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  boolT = resolver db dtc bool
+  items = LspCompletion memberItems: resolver receiverType: boolT prefix: "ifTr"
+  labels = items map: [it label]
+  Assert that: (labels contains: "ifTrue:ifFalse:") equals: true
+  Assert that: (labels contains: "ifTrue__ifFalse") equals: false
+  dollar = (36 toChar) toString
+  itemMaybe = items find: [it -> it label == "ifTrue:ifFalse:"]
+  item = itemMaybe expect: "ifTrue item must exist"
+  Assert that: item snippet equals: ("ifTrue: " + dollar + "{1:[ -> T]} ifFalse: " + dollar + "{2:[ -> T]}")
+]
+
+Test lspCompletionAfterTypeNameShowsConstructors = [
+  source = """
+type Person
+  name: String
+  age: Int
+
+constructor Person name: String age: Int -> Person = [
+  this name: name age: age
+]
+
+p = Person
+""" trimIndent
+  fileMain = source + " "
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  personTok = ((tokens filter: [t -> t lexeme == "Person"]) toList) last
+  items = LspCompletion itemsFor: fileMain line: (personTok line - 1)
+    character: personTok end resolver: resolver
+  labels = items map: [it label]
+  Assert that: (labels contains: "name:age:") equals: true
+  Assert that: (labels contains: "name") equals: false
+  Assert that: (labels contains: "age") equals: false
+  Assert that: (labels contains: "toString") equals: false
+  ctorMaybe = items find: [it -> it label == "name:age:"]
+  ctor = ctorMaybe expect: "constructor item must exist"
+  dollar = (36 toChar) toString
+  Assert that: ctor snippet equals: ("name: " + dollar + "{1:String} age: " + dollar + "{2:Int}")
+]
+
+// the end of the last line must not fall into the eof token
+// and a number prefix that matches nothing still offers members
+Test lspCompletionAfterNumberAtEndOfLine = [
+  content = "x = 123 "
+  items = LspCompletion itemsFor: content line: 0 character: 8
+    resolver: (ResolverHelper resolve: #{"main" content} entryPoint: "main")
+  labels = items map: [it label]
+  Assert that: (labels contains: "inc") equals: true
+
+  noNewline = "x = 123"
+  eolItems = LspCompletion itemsFor: noNewline line: 0 character: 7
+    resolver: (ResolverHelper resolve: #{"main" noNewline} entryPoint: "main")
+  eolLabels = eolItems map: [it label]
+  Assert that: (eolLabels contains: "inc") equals: true
+
+  pastItems = LspCompletion itemsFor: noNewline line: 0 character: 10
+    resolver: (ResolverHelper resolve: #{"main" noNewline} entryPoint: "main")
+  pastLabels = pastItems map: [it label]
+  Assert that: (pastLabels contains: "inc") equals: true
+]
+
+// sortText carries the group rank so clients keep unary before binary
+Test lspCompletionSortTextFollowsGroups = [
+  fileMain = """
+Int foo: String bar: Bool -> Int = 1
+
+x = 1
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  oneTok = ((tokens filter: [t -> t lexeme == "1"]) toList) last
+  items = LspCompletion itemsFor: fileMain line: (oneTok line - 1) character: (oneTok end) resolver: resolver
+  unaryMaybe = items find: [it -> it label == "inc"]
+  unary = unaryMaybe expect: "unary item must exist"
+  Assert that: unary sortText equals: "0.inc"
+  keywordMaybe = items find: [it -> it label == "foo:bar:"]
+  keyword = keywordMaybe expect: "keyword item must exist"
+  Assert that: keyword sortText equals: "2.foo:bar:"
+  binaryMaybe = items find: [it -> it label == "=="]
+  binary = binaryMaybe expect: "binary item must exist"
+  Assert that: binary sortText equals: "3.=="
+]
+
+// typed nodes must cover method bodies so completion works inside blocks
+Test lspCompletionInsideMethodBodyAfterLiteral = [
+  fileMain = """
+Int from: Int -> Int = [
+  ^ 123
+]
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  numTok = ((tokens filter: [t -> t lexeme == "123"]) toList) last
+  items = LspCompletion itemsFor: fileMain line: (numTok line - 1)
+    character: (numTok end - 1) resolver: resolver
+  labels = items map: [it label]
+  Assert that: (labels contains: "inc") equals: true
+]
+
+// inside parens the type of the paren expression drives the members
+Test lspCompletionInsideParensSuggestsMembers = [
+  fileMain = """
+Int from: Int -> Int = [
+  ^ 123
+]
+
+(1 from: 2, from: 42)
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  openTok = ((tokens filter: [t -> t lexeme == "("]) toList) first
+  items = LspCompletion itemsFor: fileMain line: (openTok line - 1)
+    character: (openTok end - 1) resolver: resolver
+  labels = items map: [it label]
+  Assert that: (labels contains: "from:") equals: true
+  Assert that: (labels contains: "inc") equals: true
+]
+
+// a keyword selector part completes against the receiver of the send
+Test lspCompletionOnKeywordSelectorPart = [
+  fileMain = """
+Int from: Int -> Int = [
+  ^ 123
+]
+
+(1 from: 2, from: 42)
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  // the lexer keeps the colon out of the lexeme and the declaration
+  // has its own from: so take the last one inside the parens
+  selTok = ((tokens filter: [t -> t lexeme == "from"]) toList) last
+  items = LspCompletion itemsFor: fileMain line: (selTok line - 1)
+    character: (selTok end - 1) resolver: resolver
+  labels = items map: [it label]
+  Assert that: (labels contains: "from:") equals: true
+  Assert that: (labels contains: "inc") equals: false
+]
+
+// after a closing bracket the paren expression type drives the members
+Test lspCompletionAfterClosingParen = [
+  fileMain = """
+x = (1)
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  closeTok = ((tokens filter: [t -> t lexeme == ")"]) toList) last
+  items = LspCompletion itemsFor: fileMain line: (closeTok line - 1)
+    character: (closeTok end - 1) resolver: resolver
+  labels = items map: [it label]
+  Assert that: (labels contains: "inc") equals: true
+  Assert that: (labels contains: "x") equals: false
+]
+
+// resolver error messages may carry ansi colors which break json frames
+Test lspStripAnsiRemovesColorCodes = [
+  esc = (27 toChar) toString
+  colored = esc + "[36m Type(Int)" + esc + "[0m"
+  Assert that: (colored lspStripAnsi) equals: " Type(Int)"
+  Assert that: ("plain" lspStripAnsi) equals: "plain"
+]
+
+Test lspDiagnosticMessageIsCleanJson = [
+  tok = Token kind: TokenType.Identifier lexeme: "x" line: 1 start: 1 end: 2
+    file: (SourceFile path: "/tmp/doc.niva")
+  esc = (27 toChar) toString
+  error::ResolveErrors = LazyError :tok msg: (esc + "[31m wrong arg type")
+  diagnostic = CompilerDiagnostic fromError: error requestVersion: 1
+  notice = LspDiagnosticNotice forPath: "/tmp/doc.niva"
+    compilerDiagnostics: {diagnostic} workspace: (LspWorkspace fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false)
+  text = (notice publishParams) toJsonStr
+  Assert that: (text contains: "wrong arg type") equals: true
+  Assert that: (text contains: esc) equals: false
+  Assert that: (text lspValidJson) equals: true
+]

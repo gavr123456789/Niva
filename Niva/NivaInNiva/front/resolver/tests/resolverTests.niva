@@ -38,6 +38,18 @@ Test constructorReturnType = [
 
 ]
 
+Test duplicateMethodErrorAtDuplicate = [
+  source = "type Person name: String age: Int\nPerson sas = 123\nPerson sas = 123"
+
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  error = errors first
+  Assert that: (error tok line) equals: 3
+  Assert that: (error tok start) equals: 8
+  Assert that: (error tok end) equals: 11
+]
+
 Test errorEffectsMismatch = [
   fileMain = """
     Unit sas -> Int = [
@@ -1636,4 +1648,58 @@ Test interpolatedStringResolvesToStringConcat = [
   tVal = tDecl value asBinaryMsgT
   Assert that: tVal typeInfo t name equals: "String"
   Assert that: tVal dbMsg name equals: "+"
+]
+
+Test unknownMethodSuggestsClosestName = [
+  fileMain = """
+    Int double -> Int = this * 2
+
+    x = 1 duble
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "did you mean double", assertTrue
+]
+
+Test unknownTypeSuggestsClosestName = [
+  fileMain = """
+    type Person
+      name: String
+
+    x = Persn name: "a"
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "did you mean Person", assertTrue
+]
+
+Test unknownLocalNameSuggestsClosestName = [
+  fileMain = """
+    Int run = [
+      value = 1
+      ^ valu + 1
+    ]
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "did you mean value", assertTrue
+]
+
+Test suggestionsLimitSortAndDuplicates = [
+  matches = Suggestions matchesFor: "in" candidates: {"inc" "inn" "into" "int" "abc" "INN"}
+  Assert that: matches count equals: 3
+  Assert that: matches first equals: "inc"
+  Assert that: (matches at: 1) equals: "inn"
+  Assert that: matches last equals: "int"
+]
+
+Test suggestionsEmptyWhenNothingIsClose = [
+  matches = Suggestions matchesFor: "zzzzzz" candidates: {"a" "b" "person"}
+  Assert that: matches isEmpty equals: true
 ]

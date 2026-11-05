@@ -17,7 +17,7 @@ mut Parser messageDeclInline -> Bool =
   this match: TokenType.Return, ifTrue: [true] ifFalse: [false]
 
 // read the body and build the declaration while the caller handles the assign
-mut Parser messageDeclFrom(tok): Token receiver: AstType2 name: String args: List(NameAndAstType) returnType: AstType2? isConstructor: Bool isInline: Bool -> MessageDecl = [
+mut Parser messageDeclFrom(tok): Token declNameToken: Token receiver: AstType2 name: String args: List(NameAndAstType) returnType: AstType2? isConstructor: Bool isInline: Bool -> MessageDecl = [
   isSingleExpr = this peek kind != TokenType.OpenBracket
   body = this parseBodyOrSingleExpr
   ^ MessageDecl
@@ -30,6 +30,7 @@ mut Parser messageDeclFrom(tok): Token receiver: AstType2 name: String args: Lis
     :isSingleExpr
     :isConstructor
     :isInline
+    :declNameToken
 ]
 
 mut Parser
@@ -68,7 +69,7 @@ mut Parser
         ^ this nextExpression: this step
       ]
       // Int inc ->? = ^[]
-      this messageDeclFrom: tok receiver: receiverType :name args: {} :returnType :isConstructor :isInline
+      this messageDeclFrom: tok declNameToken: tok2 receiver: receiverType :name args: {} :returnType :isConstructor :isInline
     ] ifFalse: [
       kwParts2 = kwPartsMaybe expect: "Expected keyword declaration arguments"
       returnType = this messageDeclReturnType
@@ -82,7 +83,7 @@ mut Parser
       kwName = kwParts2 nameParts joinWith: "__" transform: [
         it
       ]
-      this messageDeclFrom: tok receiver: receiverType name: kwName args: kwParts2 args :returnType :isConstructor :isInline
+      this messageDeclFrom: tok declNameToken: tok2 receiver: receiverType name: kwName args: kwParts2 args :returnType :isConstructor :isInline
     ]
   ]
   | TokenType.BinarySymbol => [
@@ -108,6 +109,7 @@ mut Parser
     // Int inc ->? = ^[]
 
     this messageDeclFrom: tok
+      declNameToken: tok2
       receiver: receiverType
       :name
       args: {(NameAndAstType name: arg lexeme astType: argType)}
@@ -179,6 +181,7 @@ extend mut Parser [
 
         this matchAssert: TokenType.Assign
         this messageDeclFrom: token
+          declNameToken: tok2
           receiver: receiverType
           :name
           args: {}
@@ -196,6 +199,7 @@ extend mut Parser [
           it
         ]
         this messageDeclFrom: token
+          declNameToken: tok2
           receiver: receiverType
           name: kwName
           args: kwParts args
@@ -221,6 +225,7 @@ extend mut Parser [
         it
       ]
       this messageDeclFrom: token
+        declNameToken: tok2
         receiver: receiverType
         name: kwName
         args: kwParts2 args
@@ -246,6 +251,7 @@ extend mut Parser [
 
       args = {(NameAndAstType name: arg lexeme astType: argType)}
       this messageDeclFrom: token
+        declNameToken: tok2
         receiver: receiverType
         :name
         :args

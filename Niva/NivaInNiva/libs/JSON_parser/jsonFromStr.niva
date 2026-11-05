@@ -5,10 +5,11 @@ type JsonParser
 mut JsonParser peek -> Char = input at: pos
 mut JsonParser advance = pos <- pos inc
 
+mut JsonParser atEnd -> Bool = pos >= input count
+
 mut JsonParser skipWhitespace = [
-    [(pos < input count) &&
-    (input at: pos, isWhitespace)]
-        whileTrue: [ pos <- pos inc ]
+    [(this atEnd) not && ((this peek) isWhitespace)]
+        whileTrue: [ this advance ]
 ]
 
 mut JsonParser consume(expected): Char =
@@ -16,11 +17,15 @@ mut JsonParser consume(expected): Char =
         ifTrue: [ this advance ]
         ifFalse: [ ("Expected " + expected toString) echo ]
 
+mut JsonParser literalEnded -> Bool = [
+    (this atEnd) ifTrue: [^ true]
+    ^ " ,]}" contains: ((this peek) toString)
+]
+
 mut JsonParser parseLiteral -> String = [
     start = pos
-    [ (pos < input count) && (" ,]}" contains: (input at: pos, toString), not) ]
-        whileTrue: [ pos <- pos inc ]
-    ^ input slice: start..(pos - 1)
+    [(this literalEnded) not] whileTrue: [ this advance ]
+    ^ input slice: start..((this pos) - 1)
 ]
 
 mut JsonParser parseValue -> JsonValue = [
@@ -52,13 +57,13 @@ mut JsonParser parseValue -> JsonValue = [
 mut JsonParser parseString -> String = [
     this consume: '"'
     sb = StringBuilder new
-    [ (pos < input count) && (this peek != '"') ] whileTrue: [
+    [ ((this pos) < input count) && (this peek != '"') ] whileTrue: [
         c = this peek
         this advance
         sb append: c toString
 
         c == '\\' ifTrue: [
-            pos < input count ifTrue: [
+            ((this pos) < input count) ifTrue: [
                 sb append: this peek toString
                 this advance
             ]

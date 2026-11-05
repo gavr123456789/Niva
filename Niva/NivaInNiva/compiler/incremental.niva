@@ -231,11 +231,14 @@ CompilerCandidate emitBackend -> CompilerBackendArtifact = [
   cljMode = compilerConfig hotReload
     ifTrue: [CljEmitMode.HotReload]
     ifFalse: [CljEmitMode.Program]
+  // lsp builds only need diagnostics so the go artifact stays empty
   content = backend == "clj" ifTrue: [
     CljBackend fullFromIrModule: irModule debug: false mode: cljMode
   ] ifFalse: [
-    TO DO: "incremental backend is not available for " + backend
-    ""
+    backend == "go" ifTrue: [""] ifFalse: [
+      TO DO: "incremental backend is not available for " + backend
+      ""
+    ]
   ]
   cljTarget = compilerConfig target == "bb"
     ifTrue: [CljTarget.Bb]
@@ -424,6 +427,20 @@ type CompilerDiagnostic
   requestVersion: Int
   path: String
   message: String
+  line: Int
+  start: Int end: Int
+
+constructor CompilerDiagnostic plain(path): String requestVersion: Int message: String
+    -> CompilerDiagnostic =
+  CompilerDiagnostic :requestVersion :path :message line: 0 start: 0 end: 0
+
+// token positions are one based and lsp wants zero based line
+// and zero based exclusive end so subtract one from every token value
+constructor CompilerDiagnostic fromError(error): ResolveErrors requestVersion: Int -> CompilerDiagnostic = [
+  tok = error tok
+  ^ CompilerDiagnostic :requestVersion path: tok file path
+    message: error msg line: (tok line - 1) start: (tok start - 1) end: (tok end - 1)
+]
 
 type CompilerCompilationResult
   requestVersion: Int
@@ -484,7 +501,7 @@ CompilerSession commitResult(result): CompilerCompilationResult incremental: Boo
   |=> this commitResult: result
 
 CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot resolver: ResolverHelper config: CompilerConfigFingerprint -> CompilerCandidate = [
-  ir = resolver toIrModule
+  ir = resolver toIrModuleForBackend: (config backend)
   genericFunctionIds = ir functions filter: [it generics isNotEmpty], map: [it id]
   genericUses::mut Map(String, Set(String)) = #{}!
   resolver specializationUses forEach: [key, contributors ->
@@ -497,7 +514,7 @@ CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot resolver: Resolver
 
 CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot: ResolverInterfaceSnapshot bodyResolver: ResolverHelper bodyModules: Set(String) config: CompilerConfigFingerprint -> CompilerCandidate = [
   apiHashes = interfaceSnapshot interfaceApiHashes
-  bodyIr = bodyResolver toIrModule
+  bodyIr = bodyResolver toIrModuleForBackend: (config backend)
 
   // Keep the last typed/IR result for modules outside the body frontier.  The
   // new resolver contains only the selected packages, so a changed body
@@ -568,8 +585,7 @@ CompilerSession compileCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot:
     // A working TyperDB starts with the declaration-pass errors, so reading it
     // once avoids publishing duplicate diagnostics for the same source token.
     bodyResolver db listOfErrors forEach: [error ->
-      diagnostics add: (CompilerDiagnostic :requestVersion
-        path: error tok file path message: error toConsoleMsg)
+      diagnostics add: (CompilerDiagnostic fromError: error :requestVersion)
     ]
     diagnostics isEmpty ifFalse: [
       this compilationFailure: requestVersion diagnostics: diagnostics toList
@@ -591,9 +607,8 @@ CompilerSession compileCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot:
         ]
       ]
       shapeChanges forEach: [change ->
-        diagnostics add: (CompilerDiagnostic :requestVersion
-          path: snapshot entryPoint + ".niva"
-          message: "hard restart required: " + change +
+        diagnostics add: (CompilerDiagnostic plain: (snapshot entryPoint + ".niva")
+          :requestVersion message: "hard restart required: " + change +
             "; automatic state migration is not supported")
       ]
       diagnostics isEmpty ifFalse: [

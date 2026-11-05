@@ -602,7 +602,7 @@ Test goErrorDomainThrowCodegen = [
   """ containsAll: {
     "type main_MyError interface {\n    error\n    ismain_MyError()\n}" "func (this main_Error1) Error() string { if this.nivaMessage != \"\" { return this.nivaMessage }; return \"Error1\" }"
     "func (this main_Error1) Unwrap() error { return this.nivaCause }"
-    "func main__core_Unit__foo(this struct{}) (int, error) {" "return 0, main_Error2{404, \"\", nil, \"\"}" "return 42, nil"
+    "func main__core_Unit__foo(this struct{}) (int, error) {" "return 0, main_Error2{404, \"\", nil, string(debug.Stack())}" "return 42, nil"
   }
 ]
 
@@ -800,11 +800,11 @@ Test goBindByNameInstance = [
 Test goBindEmitImportsAllDeclaredPackages = [
   Assert nivaFiles: #{
     "main" """
-    value = "  niva  " trim
+    value = "  niva  " trimAll
     value echo
   """
     "strings.bind" """
-    String trim -> String = Bind imports: #("fmt" "strings") emit: "fmt.Sprint(strings.TrimSpace($0))"
+    String trimAll -> String = Bind imports: #("fmt" "strings") emit: "fmt.Sprint(strings.TrimSpace($0))"
   """
   } containsAll: {"fmt.Sprint(strings.TrimSpace(\"  niva  \"))" "\"fmt\"" "\"strings\""}
 ]

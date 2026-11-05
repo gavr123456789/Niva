@@ -542,15 +542,36 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
     | varType
     | null => [
       name first isUpperCase ifTrue: [
-        q = db findByTypeName: name
-        IdentifierT :token typeInfo: q toTypeInfoDefault :name :path isNameOfTheType: true
+        (name contains: ".") ifTrue: [
+          q = db findByTypeName: name
+          IdentifierT :token typeInfo: q toTypeInfoDefault :name :path isNameOfTheType: true
+        ] ifFalse: [
+          qMaybe = db tryFindTypeByName: name
+          | qMaybe
+          | null => [
+              typeHint = Suggestions suffixFor: name candidates: (db allTypeNames)
+              IdentifierT
+                :token
+                typeInfo: (db errorTypeInfoFrom: token withMsg: ("Unknown type $name" + typeHint))
+                :name
+                :path
+                isNameOfTheType: true
+            ]
+          |=> IdentifierT :token typeInfo: qMaybe toTypeInfoDefault :name :path isNameOfTheType: true
+        ]
       ] ifFalse: [
         thisType = c lookupForVar: "this"
         | thisType
         | null => [
           contextString = c allKnownVars
-          pos = token toPosition toString
-          TO DO: "Cant find $this in the current context: \n$contextString " + pos
+          nameHint = Suggestions suffixFor: name candidates: (c knownVarNames)
+          IdentifierT
+            :token
+            typeInfo: (db errorTypeInfoFrom: token
+              withMsg: ("Cant find $this in the current context: \n$contextString" + nameHint + " at " + (token toPosition)))
+            :name
+            :path
+            isNameOfTheType: false
         ]
         |=> [
           thisIdent = IdentifierT
@@ -576,7 +597,14 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
               | unionField
               | null => [
                 contextString = c allKnownVars
-                TO DO: "cant find " + name + " on " + thisType t toString + " at " + token toPosition + " in " + contextString
+                nameHint = Suggestions suffixFor: name candidates: (c knownVarNames)
+                IdentifierT
+                  :token
+                  typeInfo: (db errorTypeInfoFrom: token
+                    withMsg: "cant find " + name + " on " + (thisType t toString) + " at " + (token toPosition) + " in " + contextString + nameHint)
+                  :name
+                  :path
+                  isNameOfTheType: false
               ]
               |=> [
                 getter = NivaMethod
@@ -605,22 +633,34 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
             ]
             |=> [
               contextString = c allKnownVars
-              TO DO: "Cant find $this in the current context: \n$contextString"
+              nameHint = Suggestions suffixFor: name candidates: (c knownVarNames)
+              IdentifierT
+                :token
+                typeInfo: (db errorTypeInfoFrom: token
+                  withMsg: ("Cant find $this in the current context: \n$contextString" + nameHint))
+                :name
+                :path
+                isNameOfTheType: false
             ]
           ]
           |=> [
-            methodMaybe kind != MessageSendKind.Getter ifTrue: [
-              contextString = c allKnownVars
-              TO DO: "Cant find $this in the current context: \n$contextString"
-            ]
-
-            UnaryMsgT
-              receiver: thisIdent
-              :token
-              typeInfo: methodMaybe returnTypeInfo
-              dbMsg: methodMaybe
-              selector: (Identifier :token :name path: null)
-              kind: methodMaybe kind
+            contextString = c allKnownVars
+            nameHint = Suggestions suffixFor: name candidates: (c knownVarNames)
+            | methodMaybe kind != MessageSendKind.Getter
+            | true => IdentifierT
+                :token
+                typeInfo: (db errorTypeInfoFrom: token
+                  withMsg: ("Cant find $this in the current context: \n$contextString" + nameHint))
+                :name
+                :path
+                isNameOfTheType: false
+            |=> UnaryMsgT
+                receiver: thisIdent
+                :token
+                typeInfo: methodMaybe returnTypeInfo
+                dbMsg: methodMaybe
+                selector: (Identifier :token :name path: null)
+                kind: methodMaybe kind
           ]
         ]
       ]
@@ -630,10 +670,18 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
   ]
   | MutableTypeIdentifier => [
     typeIdentifier = identifier
-    q = db findByTypeName: typeIdentifier name
+    qMaybe = db tryFindTypeByName: typeIdentifier name
+    mutTypeInfo = | qMaybe
+      | null => [
+          typeHint = Suggestions suffixFor: typeIdentifier name candidates: (db allTypeNames)
+          db addErrorFromTok: typeIdentifier token
+            withMsg: ("Unknown type " + typeIdentifier name + typeHint)
+          TypeInfo t: (db dtc nothing) isMut: true listOfErrors: {}
+        ]
+      |=> (TypeInfo t: qMaybe isMut: true listOfErrors: {})
     IdentifierT
       token: typeIdentifier token
-      typeInfo: (TypeInfo t: q isMut: true listOfErrors: {})
+      typeInfo: mutTypeInfo
       name: typeIdentifier name
       path: typeIdentifier path
       isNameOfTheType: true
@@ -754,7 +802,14 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
         ]
 
       | expectedCollectionType
-      | null => TO DO: "Can't infer type of the ListLiteral | SetLiteral without elements at " + token file path + ":" + token line toString
+      | null => [
+          db addErrorFromTok: token
+            withMsg: "Cant infer type of an empty collection at " + (token file path) + ":" + (token line toString)
+          emptyItemType = db dtc nothing
+          emptyListType = db addCollectionInstantiationIfAbsent: (ListT t: emptyItemType)
+          emptyBody = TypedBody v: {} t: (db dtc unit) listOfErrors: {}
+          ListLiteralT :token elements: emptyBody typeInfo: (TypeInfo t: emptyListType isMut: isMutable listOfErrors: {})
+        ]
       |=> [
         | expectedCollectionType
         | ListT => [
@@ -767,7 +822,14 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
           db addCollectionInstantiationIfAbsent: expectedCollectionType
           ^ SetLiteralT :token elements: typedBody typeInfo: (TypeInfo t: expectedCollectionType isMut: isMutable listOfErrors: {})
         ]
-        |=> [TO DO: "Expected List|Set for empty collection, got " + expectedCollectionType toString + " at " + token file path + ":" + token line toString]
+        |=> [
+            db addErrorFromTok: token
+              withMsg: "Expected List or Set for an empty collection, got " + (expectedCollectionType toString) + " at " + (token file path) + ":" + (token line toString)
+            fallbackItemType = db dtc nothing
+            fallbackListType = db addCollectionInstantiationIfAbsent: (ListT t: fallbackItemType)
+            fallbackBody = TypedBody v: {} t: (db dtc unit) listOfErrors: {}
+            ListLiteralT :token elements: fallbackBody typeInfo: (TypeInfo t: fallbackListType isMut: isMutable listOfErrors: {})
+          ]
 
       ]
     ]

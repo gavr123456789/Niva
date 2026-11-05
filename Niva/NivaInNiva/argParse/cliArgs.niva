@@ -45,6 +45,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
         niva build [FILE] [OPTIONS]
         niva watch [FILE] [OPTIONS]
         niva ir [FILE] [OPTIONS]
+        niva lsp [OPTIONS] — run the lsp server
         niva info — print packages, types, fields, and methods as Markdown
         niva info PACKAGE.TYPE — print information about one type
         niva infofull — print all packages including core types
@@ -52,7 +53,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
       FILE defaults to main.niva.
 
       Options:
-        --backend=go|clj|lsp — select backend (default: clj)
+        --backend=go|clj — select backend (default: clj)
         --debug — include Niva stack traces in the Clojure backend
         --repl — with run start a watched niva with nrepl , with build emit a loadable module
         --repl-line=N — with build --repl emit entry expressions starting at source line N
@@ -77,6 +78,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
     | "ir" => CompilerOption.Ir
     | "info" => CompilerOption.Info
     | "infofull" => CompilerOption.InfoFull
+    | "lsp" => CompilerOption.LspServer
     |=> CompilerOption.Help
 
   unknownCommand = (option == CompilerOption.Help) && (commandIsHelp not)
@@ -91,6 +93,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   mut incremental = false
   mut runtimeArgs::List::String = {}
   mut backend = CompilerBackend.Clj
+  mut backendExplicit = false
   mut runtime = CompilerRuntime.Bb
   mut runtimeExplicit = false
   mut target = CompilerTarget.Bb
@@ -167,11 +170,11 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
           mut handled = false
           arg startsWith: "--backend=", ifTrue: [
             handled <- true
+            backendExplicit <- true
             backendValue = arg substringAfter: "="
             | backendValue
             | "go" => backend <- CompilerBackend.Go
             | "clj" | "clojure" => backend <- CompilerBackend.Clj
-            | "lsp" => backend <- CompilerBackend.Lsp
             |=> invalid <- true
           ]
           arg startsWith: "--repl-line=", ifTrue: [
@@ -211,6 +214,9 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
     target <- CompilerTarget.Jolt
   ]
 
+  // lsp mode compiles user code with the go backend unless another one is explicit
+  (option == CompilerOption.LspServer) && (backendExplicit not) ifTrue: [backend <- CompilerBackend.Go]
+
   // a repl run is a watched niva session so edits recompile into the live session
   replWatch = (option == CompilerOption.Run) && repl && (backend == CompilerBackend.Clj)
   replSession = repl && ((option == CompilerOption.Run) || (option == CompilerOption.Watch)) &&
@@ -226,7 +232,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   |=> ArgsParsed :path :option :backend :runtime :target :verbose :debug :repl :replLine :nativeBuild :incremental :runtimeArgs
 ]
 
-enum CompilerOption = Run | Build | Watch | Ir | Daemon | RunTests | Info | InfoFull | Help
-enum CompilerBackend = Go  | Clj | Lsp
+enum CompilerOption = Run | Build | Watch | Ir | Daemon | RunTests | Info | InfoFull | LspServer | Help
+enum CompilerBackend = Go  | Clj
 enum CompilerRuntime = Jvm | Bb | Jolt
 enum CompilerTarget = Jvm | Bb | Go | Ixgo | Jolt

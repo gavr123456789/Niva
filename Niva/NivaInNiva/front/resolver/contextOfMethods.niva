@@ -67,6 +67,19 @@ extend Context [
     |=> result
   ]
 
+  // plain names of every var visible in this context and its parents
+  // used to build did you mean hints for unknown name errors
+  on knownVarNames -> List(String) = [
+    names::mut List(String) = {}!
+    mut c::Context? = this
+    [c != null] whileTrue: [
+      current = c expect: "Context parent disappeared during traversal"
+      current vars forEach: [key, ignoredType -> names add: key]
+      c <- current parent
+    ]
+    ^ names toList
+  ]
+
   on allKnownVars -> String = [
     compute = [c::Context ->
       pairs::mut List(String) = {}!

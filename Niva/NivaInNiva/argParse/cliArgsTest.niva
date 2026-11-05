@@ -97,11 +97,22 @@ Test cliArgsIncrementalFlag = [
 
 Test cliArgsIncrementalIsOptIn = [
   clean = ArgParser args: {"run" "main.niva"} toList
-  incremental = ArgParser args: {"run" "main.niva" "--backend=lsp" "--incremental"} toList
+  incremental = ArgParser args: {"run" "main.niva" "--incremental"} toList
 
   Assert that: clean incremental equals: false
-  Assert that: incremental backend equals: CompilerBackend.Lsp
+  Assert that: incremental backend equals: CompilerBackend.Clj
   Assert that: incremental incremental equals: true
+]
+
+Test cliArgsLspDefaultsToGoBackend = [
+  result = ArgParser args: {"lsp"} toList
+  Assert that: result option equals: CompilerOption.LspServer
+  Assert that: result backend equals: CompilerBackend.Go
+]
+
+Test cliArgsLspKeepsExplicitBackend = [
+  result = ArgParser args: {"lsp" "--backend=clj"} toList
+  Assert that: result backend equals: CompilerBackend.Clj
 ]
 
 Test cliArgsInfoTypePath = [
