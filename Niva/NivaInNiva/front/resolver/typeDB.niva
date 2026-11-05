@@ -8,7 +8,9 @@ type TyperDB
   internalTypesCache: mut Map(String, NivaType) // types from Core pkg
   typesWithSameNames: mut Map(String, mut List::NivaType)
   typeDeclarationTokens: mut Map(String, Token)
+  typeDeclarationNameTokens: mut Map(String, Token)
   methodDeclarationTokens: mut Map(String, Token)
+  methodDeclarationNameTokens: mut Map(String, Token)
   unionRootToBranches: mut Map(String, mut Set::String)
   branchIdToParentId: mut Map(String, String)
 
@@ -148,7 +150,9 @@ constructor TyperDB new -> TyperDB = [
     internalTypesCache: corePkg types
     :typesWithSameNames
     typeDeclarationTokens: #{}!
+    typeDeclarationNameTokens: #{}!
     methodDeclarationTokens: #{}!
+    methodDeclarationNameTokens: #{}!
     unionRootToBranches: #{}!
     branchIdToParentId: #{}!
     :typesById
@@ -496,6 +500,28 @@ extend TyperDB [
     |=> actual isAssignableTo: expected db: this
   ]
 
+  // names of all known types in every package
+  // used to build did you mean hints for unknown type errors
+  on allTypeNames -> List(String) = [
+    names::mut List(String) = {}!
+    packages forEach: [ignored, pkg ->
+      pkg types forEach: [typeName, ignoredType -> names add: typeName]
+    ]
+    ^ names toList
+  ]
+
+  // names of all known methods for one type
+  // used to build did you mean hints for unknown method errors
+  on methodNamesFor(forType): NivaType -> List(String) = [
+    bucketsMaybe = typeToMethodBuckets at: (forType toMangledName)
+    | bucketsMaybe
+    | null => [
+        empty::mut List(String) = {}!
+        empty toList
+      ]
+    |=> (bucketsMaybe allMethods map: [it name]) toList
+  ]
+
   on findUnionField(rootType): TypeT fieldName: String -> TypeTField? = [
     rootId = rootType toIdString
     branchesMaybe = unionRootToBranches at: rootId
@@ -524,6 +550,11 @@ extend TyperDB [
 
   /// adds method to protocol, if no such protocol - creates it
   on addMethod(m): NivaMethod forType: NivaType = [
+    // methods of an unknown type are not stored, the type resolves to nothing
+    isNothingReceiver = | forType
+      | NothingT => true
+      |=> false
+    isNothingReceiver ifTrue: [^ ()]
     | forType
     | NullableT => [
       bucketsMaybe = nullableMethods at: m name
@@ -536,9 +567,11 @@ extend TyperDB [
         |=> bucketsMaybe
       key = this nullableMethodKeyFor: forType v
       contains = buckets contains: m methodBucketKind name: key
-      contains ifTrue: [TO DO: "Type $forType already has method $m"]
+      contains ifFalse: [
+        buckets putAt: m methodBucketKind name: key method: m
+      ]
 
-      buckets putAt: m methodBucketKind name: key method: m
+      contains ifTrue: [this addMethodDuplicateError: m forType: forType]
     ]
     |=> [
       bucketsMaybe = typeToMethodBuckets at: (forType toMangledName)
@@ -546,10 +579,23 @@ extend TyperDB [
         | null => TO DO: "Missing methods for type $forType"
         |=> bucketsMaybe
       contains = buckets contains: m methodBucketKind name: m name
-      contains ifTrue: [TO DO: "Type $forType already has method $m"]
+      contains ifFalse: [
+        buckets put: m
+      ]
 
-      buckets put: m
+      contains ifTrue: [this addMethodDuplicateError: m forType: forType]
     ]
+  ]
+
+
+  // a duplicate must stay visible so the editor can show its source place
+  on addMethodDuplicateError(m): NivaMethod forType: NivaType = [
+    methodName = m name
+    typeName = forType name
+    methodPkg = m pkgName
+    declMaybe = m decl
+    declMaybe ifNotNull: [decl -> this addErrorFromTok: decl declNameToken
+      withMsg: "Method $methodName for type $typeName already exists in package $methodPkg"]
   ]
 
 
@@ -578,13 +624,13 @@ extend TyperDB [
   on registerGenericReceiverMethod(m): NivaMethod forType: NivaType = [
     key = m pkgName + "__" + forType toMangledName + "__" + ((m methodBucketKind toString)) + "__" + m name
     duplicate = genericReceiverMethods at: key
-    duplicate != null ifTrue: [
-      TO DO: "Generic receiver method $m name already exists for $forType in package $m pkgName"
+    duplicate != null ifFalse: [
+      genericReceiverMethods at: key put: (GenericReceiverMethodTemplate
+        receiverPattern: forType
+        method: m
+        pkgName: m pkgName)
     ]
-    genericReceiverMethods at: key put: (GenericReceiverMethodTemplate
-      receiverPattern: forType
-      method: m
-      pkgName: m pkgName)
+    duplicate != null ifTrue: [this addMethodDuplicateError: m forType: forType]
   ]
 
   /// Returns a mapping only when the whole receiver shape matches. In
@@ -706,6 +752,7 @@ extend TyperDB [
               isSingleExpr: originalDeclMaybe isSingleExpr
               isConstructor: originalDeclMaybe isConstructor
               isInline: originalDeclMaybe isInline
+              declNameToken: originalDeclMaybe declNameToken
             specializedPkgMaybe = packages at: specializedWithActualReceiver pkgName
             specializedPkg = specializedPkgMaybe expect: "Missing package for specialized method"
             newDecl resolveBodyWithDb: this
@@ -750,8 +797,44 @@ extend TyperDB [
   ]
 
   on addErrorFromTok(tok): Token withMsg(msg): String = [
-    resolveError::ResolveErrors = LazyError :tok :msg
-    listOfErrors add: resolveError
+    // the same place can be visited by several passes so keep one error
+    duplicate = listOfErrors find: [
+      (it tok toPosition == tok toPosition) && (it msg == msg)
+    ]
+    duplicate == null ifTrue: [
+      resolveError::ResolveErrors = LazyError :tok :msg
+      listOfErrors add: resolveError
+    ]
+  ]
+
+  // poison type for an expression that failed to resolve
+  // nothing is the bottom type so it stays assignable everywhere
+  on errorTypeInfoFrom(tok): Token withMsg(msg): String -> TypeInfo = [
+    this addErrorFromTok: tok withMsg: msg
+    ^ TypeInfo t: (this dtc nothing) isMut: false listOfErrors: {}!
+  ]
+
+  // method used after a lookup failure so resolution can continue
+  // args mirror the call and every arg accepts anything
+  on recoveryMethodFor(receiver): TypedExpr2 name: String bucket: MethodBucketKind
+      args: List(NameAndExpr) -> NivaMethod = [
+    recoveryArgs = args map: [arg ->
+      TypeTField name: (arg name name) typeT: (this dtc any) isMut: false
+    ]
+    ^ NivaMethod
+      name: name
+      receiverType: (this dtc any)
+      genericTypeArgs: {}
+      args: (recoveryArgs toMutableList)
+      returnType: (this dtc nothing)
+      returnErrors: {}!
+      forMut: false
+      possibleErrors: {}
+      kind: MessageSendKind.Call
+      decl: null
+      protocolName: "recovery"
+      pkgName: "core"
+      isInline: false
   ]
 
   on addFatalErrorFromTok(tok): Token withMsg(msg): String = [
@@ -855,13 +938,16 @@ extend TyperDB [
     ] |=> TO DO: "Compiler bug: such type was already added to constructorsDB"
   ]
 
-  on registerTypeDeclaration(t): TypeT token: Token = [
-    typeDeclarationTokens at: (t pkgName + "." + t name) put: token
+  on registerTypeDeclaration(t): TypeT token: Token declNameToken: Token = [
+    key = t pkgName + "." + t name
+    typeDeclarationTokens at: key put: token
+    typeDeclarationNameTokens at: key put: declNameToken
   ]
 
-  on registerMethodDeclaration(receiver): NivaType name: String token: Token = [
+  on registerMethodDeclaration(receiver): NivaType name: String token: Token declNameToken: Token = [
     key = receiver pkgName + "." + receiver name + "." + name
     methodDeclarationTokens at: key put: token
+    methodDeclarationNameTokens at: key put: declNameToken
   ]
 
   on addGenericInstantiationIfAbsent(t): TypeT letterToType::Map(String, NivaType) -> TypeT = [
@@ -1067,6 +1153,10 @@ extend TyperDB [
 
   on findMethodInAllProtocols(name): String forType::NivaType receiver::TypedExpr2 bucket: MethodBucketKind -> NivaMethod? = [
     lookupType = forType
+    isNothingReceiver = | lookupType
+      | NothingT => true
+      |=> false
+    isNothingReceiver ifTrue: [^ null]
     constructorMethodMaybe = receiver isIdentifierConstructor ifTrue: [
       constructorsMaybe = this constructorsTypeToMethodNameToMethod at: (lookupType toMangledName)
       constructorsForType::mut Map(String, NivaMethod) = | constructorsMaybe
@@ -1243,7 +1333,10 @@ extend TyperDB [
           recoveryMethodMaybe expect: "Missing toString method for error recovery"
         ]
       |=> [
-        receiverHasErrors = receiver typeInfo listOfErrors isNotEmpty
+        receiverIsNothing = | receiverType
+          | NothingT => true
+          |=> false
+        receiverHasErrors = (receiver typeInfo listOfErrors isNotEmpty) || receiverIsNothing
 
         functionMethodMaybe::NivaMethod? = receiverHasErrors ifTrue: [null] ifFalse: [
           | receiverType
@@ -1254,7 +1347,7 @@ extend TyperDB [
               bool = dtc bool
 
               receiverType returnType sameTypeAs: bool, ifFalse: [
-                TO DO: "whileTrue receiver must return Bool"
+                this addErrorFromTok: receiver token withMsg: "whileTrue receiver must return Bool"
               ]
 
               whileTrueProto = NivaProtocol whileTrueFromDefaultTypes: dtc
@@ -1290,7 +1383,7 @@ extend TyperDB [
                   ifTrue: [
                     forbiddenMethod = this findMethodInAllProtocols: name forType: receiverType :receiver :bucket
                     | forbiddenMethod
-                    | null => [TO DO: "Searching for $name method but its not found for type $receiverType"]
+                    | null => this recoveryMethodFor: receiver :name :bucket args: {}
                     |=> [
                       this addErrorFromTok: receiver token withMsg: "Cannot call $name on an errorable value $receiverType use try first"
                       forbiddenMethod
@@ -1301,7 +1394,12 @@ extend TyperDB [
                     foundInAnyMaybe = this findMethodInAllProtocols: name forType: anyType :receiver :bucket
                     | foundInAnyMaybe
                     | null => [
-                                TO DO: "Searching for " + name + " method but its not found for type " + receiverType toString + " at " + receiver token toPosition]
+                        candidates = this methodNamesFor: receiverType
+                        suffix = Suggestions suffixFor: name candidates: candidates
+                        msg = "Cannot find $name for $receiverType at " + (receiver token toPosition) + suffix
+                        this addErrorFromTok: receiver token withMsg: msg
+                        this recoveryMethodFor: receiver :name :bucket args: {}
+                      ]
                     |=> foundInAnyMaybe
                   ]
             ]
@@ -1345,6 +1443,58 @@ extend TyperDB [
   ]
 
   on findByTypeName(typeName): String = this findByTypeName: typeName inPkg: null
+
+  // type lookup for declarations that records unknown names as errors
+  // and falls back to nothing so resolution can continue
+  on findTypeOrRecordUnknown(typeName): String tok: Token inPkg: String? -> NivaType = [
+    foundMaybe = | inPkg
+      | null => this tryFindTypeByName: typeName
+      |=> [
+          pkgMaybe = this packages at: inPkg
+          | pkgMaybe
+          | null => null
+          |=> pkgMaybe types at: typeName
+        ]
+    | foundMaybe
+    | null => [
+        msg = "Unknown type $typeName" + (Suggestions suffixFor: typeName candidates: (this allTypeNames))
+        this addErrorFromTok: tok withMsg: msg
+        this dtc nothing
+      ]
+    |=> foundMaybe
+  ]
+
+  // same search as findByTypeName but returns null instead of failing
+  // used for expression names so the resolver can record an error and go on
+  on tryFindTypeByName(typeName): String -> NivaType? = [
+    | typeName isGeneric
+    | true => UnresolvedGenericT name: typeName
+    |=> [
+      internalTypeMaybe = internalTypesCache at: typeName
+      | internalTypeMaybe
+      | null => [
+          sameNameType = typesWithSameNames at: typeName
+          | sameNameType
+          | null => [
+              packageMatches::mut List(NivaType) = {}!
+              packages values forEach: [pkg ->
+                packageType = pkg types at: typeName
+                | packageType
+                | null => ()
+                |=> [
+                  alreadyAdded = packageMatches any: [it toMangledName == packageType toMangledName]
+                  alreadyAdded ifFalse: [packageMatches add: packageType]
+                ]
+              ]
+              packageMatches count == 1 ifTrue: [packageMatches first] ifFalse: [null]
+            ]
+          |=> [
+              sameNameType count == 1 ifTrue: [sameNameType first] ifFalse: [null]
+            ]
+        ]
+      |=> internalTypeMaybe
+    ]
+  ]
 
 
   on findByTypeName(typeName): String inPkg(pkgName): String? -> NivaType = [
@@ -1578,7 +1728,9 @@ type ResolverLookupEnvironment
   internalTypesCache: Map(String, NivaType)
   typesWithSameNames: Map(String, List(NivaType))
   typeDeclarationTokens: Map(String, Token)
+  typeDeclarationNameTokens: Map(String, Token)
   methodDeclarationTokens: Map(String, Token)
+  methodDeclarationNameTokens: Map(String, Token)
   unionRootToBranches: Map(String, Set(String))
   branchIdToParentId: Map(String, String)
   typesById: Map(String, TypeT)
@@ -1630,7 +1782,9 @@ TyperDB toResolverLookupEnvironment -> ResolverLookupEnvironment = [
     internalTypesCache: internalTypesCache toMap
     typesWithSameNames: sameNames toMap
     typeDeclarationTokens: typeDeclarationTokens toMap
+    typeDeclarationNameTokens: typeDeclarationNameTokens toMap
     methodDeclarationTokens: methodDeclarationTokens toMap
+    methodDeclarationNameTokens: methodDeclarationNameTokens toMap
     unionRootToBranches: unionBranches toMap
     branchIdToParentId: branchIdToParentId toMap
     typesById: typesById toMap
@@ -1690,7 +1844,9 @@ ResolverLookupEnvironment newTyperDB -> TyperDB = [
   errorsMutable = errors toMutableList
   internalTypes = internalTypesCache toMutableMap
   typeTokens = typeDeclarationTokens toMutableMap
+  typeNameTokens = typeDeclarationNameTokens toMutableMap
   methodTokens = methodDeclarationTokens toMutableMap
+  methodNameTokens = methodDeclarationNameTokens toMutableMap
   parents = branchIdToParentId toMutableMap
   typesByIdMutable = typesById toMutableMap
   canonical = canonicalCollectionInstances toMutableMap
@@ -1708,7 +1864,8 @@ ResolverLookupEnvironment newTyperDB -> TyperDB = [
   ^ TyperDB
     listOfErrors: errorsMutable nonInlineReturnErrors: #{}! packages: packagesMutable
     internalTypesCache: internalTypes typesWithSameNames: copyStringTypeSets
-    typeDeclarationTokens: typeTokens methodDeclarationTokens: methodTokens
+    typeDeclarationTokens: typeTokens typeDeclarationNameTokens: typeNameTokens
+    methodDeclarationTokens: methodTokens methodDeclarationNameTokens: methodNameTokens
     unionRootToBranches: copyUnionBranches branchIdToParentId: parents
     typesById: typesByIdMutable :dtc
     typeToMethodBuckets: copyMethods

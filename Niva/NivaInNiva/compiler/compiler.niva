@@ -112,6 +112,21 @@ NivaBindingProvider bindingInterface(files): List(NivaSourceFile) withIO(io): IO
   ]
 ]
 
+// lsp has no cli backend yet so a clj only manifest selects clj bindings
+static NivaBuildSystem lspBackendFromManifest(root): String withIO(io): IO_Container -> String = [
+  manifestPath = root + "/niva.bindings"
+  ^ (io exists path: manifestPath)
+    ifFalse: ["go"]
+    ifTrue: [
+      providers = (io readFile path: manifestPath) parseNivaBindingManifest
+      cljCount = providers filter: [it backend == "clj"], count
+      (providers isNotEmpty && (cljCount == providers count))
+        ifTrue: ["clj"]
+        ifFalse: ["go"]
+    ]
+]
+
+
 constructor NivaBuildSystem [
     on findAllFilesFrom(path): String? withIO(io): IO_Container backend: String -> List(NivaSourceInput) = [
         bindingMismatch = NivaBuildSystem bindingInterfaceMismatch: path withIO: io
@@ -416,7 +431,7 @@ constructor NivaCompiler [
 
 
         argsParsed = ArgParser :args
-        {option path backend runtime target debug repl replLine nativeBuild runtimeArgs} = argsParsed
+        {option path backend runtime target verbose debug repl replLine nativeBuild runtimeArgs} = argsParsed
         cljTarget = | target
           | CompilerTarget.Bb => CljTarget.Bb
           | CompilerTarget.Jolt => CljTarget.Jolt
@@ -448,6 +463,14 @@ constructor NivaCompiler [
             ]
           repl && (runtime != CompilerRuntime.Jvm) && (runtime != CompilerRuntime.Jolt)
             ifTrue: [TO DO: "--repl requires --runtime=jvm"]
+        ]
+
+        option == CompilerOption.LspServer ifTrue: [
+          backend != CompilerBackend.Go ifTrue: [TO DO: "lsp supports only the go backend"]
+          lspRootMaybe = path
+          lspRootFile = lspRootMaybe orElse: "main.niva"
+          LspServer run: lspRootFile withIO: io verbose: verbose
+          ()
         ]
 
 
@@ -498,12 +521,7 @@ constructor NivaCompiler [
             ]
         ]
 
-        backendStr = backend == CompilerBackend.Go ifTrue: ["go"] ifFalse: [
-          backend == CompilerBackend.Clj ifTrue: ["clj"] ifFalse: [
-            TO DO: "no lsp binary"
-            "lsp"
-          ]
-        ]
+        backendStr = backend == CompilerBackend.Go ifTrue: ["go"] ifFalse: ["clj"]
 
         // for `info package.Type`, we always start from main
         // path arg in info mode is PKG.TYPE

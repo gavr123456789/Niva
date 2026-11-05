@@ -43,6 +43,7 @@ extend mut Parser [
     res = TypeDecl
       token: tok
       name: nameTok lexeme
+      declNameToken: nameTok
       genericParams: (this declarationGenericParams)
       fields: (this typeFields)
     ^ res
@@ -67,7 +68,7 @@ extend mut Parser [
       ]
     ] whileTrue: []
 
-    ^ EnumDecl token: tok name: nameTok lexeme values: values toList
+    ^ EnumDecl token: tok name: nameTok lexeme declNameToken: nameTok values: values toList
   ]
 
   /// union name = (| (field1: astType)*)*
@@ -75,7 +76,8 @@ extend mut Parser [
   /// union Car genericField = Foo field1: Int | Bar field2: Int
   /// union Vehicle = ^Car | Plane
   on unionTypeDeclaration(tok): Token -> UnionDecl = [
-    name = this step lexeme
+    nameTok = this step
+    name = nameTok lexeme
     genericParams = this declarationGenericParams
     commonUnionFields = this typeFields
 
@@ -107,7 +109,7 @@ extend mut Parser [
 
 
 
-    res = UnionDecl token: tok :name :genericParams :commonUnionFields :branches
+    res = UnionDecl token: tok :name declNameToken: nameTok :genericParams :commonUnionFields :branches
 
 
     ^ res
@@ -129,7 +131,7 @@ extend mut Parser [
       parts add: part lexeme
     ]
 
-    ^ HostTypeDecl token: tok name: (nameTok lexeme) hostPath: (parts joinWith: ".")
+    ^ HostTypeDecl token: tok name: (nameTok lexeme) declNameToken: nameTok hostPath: (parts joinWith: ".")
   ]
 
   /// host deps: ["coord and value"]

@@ -98,6 +98,7 @@ TypeDeclVisitor
         rootDecl = TypeDecl
           token: it token
           name: it name
+          declNameToken: it declNameToken
           genericParams: it genericParams
           fields: common
         rootStub = TypeT noFieldsWithName: rootDecl name :pkgName
@@ -140,6 +141,7 @@ TypeDeclVisitor
             fullDecl = TypeDecl
               token: branch token
               name: branch name
+              declNameToken: branch token
               genericParams: it genericParams
               fields: fields toList
 
@@ -167,7 +169,7 @@ TypeDeclVisitor
         noFieldsType = TypeT noFieldsWithName: it name :pkgName
         noFieldsTypes at: it name put: noFieldsType
         db addNewType: noFieldsType inPkg: pkgName
-        db registerTypeDeclaration: noFieldsType token: it token
+        db registerTypeDeclaration: noFieldsType token: it token declNameToken: it declNameToken
         db addNewConstructor: noFieldsType generateDefaultConstructor forType: noFieldsType
         ()
       ]
@@ -181,7 +183,7 @@ TypeDeclVisitor
           noFieldsTypes at: it name put: hostType
           // host types behave like bind types so no record ctor is generated
           db markBindTypeId: (hostType toMangledName)
-          hostDecl = TypeDecl token: it token name: it name genericParams: {} fields: {}
+          hostDecl = TypeDecl token: it token name: it name declNameToken: it declNameToken genericParams: {} fields: {}
           pkgTotypeDecls2 add: (Tuple x: pkgName y: hostDecl)
           ()
         ]
@@ -220,7 +222,7 @@ TypeDeclVisitor
         db
           addNewType: resolvedType
           inPkg: pkgName
-        db registerTypeDeclaration: resolvedType token: typeDecl token
+        db registerTypeDeclaration: resolvedType token: typeDecl token declNameToken: typeDecl declNameToken
 
         // add fields
 
@@ -378,7 +380,7 @@ TypeDeclVisitor
           pkgName: pkg
           isInline: msg isInline
 
-        db registerMethodDeclaration: receiverType name: msg name token: msg token
+        db registerMethodDeclaration: receiverType name: msg name token: msg token declNameToken: msg declNameToken
         db addNewMethod: method forType: receiverType inProtocol: null
         ()
       ]
@@ -494,7 +496,7 @@ MessageDecl resolveBodyWithDb(db): TyperDB pkg: NivaPkg extraTypes: mut Map(Stri
   createContextWithThisAndArgs = [
     c = Context rootWithPkg: pkg returnType: expectedReturnType
     receiverType name == "Nothing" ifTrue: [
-      TO DO: "You cant declare methods for Nothing type"
+      db addErrorFromTok: this token withMsg: "Unknown receiver type for this method"
     ]
 
     c defineVar: "this" withType: (receiver toTypeInfoFromDb: db inPkg: null)

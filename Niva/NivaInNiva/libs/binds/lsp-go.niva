@@ -1,0 +1,97 @@
+// go provider of the lsp stdio bindings
+// the lsp server runs only on the go backend
+
+constructor LspStdio readFrame -> String =
+  Bind imports: #("os" "strings" "strconv") emit: """(func() string {
+  readByte := func() (byte, bool) {
+    buffer := make([]byte, 1)
+    read, err := os.Stdin.Read(buffer)
+    if err != nil || read == 0 { return 0, false }
+    return buffer[0], true
+  }
+  header := make([]byte, 0, 64)
+  for {
+    b, ok := readByte()
+    if !ok { return "" }
+    header = append(header, b)
+    size := len(header)
+    if size >= 4 && header[size-4] == 13 && header[size-3] == 10 && header[size-2] == 13 && header[size-1] == 10 { break }
+    if size > 8192 { return "" }
+  }
+  contentLength := -1
+  for _, line := range strings.Split(string(header), string([]byte{10})) {
+    line = strings.TrimSpace(line)
+    if strings.HasPrefix(line, "Content-Length:") {
+      value := strings.TrimSpace(strings.TrimPrefix(line, "Content-Length:"))
+      parsed, err := strconv.Atoi(value)
+      if err == nil { contentLength = parsed }
+    }
+  }
+  if contentLength < 0 { return "" }
+  if contentLength > 8388608 { return "" }
+  payload := make([]byte, contentLength)
+  offset := 0
+  for offset < contentLength {
+    read, err := os.Stdin.Read(payload[offset:])
+    if err != nil || read == 0 { return "" }
+    offset += read
+  }
+  return string(payload)
+})()"""
+
+constructor LspStdio writeFrame::String -> Unit =
+  Bind imports: #("os") emit: "(func() core.Unit { if _, err := os.Stdout.Write([]byte($0)); err != nil { panic(err) }; return core.UnitInstance })()"
+
+constructor LspStdio exitWith::Int -> Unit =
+  Bind imports: #("os") emit: "(func() core.Unit { os.Exit($0); return core.UnitInstance })()"
+
+extend String [
+  on lspUtf8Length -> Int =
+    Bind imports: #() emit: "len($0)"
+
+  on lspUtf16Length -> Int =
+    Bind imports: #("unicode/utf16") emit: "len(utf16.Encode([]rune($0)))"
+
+  on lspValidJson -> Bool =
+    Bind imports: #("encoding/json") emit: "json.Valid([]byte($0))"
+
+  on lspLogStderr -> Unit =
+    Bind imports: #("fmt" "os") emit: "(func() core.Unit { fmt.Fprintln(os.Stderr, $0); return core.UnitInstance })()"
+]
+
+extend String [
+  on lspRealPath -> String =
+    Bind imports: #("path/filepath") emit: """(func() string { real, err := filepath.EvalSymlinks($0); if err != nil { return filepath.Clean($0) }; return real })()"""
+]
+
+extend String [
+  on lspStripAnsi -> String =
+    Bind imports: #() emit: """(func() string {
+  run := []rune($0)
+  out := make([]rune, 0, len(run))
+  for i := 0; i < len(run); i++ {
+    if run[i] == 27 && i+1 < len(run) && run[i+1] == '[' {
+      j := i + 2
+      for j < len(run) && !((run[j] >= 'a' && run[j] <= 'z') || (run[j] >= 'A' && run[j] <= 'Z')) { j++ }
+      if j < len(run) { j++ }
+      // the loop post increment would skip the next escape start
+      i = j - 1
+      continue
+    }
+    out = append(out, run[i])
+  }
+  return string(out)
+})()"""
+]
+
+extend String [
+  on lspSafeText -> String =
+    Bind imports: #("fmt") emit: """(func() string {
+  safe := make([]rune, 0, len($0))
+  for _, char := range $0 {
+    if char < 32 || char == 127 { char = 32 }
+    safe = append(safe, char)
+  }
+  return string(safe)
+})()"""
+]

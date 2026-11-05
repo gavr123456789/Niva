@@ -944,7 +944,7 @@ extend mut Parser [
           unaryList drop: 1, forEach: [
             newUnary = UnaryMsg
               receiver: tempUnary
-              token: tok
+              token: (it token)
               selector: it
               kind: MessageSendKind.Call
             tempUnary <- newUnary

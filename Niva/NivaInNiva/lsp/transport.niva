@@ -1,0 +1,39 @@
+// lsp transport: content length framing and json rpc message parsing
+
+union LspParseResult =
+| LspParseOk message: LspParsedMessage
+| LspParseFailed text: String
+
+type LspTransport
+
+static LspTransport formatFrame(payload): String -> String = [
+  length = payload lspUtf8Length
+  ^ "Content-Length: " + (length toString) + "\r\n\r\n" + payload
+]
+
+static LspTransport parseMessage(raw): String -> LspParseResult = [
+  json = raw toJson
+  rootMaybe = | json
+    | JObject => json
+    |=> null
+  | rootMaybe
+  | null => [^ LspParseFailed text: "message is not an object"]
+  |=> [
+      root = rootMaybe
+      methodMaybe = LspJson stringOf: (LspJson member: root key: "method")
+      | methodMaybe
+      | null => [^ LspParseFailed text: "missing method"]
+      |=> [
+          idMaybe = LspJson member: root key: "id"
+          stringId = LspJson stringOf: idMaybe
+          numberId = LspJson doubleOf: idMaybe
+          isRequest = ((stringId != null) || (numberId != null))
+          message = LspParsedMessage
+            isRequest: isRequest
+            id: idMaybe
+            method: methodMaybe
+            params: (LspJson member: root key: "params")
+          ^ LspParseOk message: message
+        ]
+    ]
+]

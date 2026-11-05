@@ -1,0 +1,177 @@
+// lsp protocol types and json rpc message builders
+
+type LspParsedMessage
+  isRequest: Bool
+  id: JsonValue?
+  method: String
+  params: JsonValue?
+
+type JsonRpcResponse
+  jsonrpc: String
+  id: JsonValue?
+  result: JsonValue?
+  error: JsonValue?
+
+type JsonRpcNotification
+  jsonrpc: String
+  method: String
+  params: JsonValue?
+
+// parsed text document position used by hover definition and completion
+type LspPosition
+  path: String
+  line: Int character: Int
+
+static LspPosition intOf(numberMaybe): Double? -> Int =
+  | numberMaybe
+  | null => 0
+  |=> (((numberMaybe toString) substringBefore: ".") toInt)
+
+static LspPosition fromParams(params): JsonValue? -> LspPosition? = [
+  textDocumentMaybe = LspJson member: params key: "textDocument"
+  uriMaybe = LspJson stringOf: (LspJson member: textDocumentMaybe key: "uri")
+  pathMaybe = | uriMaybe
+    | null => null
+    |=> LspDocument pathFromUri: uriMaybe
+  | pathMaybe
+  | null => null
+  |=> LspPosition
+      path: pathMaybe
+      line: (LspPosition intOf: (LspJson doubleOf: (LspJson member:
+        (LspJson member: params key: "position") key: "line")))
+      character: (LspPosition intOf: (LspJson doubleOf: (LspJson member:
+        (LspJson member: params key: "position") key: "character")))
+]
+
+type LspCapabilities
+
+type LspJson
+
+static LspJson member(json): JsonValue? key: String -> JsonValue? = [
+  | json
+  | null => null
+  |=> [
+      fieldMaybe = | json
+        | JObject => json map at: key
+        |=> null
+      fieldMaybe
+    ]
+]
+
+static LspJson stringOf(json): JsonValue? -> String? = [
+  | json
+  | null => null
+  |=> [
+      textMaybe = | json
+        | JString => json value
+        |=> null
+      textMaybe
+    ]
+]
+
+static LspJson doubleOf(json): JsonValue? -> Double? = [
+  | json
+  | null => null
+  |=> [
+      numberMaybe = | json
+        | JNumber => json value
+        |=> null
+      numberMaybe
+    ]
+]
+
+constructor JsonRpcResponse success: JsonValue? result: JsonValue -> JObject = [
+  idMaybe = success
+  resultMap::mut Map(String, JsonValue) = #{}
+  resultMap at: "jsonrpc" put: (JString value: "2.0")
+  | idMaybe
+  | null => resultMap at: "id" put: (JNull new)
+  |=> resultMap at: "id" put: idMaybe
+  resultMap at: "result" put: result
+  ^ JObject map: resultMap
+]
+
+constructor JsonRpcResponse error: JsonValue? code: Double message: String -> JObject = [
+  idMaybe = error
+  errorMap::mut Map(String, JsonValue) = #{}
+  errorMap at: "code" put: (JNumber value: code)
+  errorMap at: "message" put: (JString value: message)
+
+  resultMap::mut Map(String, JsonValue) = #{}
+  resultMap at: "jsonrpc" put: (JString value: "2.0")
+  | idMaybe
+  | null => resultMap at: "id" put: (JNull new)
+  |=> resultMap at: "id" put: idMaybe
+  resultMap at: "error" put: (JObject map: errorMap)
+  ^ JObject map: resultMap
+]
+
+constructor JsonRpcResponse parseError(text): String -> JObject = [
+  ^ JsonRpcResponse error: null code: -32700.0 message: text
+]
+
+constructor JsonRpcNotification method: String params: JsonValue? -> JObject = [
+  resultMap::mut Map(String, JsonValue) = #{}
+  resultMap at: "jsonrpc" put: (JString value: "2.0")
+  resultMap at: "method" put: (JString value: method)
+  paramsMaybe = params
+  | paramsMaybe
+  | null => ()
+  |=> resultMap at: "params" put: paramsMaybe
+  ^ JObject map: resultMap
+]
+
+constructor LspCapabilities serverCapabilities -> JsonValue = [
+  syncOptions::mut Map(String, JsonValue) = #{}
+  syncOptions at: "openClose" put: (JBool value: true)
+  // textDocumentSyncKind full
+  syncOptions at: "change" put: (JNumber value: 1.0)
+  syncOptions at: "save" put: (JBool value: true)
+
+  caps::mut Map(String, JsonValue) = #{}
+  caps at: "textDocumentSync" put: (JObject map: syncOptions)
+  caps at: "hoverProvider" put: (JBool value: true)
+  caps at: "definitionProvider" put: (JBool value: true)
+  completionOptions::mut Map(String, JsonValue) = #{}
+  completionOptions at: "triggerCharacters" put: (JArray list: {(JString value: ".")})
+  caps at: "completionProvider" put: (JObject map: completionOptions)
+
+  serverInfo::mut Map(String, JsonValue) = #{}
+  serverInfo at: "name" put: (JString value: "niva-lsp")
+  serverInfo at: "version" put: (JString value: "0.1.0")
+
+  resultMap::mut Map(String, JsonValue) = #{}
+  resultMap at: "capabilities" put: (JObject map: caps)
+  resultMap at: "serverInfo" put: (JObject map: serverInfo)
+  ^ JObject map: resultMap
+]
+
+static LspJson position(line): Int character: Int -> JObject = [
+  map::mut Map(String, JsonValue) = #{}
+  map at: "line" put: (JNumber value: (line toDouble))
+  map at: "character" put: (JNumber value: (character toDouble))
+  ^ JObject map: map
+]
+
+
+// lsp positions are zero based and count characters like tokens do
+type LspDiagnosticItem
+  path: String
+  line: Int
+  start: Int end: Int
+  message: String
+
+LspDiagnosticItem toValue -> JsonValue = this toJson
+
+LspDiagnosticItem toJson -> JObject = [
+  range::mut Map(String, JsonValue) = #{}
+  range at: "start" put: (LspJson position: line character: start)
+  range at: "end" put: (LspJson position: line character: end)
+
+  item::mut Map(String, JsonValue) = #{}
+  item at: "range" put: (JObject map: range)
+  item at: "severity" put: (JNumber value: 1.0)
+  item at: "source" put: (JString value: "niva")
+  item at: "message" put: (JString value: message)
+  ^ JObject map: item
+]

@@ -8,3 +8,5 @@ kotlin|okio.bind|libs/binds/okio-kotlin.niva
 kotlin|process.bind|libs/binds/process-kotlin.niva
 kotlin|simgleTime.bind|libs/binds/simgleTime-kotlin.niva
 kotlin|stackTrace|libs/binds/stackTrace-kotlin.niva
+go|lsp.stdio.bind|libs/binds/lsp-go.niva
+kotlin|lsp.bind|libs/binds/lsp-kotlin.niva

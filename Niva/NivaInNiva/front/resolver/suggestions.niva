@@ -1,0 +1,91 @@
+// did you mean hints for resolver errors
+// the distance stays small so only close typos are suggested
+
+type Suggestions
+
+static Suggestions maxDistance -> Int = 2
+static Suggestions maxHints -> Int = 3
+
+// classic edit distance on lowercase copies of both names
+// long length gap already means a big distance so return it as is
+String editDistanceTo(other): String -> Int = [
+  a = this lowercase
+  b = other lowercase
+  mut diff = (a count) - (b count)
+  (diff < 0) ifTrue: [diff <- 0 - diff] ifFalse: []
+  (diff > (Suggestions maxDistance)) ifTrue: [^ diff] ifFalse: []
+
+  mut row::mut List(Int) = {}!
+  mut col = 0
+  [(col <= b count)] whileTrue: [
+    row add: col
+    col <- col inc
+  ]
+
+  mut rowIdx = 0
+  [(rowIdx < a count)] whileTrue: [
+    charA = a at: rowIdx
+    nextRow::mut List(Int) = {(rowIdx inc)}!
+    mut diag = row at: 0
+    mut colIdx = 1
+    [(colIdx <= b count)] whileTrue: [
+      above = row at: colIdx
+      charB = b at: (colIdx - 1)
+      left = nextRow last
+      cost = (charA == charB) ifTrue: [0] ifFalse: [1]
+      del = above inc
+      ins = left inc
+      rep = diag + cost
+      mut best = (del < ins) ifTrue: [del] ifFalse: [ins]
+      (rep < best) ifTrue: [best <- rep] ifFalse: []
+      nextRow add: best
+      diag <- above
+      colIdx <- colIdx inc
+    ]
+    row <- nextRow
+    rowIdx <- rowIdx inc
+  ]
+  ^ row last
+]
+
+// keep only close candidates without duplicates
+// nearest first and names sorted inside one distance
+static Suggestions matchesFor(name): String candidates: List(String) -> List(String) = [
+  wanted = name lowercase
+  seen::mut Set(String) = #()!
+  close::mut List(String) = {}!
+  far::mut List(String) = {}!
+  candidates forEach: [candidate ->
+    candidateLower = candidate lowercase
+    | true
+    | candidateLower == wanted => []
+    | (seen contains: candidateLower) => []
+    |=> [
+        distance = name editDistanceTo: candidate
+        | true
+        | distance > (Suggestions maxDistance) => []
+        | (distance == 1) => [
+            seen add: candidateLower
+            close add: candidate
+            ()
+          ]
+        |=> [
+            seen add: candidateLower
+            far add: candidate
+            ()
+          ]
+      ]
+  ]
+  result::mut List(String) = {}!
+  (close sortedBy: [it]) forEach: [result add: it]
+  (far sortedBy: [it]) forEach: [result add: it]
+  ^ (result take: (Suggestions maxHints)) toList
+]
+
+// suffix to append to an existing error message or an empty string
+static Suggestions suffixFor(name): String candidates: List(String) -> String = [
+  matches = Suggestions matchesFor: name candidates: candidates
+  | true
+  | matches isEmpty => ""
+  |=> " did you mean " + (matches joinWith: ", " transform: [it])
+]

@@ -18,10 +18,11 @@ type UnionBranch
 
 
 union Declaration token: Token =
-  | TypeDecl name: String genericParams: List(String) fields: List(TypeField)
-  | EnumDecl name: String values: List(String)
+  | TypeDecl name: String declNameToken: Token genericParams: List(String) fields: List(TypeField)
+  | EnumDecl name: String declNameToken: Token values: List(String)
   | UnionDecl
     name: String
+    declNameToken: Token
     genericParams: List(String)
     commonUnionFields: List(TypeField)
     branches: List(UnionBranch)
@@ -29,7 +30,7 @@ union Declaration token: Token =
     receiver: AstType2
     messages: List(MessageDecl)
   // host declarations are only allowed inside bind files
-  | HostTypeDecl name: String hostPath: String
+  | HostTypeDecl name: String declNameToken: Token hostPath: String
   | HostDepsDecl items: List(String)
   | MessageDecl
     receiver: AstType2
@@ -40,6 +41,7 @@ union Declaration token: Token =
     isSingleExpr: Bool
     isConstructor: Bool
     isInline: Bool
+    declNameToken: Token
 
 
 TypeDecl toString -> String = [

@@ -77,6 +77,26 @@ Test platformBindingSuffixKeepsLogicalModuleId = [
   Assert that: (old parseBindFileName) equals: "libs/binds/okio"
 ]
 
+Test lspBackendFollowsCljOnlyManifest = [
+  io = IO_Container new
+  root = ".niva_go/lsp-backend-tests"
+  io deleteRecursively path: root
+  io createDirectories path: root
+  io writeFile file: root + "/main.niva" content: "1 echo"
+
+  io writeFile file: root + "/niva.bindings"
+    content: "clj|example.bind|example.bind.niva\n"
+  Assert that: (NivaBuildSystem lspBackendFromManifest: root withIO: io) equals: "clj"
+
+  io writeFile file: root + "/niva.bindings"
+    content: "go|example.bind|example.bind.niva\nclj|example.bind|example.bind.niva\n"
+  Assert that: (NivaBuildSystem lspBackendFromManifest: root withIO: io) equals: "go"
+
+  io delete path: root + "/niva.bindings"
+  Assert that: (NivaBuildSystem lspBackendFromManifest: root withIO: io) equals: "go"
+  io deleteRecursively path: root
+]
+
 Test buildLoaderFiltersBindingsBeforeParsing = [
   io = IO_Container new
   root = ".niva_go/binding-loader-tests"
@@ -87,7 +107,7 @@ Test buildLoaderFiltersBindingsBeforeParsing = [
   io writeFile file: root + "/io.niva" content: "type SharedPath value: String"
   io createDirectories path: root + "/folder.go.bind"
   io writeFile file: root + "/folder.go.bind/common.niva" content: "type NestedSource value: String"
-  io writeFile file: root + "/okio.go.bind.niva" content: "String trim -> String = []"
+  io writeFile file: root + "/okio.go.bind.niva" content: "String trimAll -> String = []"
   io writeFile file: root + "/kotlinOnly.kotlin.bind.niva" content: "not valid Niva {{{"
   io writeFile file: root + "/legacy.bind.niva" content: "not valid Niva {{{"
   io writeFile file: root + "/niva.bindings"
@@ -124,7 +144,7 @@ Test buildLoaderUsesBindingManifest = [
   io writeFile file: root + "/main.niva" content: "1 echo"
   io writeFile file: root + "/shared.niva" content: "type Shared value: String"
   io writeFile file: root + "/providers/io.niva"
-    content: "String trim -> String = Bind imports: #(\"strings\") emit: \"strings.TrimSpace($0)\""
+    content: "String trimAll -> String = Bind imports: #(\"strings\") emit: \"strings.TrimSpace($0)\""
   io writeFile file: root + "/unlisted.go.bind.niva" content: "not valid Niva {{{"
   io writeFile file: root + "/niva.bindings"
     content: "go|provider.bound|providers/io.niva\n"
@@ -487,6 +507,9 @@ Test compilationResultVersionsDiagnosticsAndCancellation = [
   Assert that: failed diagnostics count > 0 equals: true
   diagnostic = failed diagnostics first
   Assert that: diagnostic requestVersion equals: 12
+  Assert that: diagnostic line >= 0 equals: true
+  Assert that: diagnostic start >= 0 equals: true
+  Assert that: diagnostic end > diagnostic start equals: true
   Assert that: committed revision equals: 1
 
   cancelled = committed compileCandidate: (badSources incrementalTestSnapshot: 2)
@@ -832,8 +855,8 @@ Test failedCljCompilationDoesNotReplacePublishedOutput = [
   io writeFile file: root + "/manifest.edn" content: "old manifest"
 
   failed = CompilerCompilationResult requestVersion: 9 candidate: null
-    backendArtifact: null diagnostics: {(CompilerDiagnostic requestVersion: 9
-      path: "main.niva" message: "compile error")} cancelled: false
+    backendArtifact: null diagnostics: {(CompilerDiagnostic plain: "main.niva"
+      requestVersion: 9 message: "compile error")} cancelled: false
   publishResult = failed publishCljOutput: root withIO: io hotReload: true
 
   Assert that: publishResult published equals: false
