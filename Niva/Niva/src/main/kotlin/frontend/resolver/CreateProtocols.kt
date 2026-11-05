@@ -240,6 +240,29 @@ fun createStringProtocols(
             createUnary("reversed", stringType, "Returns a string with characters in reversed order"),
             createUnary("trim", stringType, "Returns a string having leading and trailing whitespace removed"),
             createUnary("trimIndent", stringType, "Detects a common minimal indent of all the input lines, removes it from every line"),
+            createUnary("sanitizeGoIdent", stringType, "converts operator names into a safe go identifier").emit(
+                """$0.replace("..<", "rangeUntil")
+                    .replace("..", "rangeTo")
+                    .replace("==", "equals")
+                    .replace("!=", "notEquals")
+                    .replace(">=", "gte")
+                    .replace("<=", "lte")
+                    .replace(">", "gt")
+                    .replace("<", "lt")
+                    .replace("||", "or")
+                    .replace("&&", "and")
+                    .replace("+", "plus")
+                    .replace("-", "minus")
+                    .replace("*", "times")
+                    .replace("/", "_")
+                    .replace("%", "rem")
+                    .replace(".", "_")
+                    .replace("?", "_Nullable")
+                    .replace("(", "_")
+                    .replace(")", "_")
+                    .replace(",", "_")
+                    .replace(" ", "_")"""
+            ),
             createUnary("isBlank", boolType, "true if this char sequence is empty or consists solely of whitespace characters"),
             createUnary("isEmpty", boolType, "Only the \"\" is true"),
             createUnary("isNotBlank", boolType, "Opposite to isBlank"),

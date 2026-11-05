@@ -390,6 +390,78 @@ constructor GoRuntimeSources coreSource -> String = """
   	return string(rs[:len(rs)-c])
   }
   func String__contains(s, sub string) bool        { return strings.Contains(s, sub) }
+  func String__sanitizeGoIdent(s string) string {
+  var b strings.Builder
+  b.Grow(len(s))
+  for i := 0; i < len(s); {
+      if strings.HasPrefix(s[i:], "..<") {
+          b.WriteString("rangeUntil")
+          i += 3
+          continue
+      }
+      if strings.HasPrefix(s[i:], "..") {
+          b.WriteString("rangeTo")
+          i += 2
+          continue
+      }
+      if strings.HasPrefix(s[i:], "==") {
+          b.WriteString("equals")
+          i += 2
+          continue
+      }
+      if strings.HasPrefix(s[i:], "!=") {
+          b.WriteString("notEquals")
+          i += 2
+          continue
+      }
+      if strings.HasPrefix(s[i:], ">=") {
+          b.WriteString("gte")
+          i += 2
+          continue
+      }
+      if strings.HasPrefix(s[i:], "<=") {
+          b.WriteString("lte")
+          i += 2
+          continue
+      }
+      if strings.HasPrefix(s[i:], "||") {
+          b.WriteString("or")
+          i += 2
+          continue
+      }
+      if strings.HasPrefix(s[i:], "&&") {
+          b.WriteString("and")
+          i += 2
+          continue
+      }
+      ch := s[i]
+      switch ch {
+      case '>':
+          b.WriteString("gt")
+      case '<':
+          b.WriteString("lt")
+      case '+':
+          b.WriteString("plus")
+      case '-':
+          b.WriteString("minus")
+      case '*':
+          b.WriteString("times")
+      case '/':
+          b.WriteString("_")
+      case '%':
+          b.WriteString("rem")
+      case '.', '(', ')', ',', ' ':
+          b.WriteByte('_')
+      case '?':
+          b.WriteString("_Nullable")
+      default:
+          b.WriteByte(ch)
+      }
+      i++
+  }
+  return b.String()
+  }
+
   func String__replace_with(s, o, n string) string { return strings.ReplaceAll(s, o, n) }
   func String__replace__with(s, o, n string) string { return strings.ReplaceAll(s, o, n) }
   func String__startsWith(s, prefix string) bool { return strings.HasPrefix(s, prefix) }

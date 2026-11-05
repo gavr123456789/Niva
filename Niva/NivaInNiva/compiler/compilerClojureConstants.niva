@@ -391,6 +391,30 @@ constructor CompilerConstants nivaCoreSource -> String = """
       :else (code-points->string (subvec cps 0 (- (count cps) c))))))
 
 (defn String__contains [^String s ^String sub] (.contains s sub))
+(defn String__sanitizeGoIdent [s]
+  (-> s
+      (clojure.string/replace "..<" "rangeUntil")
+      (clojure.string/replace ".." "rangeTo")
+      (clojure.string/replace "==" "equals")
+      (clojure.string/replace "!=" "notEquals")
+      (clojure.string/replace ">=" "gte")
+      (clojure.string/replace "<=" "lte")
+      (clojure.string/replace ">" "gt")
+      (clojure.string/replace "<" "lt")
+      (clojure.string/replace "||" "or")
+      (clojure.string/replace "&&" "and")
+      (clojure.string/replace "+" "plus")
+      (clojure.string/replace "-" "minus")
+      (clojure.string/replace "*" "times")
+      (clojure.string/replace "/" "_")
+      (clojure.string/replace "%" "rem")
+      (clojure.string/replace "." "_")
+      (clojure.string/replace "?" "_Nullable")
+      (clojure.string/replace "(" "_")
+      (clojure.string/replace ")" "_")
+      (clojure.string/replace "," "_")
+      (clojure.string/replace " " "_")))
+
 (defn String__replace__with [^String s ^String old ^String new] (.replace s old new))
 
 (defn String__map [^String s f]
