@@ -444,20 +444,14 @@ constructor GoBackend [
   on mergeGoFragments(fragments): List(GoFragment) -> List(GoFile) = [
     sorted = fragments sortedBy: [it orderKey]
     imports::mut Set(String) = #()!
-    bodySb = StringBuilder new
-
-    // todo parallel
-    sorted forEach: [fragment ->
-      fragment imports forEach: [imports add: it]
-      bodySb append: fragment code
-      ()
-    ]
+    sorted forEach: [fragment -> fragment imports forEach: [imports add: it]]
+    body = (sorted map: [it code]) joinWith: "" transform: [it]
 
     goFile = GoFile
               path: "main.go"
        packageName: "main"
            imports: (imports toList)
-              body: (bodySb toString)
+              body: body
 
     files = {goFile}
     ^ files
