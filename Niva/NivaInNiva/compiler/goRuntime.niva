@@ -44,14 +44,9 @@ constructor GoRuntimeSources coreSource -> String = """
   	return eq(*a, *b)
   }
 
-  type StringBuilder struct {
-  	value string
-  }
-
-  func NewStringBuilder() *StringBuilder { return &StringBuilder{} }
-  func StringBuilder__count(s *StringBuilder) int {
+  func utf16CodeUnits(s string) int {
   	count := 0
-  	for _, value := range s.value {
+  	for _, value := range s {
   		if value > 0xFFFF {
   			count += 2
   		} else {
@@ -60,18 +55,30 @@ constructor GoRuntimeSources coreSource -> String = """
   	}
   	return count
   }
+
+  type StringBuilder struct {
+  	builder strings.Builder
+  	units int
+  }
+
+  func NewStringBuilder() *StringBuilder { return &StringBuilder{} }
+  func StringBuilder__count(s *StringBuilder) int { return s.units }
   func StringBuilder__clear(s *StringBuilder) *StringBuilder {
-  	s.value = ""
+  	s.builder.Reset()
+  	s.units = 0
   	return s
   }
-  func StringBuilder__toString(s *StringBuilder) string { return s.value }
-  func StringBuilder__trim(s *StringBuilder) string { return strings.TrimSpace(s.value) }
+  func StringBuilder__toString(s *StringBuilder) string { return s.builder.String() }
+  func StringBuilder__trim(s *StringBuilder) string { return strings.TrimSpace(s.builder.String()) }
   func StringBuilder__append(s *StringBuilder, value string) *StringBuilder {
-  	s.value += value
+  	s.builder.WriteString(value)
+  	s.units += utf16CodeUnits(value)
   	return s
   }
   func StringBuilder__appendLine(s *StringBuilder, value string) *StringBuilder {
-  	s.value += value + "\n"
+  	s.builder.WriteString(value)
+  	s.builder.WriteByte('\n')
+  	s.units += utf16CodeUnits(value) + 1
   	return s
   }
 
