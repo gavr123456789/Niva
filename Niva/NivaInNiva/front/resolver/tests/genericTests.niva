@@ -19,6 +19,20 @@ Test list_generic_has_been_inferred_as_a_field = [
   Assert that: typedAst last typeInfo t toString equals: " Type(Sas x:  Type(List < Type(Int)>))"
 ]
 
+Test list_char_unary_method_resolves = [
+  fileMain = """
+    chars = {'a' 'b'}
+    text = chars toRunesString
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  lastExpr = result entryPointExpressions last
+  | lastExpr
+    | VarDeclarationT => Assert that: lastExpr value typeInfo t name equals: "String"
+    |=> TO DO: "VarDeclarationT expected"
+]
+
 Test generic_receiver_method_on_list = [
   fileMain = """
     List(T) firstItem -> T = {

@@ -524,6 +524,7 @@ constructor CompilerConstants nivaCoreSource -> String = """
 
 (defn List__isEmpty [s] (empty? s))
 (defn List__isNotEmpty [s] (not (empty? s)))
+(defn List__toRunesString [s] (apply str s))
 (defn List__reversed [s] (vec (reverse s)))
 (defn List__plus [s o] (into (vec s) o))
 (defn List__plus_single [s o] (conj (vec s) o))

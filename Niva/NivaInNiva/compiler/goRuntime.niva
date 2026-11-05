@@ -630,6 +630,17 @@ constructor GoRuntimeSources coreSource -> String = """
   }
   func List__isEmpty[T any](s []T) bool    { return len(s) == 0 }
   func List__isNotEmpty[T any](s []T) bool { return len(s) != 0 }
+  func List__toRunesString[T any](s []T) string {
+		r := make([]rune, len(s))
+		for i, item := range s {
+			ch, ok := any(item).(rune)
+			if !ok {
+				panic("toRunesString expects list of chars")
+			}
+			r[i] = ch
+		}
+		return string(r)
+	}
   func List__reversed[T any](s []T) []T {
   	r := make([]T, len(s))
   	for i, j := 0, len(s)-1; j >= 0; i, j = i+1, j-1 {
