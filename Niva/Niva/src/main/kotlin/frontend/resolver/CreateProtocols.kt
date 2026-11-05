@@ -747,6 +747,7 @@ fun createListProtocols(
             createUnary("toMutableSet", mutableSetType),
             createUnary("isNotEmpty", boolType),
             createUnary("reversed", listType),
+            createUnary("toRunesString", stringType, "joins list of chars into string").emit("$0.joinToString(\"\") { it.toString() }"),
             createUnary("sum", intType, "{1 2 3} sum == 6"),
             createUnary("toIntArray", intArray, "java is pretty stupid, okay? type erasure, wait for Valhalla Project"),
 

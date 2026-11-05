@@ -8,6 +8,7 @@ constructor NivaProtocol collectionFromDefaultTypes(dtc): DefaultTypesContainer 
 
   collP = NivaProtocol common
   collP addMethod: (NivaMethod unary: "count" receiverType: collectionType returnT: intT)
+  collP addMethod: (NivaMethod unary: "toRunesString" receiverType: collectionType returnT: str)
   collP addMethod: (NivaMethod unary: "shuffled" receiverType: collectionType returnT: collectionType)
   collP addMethod: (NivaMethod unary: "toList" receiverType: collectionType returnT: (ListT t: itemType))
   collP addMethod: (NivaMethod unary: "toMutableList" receiverType: collectionType returnT: (ListT t: itemType))

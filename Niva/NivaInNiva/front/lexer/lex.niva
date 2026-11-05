@@ -37,7 +37,7 @@ constructor Lexer get-tokens(input): String file(sf): SourceFile -> List(Token) 
 
 extend mut Lexer [
   on lexemeFrom(start): Int to(end): Int -> String =
-    (start..end map: [i -> (inputChars at: i) toString]) joinWith: ""
+    ((inputChars drop: start) take: end - start + 1) toRunesString
 
   on step = [
     readPos >= inputChars count
