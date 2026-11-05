@@ -81,12 +81,12 @@ TypeDeclVisitor
         ()
       ]
       | MessageDecl => [
-        addMsgDecl pkg: pkgName msg: it
+        addMsgDecl pkg: pkgName msgDecl: it
         ()
       ]
       | ExtendDecl => [
         it messages forEach: [
-          addMsgDecl pkg: pkgName msg: it
+          addMsgDecl pkg: pkgName msgDecl: it
         ]
       ]
       | UnionDecl => [

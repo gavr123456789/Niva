@@ -41,9 +41,11 @@ type BindMeta
   bindMessageDecls: mut Set(String)
   bindTypeIds: mut Set(String)
   hostTypes: mut Map(String, String)
+  capabilityModule: mut List(String)
 
 constructor BindMeta new =
   BindMeta bindFiles: #()! bindFileToPkg: #{}! bindStatements: #()! bindMessageDecls: #()! bindTypeIds: #()! hostTypes: #{}!
+    capabilityModule: {}!
 
 
 constructor TyperDB new -> TyperDB = [
@@ -205,6 +207,7 @@ NivaType toFakeAstType -> AstType2 = [
   ^ | nivaType
     | FuntionT => AstLambdaType tok: (Token fake) :name
         args: (nivaType fields map: [it typeT toFakeAstType])
+        argNames: (nivaType fields map: [it name])
         returnType: (nivaType returnType toFakeAstType)
     |=> AstType tok: (Token fake) name: astName
       isNullable: this isNullableType
@@ -259,6 +262,11 @@ extend TyperDB [
   // a pkg is a bind pkg when any bind file claims it
   on isBindPkg(pkgName): String -> Bool =
     (bindMeta bindFileToPkg values toSet) contains: pkgName
+
+  on capabilityModule -> String = [
+    list = bindMeta capabilityModule
+    list isEmpty ifTrue: [""] ifFalse: [list first]
+  ]
 
   /// for generic instantiation
   on addGeneratedMessageDecl(m): MessageDecl = [
@@ -1721,6 +1729,7 @@ type ResolverBindInterface
   bindMessageDecls: Set(String)
   bindTypeIds: Set(String)
   hostTypes: Map(String, String)
+  capabilityModule: List(String)
 
 type ResolverLookupEnvironment
   errors: List(ResolveErrors)
@@ -1803,7 +1812,8 @@ TyperDB toResolverLookupEnvironment -> ResolverLookupEnvironment = [
       bindStatements: bindMeta bindStatements toSet
       bindMessageDecls: bindMeta bindMessageDecls toSet
       bindTypeIds: bindMeta bindTypeIds toSet
-      hostTypes: bindMeta hostTypes toMap)
+      hostTypes: bindMeta hostTypes toMap
+      capabilityModule: (bindMeta capabilityModule toList))
 ]
 
 // make fresh mutable db for body resolution
@@ -1860,6 +1870,7 @@ ResolverLookupEnvironment newTyperDB -> TyperDB = [
   bindMessages = bindMeta bindMessageDecls toMutableSet
   bindTypes = bindMeta bindTypeIds toMutableSet
   bindHostTypes = bindMeta hostTypes toMutableMap
+  bindCapabilityModule = bindMeta capabilityModule toMutableList
 
   ^ TyperDB
     listOfErrors: errorsMutable nonInlineReturnErrors: #{}! packages: packagesMutable
@@ -1876,7 +1887,7 @@ ResolverLookupEnvironment newTyperDB -> TyperDB = [
     localGenericScope: localGenerics
     bindMeta: (BindMeta :bindFiles :bindFileToPkg
       :bindStatements bindMessageDecls: bindMessages bindTypeIds: bindTypes
-      hostTypes: bindHostTypes)
+      hostTypes: bindHostTypes capabilityModule: bindCapabilityModule)
 ]
 
 ResolverLookupEnvironment findByTypeName(typeName): String inPkg(pkgName): String? -> NivaType = [
@@ -2052,9 +2063,14 @@ constructor ResolverHelper resolve(fileToContent): Map(String, String) entryPoin
       :entryPoint :backend
 ]
 
-constructor ResolverInterfaceSnapshot collectSources(sources): List(NivaSourceInput) entryPoint: String backend: String -> ResolverInterfaceSnapshot = [
+constructor ResolverInterfaceSnapshot collectSources(sources): List(NivaSourceInput) entryPoint: String backend: String -> ResolverInterfaceSnapshot =
+  ResolverInterfaceSnapshot collectSources: sources :entryPoint :backend capability: false
+
+constructor ResolverInterfaceSnapshot collectSources(sources): List(NivaSourceInput) entryPoint: String backend: String capability: Bool -> ResolverInterfaceSnapshot = [
   fileToStatements::mut Map(String, mut List::Statement) = #{}!
   db = TyperDB new
+  // capability mode records the only module allowed to call bind methods
+  capability ifTrue: [db bindMeta capabilityModule add: entryPoint]
 
   getStatementsList = [pkgName::String ->
     listMaybe = fileToStatements at: pkgName
@@ -2385,6 +2401,10 @@ ResolverInterfaceSnapshot resolveBodies -> ResolverHelper = [
 
 constructor ResolverHelper resolveSources(sources): List(NivaSourceInput) entryPoint: String backend: String -> ResolverHelper =
   ResolverInterfaceSnapshot collectSources: sources :entryPoint :backend,
+    resolveBodies
+
+constructor ResolverHelper resolveSources(sources): List(NivaSourceInput) entryPoint: String backend: String capability: Bool -> ResolverHelper =
+  ResolverInterfaceSnapshot collectSources: sources :entryPoint :backend :capability,
     resolveBodies
 
 TypeT replaceGenericsFromTable(letterToType): Map(String, NivaType) db: TyperDB -> TypeT = [

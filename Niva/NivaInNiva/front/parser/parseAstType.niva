@@ -84,19 +84,33 @@ extend mut Parser [
           // [ -> ]
 
           args::mut List(AstType2) = {}!
+          argNames::mut List(String) = {}!
 
           // skip the loop when there are no args so empty lambda types parse
           (this peek kind != TokenType.ReturnArrow) ifTrue: [
-          [ argType = this parseGenericType
-            args add: argType
-            this match: TokenType.Comma
-          ] whileTrue: []
+            | this peek kind
+            // named args like [path: String -> String]
+            | TokenType.IdentifierColon | TokenType.IdentifierDoubleColon => [
+                namedPairs = this parseNameSingleOrDoubleColonAstTypePair: (this step) separatedBy: TokenType.Comma
+                namedPairs forEach: [pair ->
+                  argNames add: (pair name)
+                  args add: (pair astType)
+                ]
+              ]
+            |=> [
+              [ argType = this parseGenericType
+                args add: argType
+                argNames add: ""
+                this match: TokenType.Comma
+              ] whileTrue: []
+              ()
+            ]
           ]
 
           this matchAssert: TokenType.ReturnArrow
           returnType = this parseType
           lastBracketTok = this matchAssert: TokenType.CloseBracket
-          AstLambdaType tok: lastBracketTok name: "[$args -> ]" args: args toList :returnType
+          AstLambdaType tok: lastBracketTok name: "[$args -> ]" args: args toList argNames: (argNames toList) :returnType
         ]
         ifFalse: [this parseGenericType]
 

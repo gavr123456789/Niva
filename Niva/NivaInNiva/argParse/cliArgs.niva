@@ -12,6 +12,7 @@ type ArgsParsed
   replLine: Int
   nativeBuild: Bool
   incremental: Bool
+  capability: Bool
   runtimeArgs: List::String
 
 String compilerRuntimeFromCli -> CompilerRuntime? =
@@ -32,7 +33,7 @@ String compilerTargetFromCli -> CompilerTarget? =
 
 constructor ArgsParsed help = ArgsParsed path: null option: CompilerOption.Help
   backend: CompilerBackend.Clj runtime: CompilerRuntime.Jvm target: CompilerTarget.Jvm
-  verbose: false debug: false repl: false replLine: 0 nativeBuild: false incremental: false
+  verbose: false debug: false repl: false replLine: 0 nativeBuild: false incremental: false capability: false
   runtimeArgs: {}
 
 /// prints help if its explicit
@@ -59,6 +60,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
         --repl-line=N — with build --repl emit entry expressions starting at source line N
         --native — compile a Clojure build to a native executable with GraalVM native-image
         --incremental — opt in to a persistent compiler session
+        --capability — allow bind calls only in the entry module
         --runtime=jvm|bb|jolt — select the Clojure runtime for run/watch
         --args="..." — extra space-separated arguments for the delegated runtime
         --target=jvm|bb|jolt|go|ixgo — select the Clojure output target or the Go toolchain
@@ -91,6 +93,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   mut replLine = 0
   mut nativeBuild = false
   mut incremental = false
+  mut capability = false
   mut runtimeArgs::List::String = {}
   mut backend = CompilerBackend.Clj
   mut backendExplicit = false
@@ -153,6 +156,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
         | "--repl" => repl <- true
         | "--native" => nativeBuild <- true
         | "--incremental" => incremental <- true
+        | "--capability" => capability <- true
         | "--help" => explicitHelp <- true
         | "--runtime" => [
           value = readSeparatedValue index: i
@@ -229,7 +233,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   shouldReturnHelp = invalid || explicitHelp || commandIsHelp || (option == CompilerOption.Help)
   | shouldReturnHelp
   | true => ArgsParsed help
-  |=> ArgsParsed :path :option :backend :runtime :target :verbose :debug :repl :replLine :nativeBuild :incremental :runtimeArgs
+  |=> ArgsParsed :path :option :backend :runtime :target :verbose :debug :repl :replLine :nativeBuild :incremental :capability :runtimeArgs
 ]
 
 enum CompilerOption = Run | Build | Watch | Ir | Daemon | RunTests | Info | InfoFull | LspServer | Help

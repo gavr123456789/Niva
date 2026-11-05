@@ -200,6 +200,45 @@ KeywordMsg resolveKeywordFromDb2(db): TyperDB withContext(c): Context receiverTy
     kwMsgDB <- (db recoveryMethodFor: receiverTypedExpr name: msgName bucket: bucket args: this args)
   ]
 
+  // in capability mode only the entry module and bind modules may call bind methods
+  capabilityModule = db capabilityModule
+  (capabilityModule isNotEmpty && isRecovery not) ifTrue: [
+    pkgName = c currentPkg name
+    isAllowed = (pkgName == capabilityModule) || (pkgName == "entryPoint") || (db isBindPkg: pkgName)
+    bindDeclMaybe = kwMsgDB decl
+    isBindMethod = | bindDeclMaybe
+      | null => false
+      |=> db isBindMessageDecl: bindDeclMaybe
+    isBindCtor = (kwMsgDB receiverType toMangledName) == "core_Bind"
+    isAllowed not && (isBindMethod || isBindCtor) ifTrue: [
+      db addErrorFromTok: this token
+        withMsg: "bind calls are allowed only in the entry module pass a capability object instead"
+    ]
+  ]
+
+  // a lambda declared with arg names must be called with the same labels
+  // a lambda with empty arg names accepts any labels
+  isLambdaReceiver = | receiverType
+    | FuntionT => true
+    |=> false
+  isLoopCall = (msgName == "whileTrue") || (msgName == "whileTrue:") || (msgName == "do")
+  isLambdaReceiver && (isLoopCall not) ifTrue: [
+    (kwMsgDB args count == args count) ifTrue: [
+      declaredNames = kwMsgDB args map: [it name]
+      // names starting with __ are placeholders for lambda types declared without names
+      hasDeclaredNames = declaredNames any: [(it isNotEmpty) && ((it startsWith: "__") not)]
+      hasDeclaredNames ifTrue: [
+        args forEachIndexed: [i, kwArg ->
+          expectedName = declaredNames at: i
+          (expectedName isNotEmpty && (expectedName != (kwArg name name))) ifTrue: [
+            db addErrorFromTok: this token
+              withMsg: "lambda expects argument named " + expectedName + " but got " + (kwArg name name)
+          ]
+        ]
+      ]
+    ]
+  ]
+
   // unary and keyword can share the same name, so if current not match, there might be generic kinda overloading
   kwMsgDB args count != args count ifTrue: [
     genericCandidateMaybe = db findGenericReceiverMethod: msgName forType: receiverType :bucket
