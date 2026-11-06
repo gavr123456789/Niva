@@ -63,6 +63,19 @@ Test errorEffectsMismatch = [
   Assert that: db listOfErrors count equals: 1
 ]
 
+Test unitReturnTypeDiscardsLastExpression = [
+  fileMain = """
+    Unit fooBar -> Unit = [
+      1 + 1
+    ]
+
+    () fooBar
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+]
+
 Test declaredReturnTypeMustMatchLastExpression = [
   fileMain = """
     Int fooBar -> Int = [

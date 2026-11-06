@@ -161,7 +161,7 @@ extend Body [
 
     bodyErrors = listOfTypedExpr2 collectBodyErrors
 
-    bodyType =
+    inferredBodyType =
       returnTypes isNotEmpty
         ifTrue: [
           merged = db mergeTypesByUnion: returnTypes
@@ -170,6 +170,17 @@ extend Body [
           |=> merged
         ]
         ifFalse: [listOfTypedExpr2 last typeInfo t]
+
+    // when the caller wants unit the last value is a statement
+    // so its type is discarded like in kotlin
+    expectedIsUnit =
+      | expectedType
+      | null => false
+      |=> (expectedType sameTypeAs: (db dtc unit))
+    bodyType =
+      (expectedIsUnit && (returnTypes isEmpty))
+        ifTrue: [db dtc unit]
+        ifFalse: [inferredBodyType]
 
     TypedBody v: listOfTypedExpr2
                 t: bodyType
