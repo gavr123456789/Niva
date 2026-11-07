@@ -54,7 +54,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
       FILE defaults to main.niva.
 
       Options:
-        --backend=go|clj — select backend (default: clj)
+        --backend=go|clj|zig — select backend (default: clj)
         --debug — include Niva stack traces in the Clojure backend
         --repl — with run start a watched niva with nrepl , with build emit a loadable module
         --repl-line=N — with build --repl emit entry expressions starting at source line N
@@ -179,6 +179,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
             | backendValue
             | "go" => backend <- CompilerBackend.Go
             | "clj" | "clojure" => backend <- CompilerBackend.Clj
+            | "zig" => backend <- CompilerBackend.Zig
             |=> invalid <- true
           ]
           arg startsWith: "--repl-line=", ifTrue: [
@@ -237,6 +238,6 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
 ]
 
 enum CompilerOption = Run | Build | Watch | Ir | Daemon | RunTests | Info | InfoFull | LspServer | Help
-enum CompilerBackend = Go  | Clj
+enum CompilerBackend = Go  | Clj | Zig
 enum CompilerRuntime = Jvm | Bb | Jolt
 enum CompilerTarget = Jvm | Bb | Go | Ixgo | Jolt

@@ -1,0 +1,35 @@
+extend String [
+  on isZigKeyword -> Bool = #(
+    "align" "and" "anyframe" "anytype" "asm" "break" "catch"
+    "comptime" "const" "continue" "defer" "else" "enum" "errdefer"
+    "error" "export" "extern" "false" "fn" "for" "if" "inline"
+    "noalias" "nosuspend" "opaque" "or" "orelse" "packed" "pub"
+    "resume" "return" "linksection" "struct" "suspend" "switch"
+    "test" "threadlocal" "true" "try" "union" "unreachable"
+    "usingnamespace" "var" "volatile" "while"
+  ) contains: this
+
+  // zig identifier after the niva prefix so keywords and digits are safe
+  on toSafeZigIdent -> String = [
+    mut s = this sanitizeGoIdent
+    s count > 0 ifTrue: [
+      first = s at: 0
+      first isDigit ifTrue: [s <- "_" + s]
+    ]
+    s isZigKeyword ifTrue: [s <- s + "_"]
+    ^ s
+  ]
+
+  on zigEscapeString -> String = [
+    escapedSlashes = this replace: "\\" with: "\\\\"
+    escapedQuotes = escapedSlashes replace: "\"" with: "\\\""
+    escapedNewlines = escapedQuotes replace: "\n" with: "\\n"
+    escapedReturns = escapedNewlines replace: "\r" with: "\\r"
+    escapedTabs = escapedReturns replace: "\t" with: "\\t"
+    ^ escapedTabs
+  ]
+]
+
+IrTypeRef zigNormalizeTypeId -> String = typeId typeIdBeforeGenerics
+
+String zigNormalizeTypeId -> String = this typeIdBeforeGenerics

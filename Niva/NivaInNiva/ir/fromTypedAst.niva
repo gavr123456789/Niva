@@ -1764,10 +1764,17 @@ ResolverHelper toIrModule -> IrModule =
 ResolverHelper toIrModuleForGo -> IrModule =
   this toIrModuleUncheckedFromEntryLine: 0
 
+// zig reuses the go ir shape for now
+ResolverHelper toIrModuleForZig -> IrModule =
+  this toIrModuleForGo
+
 // the cycle ban protects only the clj package layout
 // go emits a single file so cross package cycles are fine
-ResolverHelper toIrModuleForBackend(backend): String -> IrModule =
-  backend == "go" ifTrue: [this toIrModuleForGo] ifFalse: [this toIrModule]
+ResolverHelper toIrModuleForBackend(backend): String -> IrModule = [
+  backend == "go" ifTrue: [^ this toIrModuleForGo]
+  backend == "zig" ifTrue: [^ this toIrModuleForZig]
+  ^ this toIrModule
+]
 
 ResolverHelper toIrModuleFromEntryLine(startLine): Int -> IrModule =
   .toIrModule fromEntryLine: startLine

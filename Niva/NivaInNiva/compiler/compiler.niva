@@ -517,6 +517,13 @@ constructor NivaCompiler [
                 ifFalse: [requiredCommands add: "clojure"]
             ]
           ]
+          | CompilerBackend.Zig => [
+            zigFound = io exists path: (ZigRuntimeSources zigBinaryPath)
+            zigFound ifFalse: [
+              TO DO: ("zig is not found at " + (ZigRuntimeSources zigBinaryPath))
+              ()
+            ]
+          ]
           |=> ()
         requiredCommands isNotEmpty ifTrue: [
           NivaBuildSystem requireCommands: requiredCommands withIO: io
@@ -526,6 +533,7 @@ constructor NivaCompiler [
         realIrPath = io currentDir + "/.niva_ir"
         realGoPath = io currentDir + "/.niva_go/build"
         realCljPath = io currentDir + "/.niva_clj"
+        realZigPath = io currentDir + "/.niva_zig/build"
 
         generateIrFromResolver = [res::ResolverHelper ->
             io createDirectories path: realIrPath
@@ -570,7 +578,37 @@ constructor NivaCompiler [
             ]
         ]
 
-        backendStr = backend == CompilerBackend.Go ifTrue: ["go"] ifFalse: ["clj"]
+        generateZigFromResolver = [res::ResolverHelper ->
+            irModule = res toIrModuleForZig
+            zigContent = ZigBackend fullFromIrModule: irModule
+            io createDirectories path: realZigPath
+            io createDirectories path: realZigPath + "/src"
+            io writeFile file: realZigPath + "/build.zig" content: (ZigRuntimeSources buildSource)
+            io writeFile file: realZigPath + "/build.zig.zon" content: (ZigRuntimeSources moduleSource)
+            io writeFile file: realZigPath + "/src/main.zig" content: zigContent
+            io writeFile file: realZigPath + "/src/core.zig" content: (ZigRuntimeSources coreSource)
+        ]
+
+        zigTool = ZigRuntimeSources zigBinaryPath
+        buildZigProject = [
+          buildResult = io runProgramFromPath path: realZigPath
+            args: {zigTool "build" "-Doptimize=ReleaseFast"}
+          buildResult != 0 ifTrue: [
+            TO DO: "zig build failed"
+            ()
+          ]
+        ]
+
+        runZigProject = [
+          zigBinaryPath = realZigPath + "/zig-out/bin/niva_zig"
+          runResult = io runProgram args: {zigBinaryPath} + runtimeArgs
+          System exitWith: runResult
+        ]
+
+        backendStr = backend == CompilerBackend.Go
+          ifTrue: ["go"] ifFalse: [
+            backend == CompilerBackend.Zig ifTrue: ["zig"] ifFalse: ["clj"]
+          ]
 
         // for `info package.Type`, we always start from main
         // path arg in info mode is PKG.TYPE
@@ -785,7 +823,7 @@ constructor NivaCompiler [
                       buildGoProject do
                       t6 = measureTimeFrom from: t5 text: "go build"
                       binaryPath = realGoPath + "/niva_go"
-                      runResult = io runProgram args: {binaryPath}
+                      runResult = io runProgram args: {binaryPath} + runtimeArgs
                       t7 = measureTimeFrom from: t6 text: "run binary"
                       System exitWith: runResult
                     ]
@@ -896,7 +934,20 @@ constructor NivaCompiler [
                   ]
                 ]
                 ()
-            ] ifFalse: [()]]
+            ] ifFalse: [backend == CompilerBackend.Zig ifTrue: [
+                t5 = measureTimeFrom from: t1 text: "full niva until IR"
+                generateZigFromResolver res: resolver
+                t6 = measureTimeFrom from: t5 text: "IR + codegen"
+                option == CompilerOption.Run ifTrue: [
+                  buildZigProject do
+                  t7 = measureTimeFrom from: t6 text: "zig build"
+                  runZigProject do
+                ]
+                option == CompilerOption.Build ifTrue: [
+                  buildZigProject do
+                ]
+                ()
+            ] ifFalse: [()]]]
             ()
         ]
         option == CompilerOption.Ir ifTrue: [

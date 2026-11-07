@@ -1,0 +1,431 @@
+type ZigRuntimeSources
+
+// zig toolchain path for the first experiment
+constructor ZigRuntimeSources zigBinaryPath -> String = "/Users/gavriil.maksyutenko/sdk/zig-aarch64-macos-0.17.1/zig"
+
+constructor ZigRuntimeSources buildSource -> String = """
+  const std = @import("std");
+
+  pub fn build(b: *std.Build) void {
+      const target = b.standardTargetOptions(.{});
+      const optimize = b.standardOptimizeOption(.{});
+
+      const bdwgc = b.dependency("bdwgc_zig", .{
+          .target = target,
+          .optimize = optimize,
+          .linkage = .static,
+      });
+      const gc_module = bdwgc.module("bdwgc");
+
+      const exe_mod = b.createModule(.{
+          .root_source_file = b.path("src/main.zig"),
+          .target = target,
+          .optimize = optimize,
+      });
+      exe_mod.addImport("bdwgc", gc_module);
+      exe_mod.link_libc = true;
+
+      const exe = b.addExecutable(.{
+          .name = "niva_zig",
+          .root_module = exe_mod,
+      });
+      b.installArtifact(exe);
+  }
+"""
+
+constructor ZigRuntimeSources moduleSource -> String = """
+  .{
+      .name = .niva_zig,
+      .version = "0.1.0",
+      .fingerprint = 0x6aa502909c6fec86,
+      .minimum_zig_version = "0.17.0",
+      .dependencies = .{
+          .bdwgc_zig = .{
+              .url = "git+https://github.com/bdwgc/bdwgc-zig#a172686a2da78ad30f21f4ff1f11e9576a3ecf5f",
+              .hash = "bdwgc_zig-0.1.0-ffcEgYp7AABR90M8sophVIu5c4eoaaJIdP3nnWOkoJa2",
+          },
+      },
+      .paths = .{ "build.zig", "build.zig.zon", "src" },
+  }
+"""
+
+constructor ZigRuntimeSources coreSource -> String = """
+  const std = @import("std");
+
+  // set by the generated main before any niva code runs
+  pub var alloc: std.mem.Allocator = undefined;
+  pub var allocAtomic: std.mem.Allocator = undefined;
+  pub var argv: []const []const u8 = &.{};
+
+  var out_buf: [8192]u8 = undefined;
+  var stdout_writer: std.Io.File.Writer = undefined;
+
+  // attach the buffered stdout writer at startup
+  pub fn initOut(io: std.Io) void {
+      stdout_writer = std.Io.File.stdout().writer(io, &out_buf);
+  }
+
+  // push buffered text to the real stdout
+  pub fn flushOut() void {
+      stdout_writer.flush() catch {};
+  }
+
+  // scalars hold no pointers so the gc can skip scanning their buffers
+  fn isScalar(comptime T: type) bool {
+      return switch (@typeInfo(T)) {
+          .int, .float, .bool => true,
+          else => false,
+      };
+  }
+
+  // buffers of scalar values use atomic gc memory
+  fn elemAlloc(comptime T: type) std.mem.Allocator {
+      return if (isScalar(T)) allocAtomic else alloc;
+  }
+
+  // strings are plain byte buffers so they use atomic gc memory
+  fn strAlloc() std.mem.Allocator {
+      return allocAtomic;
+  }
+
+  // go style float text with shortest digits and exponent for big and small values
+  fn formatFloat(comptime T: type, buf: []u8, v: T) []const u8 {
+      if (std.math.isNan(v)) return "NaN";
+      if (std.math.isInf(v)) return if (v < 0) "-Inf" else "+Inf";
+      var sbuf: [std.fmt.float.bufferSize(.decimal, T)]u8 = undefined;
+      const s = std.fmt.float.render(&sbuf, v, .{ .mode = .decimal }) catch "0";
+      if (std.mem.eql(u8, s, "0")) return "0";
+      // walk digits to find the decimal exponent of the first nonzero digit
+      var digit_index: usize = 0;
+      var first_nonzero: ?usize = null;
+      var int_digits: usize = 0;
+      var in_fraction = false;
+      for (s) |c| {
+          if (c == '.') {
+              in_fraction = true;
+              continue;
+          }
+          if (c < '0' or c > '9') continue;
+          if (!in_fraction) int_digits += 1;
+          if (c != '0' and first_nonzero == null) first_nonzero = digit_index;
+          digit_index += 1;
+      }
+      const first = first_nonzero orelse return s;
+      const exp: i32 = @as(i32, @intCast(int_digits)) - 1 - @as(i32, @intCast(first));
+      if (exp >= 6 or exp < -4) {
+          // rebuild as go scientific text with a padded two digit exponent
+          var ebuf: [std.fmt.float.bufferSize(.scientific, T)]u8 = undefined;
+          const es = std.fmt.float.render(&ebuf, v, .{ .mode = .scientific }) catch "0";
+          var mantissa: []const u8 = es;
+          var exp_text: []const u8 = "";
+          if (std.mem.indexOfScalar(u8, es, 'e')) |pos| {
+              mantissa = es[0..pos];
+              exp_text = es[pos + 1 ..];
+          }
+          if (std.mem.indexOfScalar(u8, mantissa, '.')) |dot| {
+              var end = mantissa.len;
+              while (end > dot + 2 and mantissa[end - 1] == '0') end -= 1;
+              mantissa = mantissa[0..end];
+          }
+          var neg_exp = false;
+          if (exp_text.len > 0 and (exp_text[0] == '-' or exp_text[0] == '+')) {
+              neg_exp = exp_text[0] == '-';
+              exp_text = exp_text[1..];
+          }
+          var idx: usize = 0;
+          @memcpy(buf[0..mantissa.len], mantissa);
+          idx = mantissa.len;
+          buf[idx] = 'e';
+          idx += 1;
+          buf[idx] = if (neg_exp) '-' else '+';
+          idx += 1;
+          if (exp_text.len == 1) {
+              buf[idx] = '0';
+              idx += 1;
+          }
+          @memcpy(buf[idx..idx + exp_text.len], exp_text);
+          idx += exp_text.len;
+          return buf[0..idx];
+      }
+      @memcpy(buf[0..s.len], s);
+      return buf[0..s.len];
+  }
+
+  pub fn printInt(v: i64) void {
+      stdout_writer.interface.print("{d}", .{v}) catch {};
+  }
+
+  pub fn printBool(v: bool) void {
+      stdout_writer.interface.writeAll(if (v) "true" else "false") catch {};
+  }
+
+  pub fn printStr(v: []const u8) void {
+      stdout_writer.interface.writeAll(v) catch {};
+  }
+
+  pub fn printChar(v: u21) void {
+      var buf: [4]u8 = undefined;
+      const n = std.unicode.utf8Encode(v, &buf) catch 0;
+      stdout_writer.interface.writeAll(buf[0..n]) catch {};
+  }
+
+  pub fn printDouble(v: f64) void {
+      var buf: [64]u8 = undefined;
+      const s = formatFloat(f64, &buf, v);
+      stdout_writer.interface.writeAll(s) catch {};
+  }
+
+  pub fn newline() void {
+      stdout_writer.interface.writeAll("\n") catch {};
+      // keep line oriented output visible even on a crash
+      flushOut();
+  }
+
+  // generic errors travel as a plain message pointer
+  pub const ErrorResult = struct { value: void, err: ?[]const u8 };
+
+  pub fn Error__throw() ErrorResult {
+      return .{ .value = {}, .err = "error" };
+  }
+
+  pub fn Error__throwWithMsg(msg: []const u8) ErrorResult {
+      return .{ .value = {}, .err = msg };
+  }
+
+  pub fn Error__throwWithMessage(msg: []const u8) ErrorResult {
+      return .{ .value = {}, .err = msg };
+  }
+
+  pub fn Any__echo(comptime T: type, o: T) T {
+      switch (T) {
+          i64 => printInt(o),
+          f64 => printDouble(o),
+          f32 => {
+              var buf: [32]u8 = undefined;
+              const s = formatFloat(f32, &buf, o);
+              stdout_writer.interface.writeAll(s) catch {};
+          },
+          bool => printBool(o),
+          []const u8 => printStr(o),
+          u21 => printChar(o),
+          void => {},
+          comptime_int => Any__echo(i64, @as(i64, o)),
+          comptime_float => Any__echo(f64, @as(f64, o)),
+          else => @compileError("echo is not supported for this type yet"),
+      }
+      newline();
+      return o;
+  }
+
+  pub fn Any__echonl(o: anytype) void {
+      const T = @TypeOf(o);
+      switch (T) {
+          i64 => printInt(o),
+          f64 => printDouble(o),
+          f32 => {
+              var buf: [32]u8 = undefined;
+              const s = formatFloat(f32, &buf, o);
+              stdout_writer.interface.writeAll(s) catch {};
+          },
+          bool => printBool(o),
+          []const u8 => printStr(o),
+          u21 => printChar(o),
+          void => {},
+          comptime_int => Any__echonl(@as(i64, o)),
+          comptime_float => Any__echonl(@as(f64, o)),
+          else => @compileError("echonl is not supported for this type yet"),
+      }
+  }
+
+  pub fn Any__toString(o: anytype) []const u8 {
+      const T = @TypeOf(o);
+      switch (T) {
+          i64 => return std.fmt.allocPrint(strAlloc(), "{d}", .{o}) catch @panic("out of memory"),
+          f64 => return std.fmt.allocPrint(strAlloc(), "{d}", .{o}) catch @panic("out of memory"),
+          f32 => {
+              var buf: [32]u8 = undefined;
+              const s = formatFloat(f32, &buf, o);
+              const copy = strAlloc().alloc(u8, s.len) catch @panic("out of memory");
+              @memcpy(copy, s);
+              return copy;
+          },
+          bool => return if (o) "true" else "false",
+          []const u8 => return o,
+          u21 => {
+              const buf = strAlloc().alloc(u8, 4) catch @panic("out of memory");
+              const n = std.unicode.utf8Encode(o, buf) catch @panic("bad code point");
+              return buf[0..n];
+          },
+          void => return "",
+          comptime_int => return Any__toString(@as(i64, o)),
+          comptime_float => {
+              var buf: [32]u8 = undefined;
+              const s = formatFloat(f64, &buf, @as(f64, o));
+              const copy = strAlloc().alloc(u8, s.len) catch @panic("out of memory");
+              @memcpy(copy, s);
+              return copy;
+          },
+          else => @compileError("toString is not supported for this type yet"),
+      }
+  }
+
+  pub fn Int__toString(s: i64) []const u8 {
+      return Any__toString(s);
+  }
+
+  pub fn Int__toChar(s: i64) u21 {
+      return @intCast(s & 0xFF);
+  }
+
+  pub fn Bool__toString(s: bool) []const u8 {
+      return Any__toString(s);
+  }
+
+  pub fn Bool__not(s: bool) bool {
+      return !s;
+  }
+
+  pub fn Char__code(s: u21) i64 {
+      return @intCast(s);
+  }
+
+  pub fn Char__toString(s: u21) []const u8 {
+      return Any__toString(s);
+  }
+
+  pub fn Double__toString(s: f64) []const u8 {
+      var buf: [64]u8 = undefined;
+      const text = formatFloat(f64, &buf, s);
+      const copy = strAlloc().alloc(u8, text.len) catch @panic("out of memory");
+      @memcpy(copy, text);
+      return copy;
+  }
+
+  pub fn String__eq(a: []const u8, b: []const u8) bool {
+      return std.mem.eql(u8, a, b);
+  }
+
+  pub fn String__isEmpty(s: []const u8) bool {
+      return s.len == 0;
+  }
+
+  pub fn String__isNotEmpty(s: []const u8) bool {
+      return s.len != 0;
+  }
+
+  pub fn String__count(s: []const u8) i64 {
+      var count: i64 = 0;
+      var i: usize = 0;
+      while (i < s.len) {
+          const l = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+          i += l;
+          count += 1;
+      }
+      return count;
+  }
+
+  pub fn String__at(s: []const u8, i: i64) u21 {
+      var idx: usize = 0;
+      var n: i64 = 0;
+      while (idx < s.len) {
+          const l = std.unicode.utf8ByteSequenceLength(s[idx]) catch 1;
+          if (n == i) {
+              return std.unicode.utf8Decode(s[idx..idx + l]) catch 0xFFFD;
+          }
+          idx += l;
+          n += 1;
+      }
+      @panic("string index out of bounds");
+  }
+
+  pub fn String__first(s: []const u8) u21 {
+      return String__at(s, 0);
+  }
+
+  pub fn String__last(s: []const u8) u21 {
+      return String__at(s, String__count(s) - 1);
+  }
+
+  pub fn Compiler__cliArgs() std.ArrayList([]const u8) {
+      var l = std.ArrayList([]const u8).empty;
+      if (argv.len > 1) {
+          l.appendSlice(alloc, argv[1..]) catch @panic("out of memory");
+      }
+      return l;
+  }
+
+  pub fn List__count(comptime T: type, s: std.ArrayList(T)) i64 {
+      return @intCast(s.items.len);
+  }
+
+  pub fn List__at(comptime T: type, s: std.ArrayList(T), i: i64) T {
+      return s.items[@intCast(i)];
+  }
+
+  pub fn List__first(comptime T: type, s: std.ArrayList(T)) T {
+      return s.items[0];
+  }
+
+  pub fn List__last(comptime T: type, s: std.ArrayList(T)) T {
+      return s.items[s.items.len - 1];
+  }
+
+  pub fn List__isEmpty(comptime T: type, s: std.ArrayList(T)) bool {
+      return s.items.len == 0;
+  }
+
+  pub fn List__isNotEmpty(comptime T: type, s: std.ArrayList(T)) bool {
+      return s.items.len != 0;
+  }
+
+  pub fn List__mut_add(comptime T: type, s: *std.ArrayList(T), v: T) void {
+      s.append(elemAlloc(T), v) catch @panic("out of memory");
+  }
+
+  pub fn List__mut_at__set(comptime T: type, s: *std.ArrayList(T), i: i64, v: T) void {
+      s.items[@intCast(i)] = v;
+  }
+
+  pub fn List__mut_at__add(comptime T: type, s: *std.ArrayList(T), i: i64, v: T) void {
+      s.insert(elemAlloc(T), @intCast(i), v) catch @panic("out of memory");
+  }
+
+  pub fn List__mut_removeAt(comptime T: type, s: *std.ArrayList(T), i: i64) void {
+      _ = s.orderedRemove(@intCast(i));
+  }
+
+  pub fn List__toRunesString(comptime T: type, s: std.ArrayList(T)) []const u8 {
+      var out = std.ArrayList(u8).empty;
+      for (s.items) |ch| {
+          var buf: [4]u8 = undefined;
+          const n = std.unicode.utf8Encode(ch, &buf) catch 0;
+          out.appendSlice(elemAlloc(u8), buf[0..n]) catch @panic("out of memory");
+      }
+      return out.toOwnedSlice(elemAlloc(u8)) catch @panic("out of memory");
+  }
+
+  pub fn newList(comptime T: type, items: []const T) *std.ArrayList(T) {
+      const p = alloc.create(std.ArrayList(T)) catch @panic("out of memory");
+      p.* = std.ArrayList(T).empty;
+      p.appendSlice(elemAlloc(T), items) catch @panic("out of memory");
+      return p;
+  }
+
+  pub fn listOf(comptime T: type, items: []const T) std.ArrayList(T) {
+      var l = std.ArrayList(T).empty;
+      l.appendSlice(elemAlloc(T), items) catch @panic("out of memory");
+      return l;
+  }
+
+  pub fn boxList(comptime T: type, l: std.ArrayList(T)) *std.ArrayList(T) {
+      const p = alloc.create(std.ArrayList(T)) catch @panic("out of memory");
+      p.* = l;
+      return p;
+  }
+
+  pub fn newPtr(comptime T: type, v: T) *T {
+      const p = alloc.create(T) catch @panic("out of memory");
+      p.* = v;
+      return p;
+  }
+"""

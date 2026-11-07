@@ -1,0 +1,584 @@
+type ZigSymbolTable
+  typeNames: Map(String, String)
+  funcNames: Map(String, String)
+  fieldNames: Map(String, Set(String))
+constructorFieldTypes: Map(String, List(IrTypeRef))
+constructorFieldNames: Map(String, List(String))
+fieldTypesByName: Map(String, Map(String, IrTypeRef))
+unionDefs: Map(String, IrUnionDef)
+
+type ZigContext
+  symbols: ZigSymbolTable
+
+type ZigScope
+                locals: mut Set(String)
+        pointerLocals: mut Set(String)
+            mutLocals: mut Set(String)
+         implicitFields: mut Set(String)
+assignedNames: mut Set(String)
+    localTypes: mut Map(String, IrTypeRef)
+  narrowedNames: mut Map(String, String)
+ unitReturnValue: Bool
+receiverTypeRefHolder: mut List(IrTypeRef)
+
+constructor ZigScope new -> ZigScope = [
+  ^ ZigScope locals: #()! pointerLocals: #()! mutLocals: #()! implicitFields: #()!
+    assignedNames: #()! localTypes: #{}! narrowedNames: #{}!
+    unitReturnValue: false receiverTypeRefHolder: {}!
+]
+
+ZigScope copy -> ZigScope = [
+  newLocals::mut Set(String) = #()!
+  newPointers::mut Set(String) = #()!
+  newMutLocals::mut Set(String) = #()!
+  newImplicitFields::mut Set(String) = #()!
+  newAssignedNames::mut Set(String) = #()!
+  newLocalTypes::mut Map(String, IrTypeRef) = #{}!
+  newNarrowedNames::mut Map(String, String) = #{}!
+  newReceiverTypeRefHolder::mut List(IrTypeRef) = {}!
+  newReceiverTypeRefHolder addAll: receiverTypeRefHolder
+  newLocals addAll: locals
+  newPointers addAll: pointerLocals
+  newMutLocals addAll: mutLocals
+  newImplicitFields addAll: implicitFields
+  newAssignedNames addAll: assignedNames
+  localTypes forEach: [k, v -> newLocalTypes at: k put: v]
+  narrowedNames forEach: [k, v -> newNarrowedNames at: k put: v]
+  ^ ZigScope locals: newLocals pointerLocals: newPointers mutLocals: newMutLocals
+    implicitFields: newImplicitFields assignedNames: newAssignedNames localTypes: newLocalTypes
+    narrowedNames: newNarrowedNames unitReturnValue: unitReturnValue
+    receiverTypeRefHolder: newReceiverTypeRefHolder
+]
+
+ZigScope copyWithUnitReturnValue(value): Bool -> ZigScope = [
+  copied = this copy
+  ^ copied unitReturnValue: value
+]
+
+ZigScope addZigArg(arg): IrArg ctx: ZigContext -> Unit = [
+  locals add: arg name
+  (arg typeRef needsZigPointerFor) ifTrue: [pointerLocals add: arg name]
+  ()
+]
+
+// choose the effective type of a receiver because match narrowing does not
+// update the ir type of this
+IrExpr zigReceiverTypeRef(ctx): ZigContext scope: ZigScope -> IrTypeRef? =
+  | this
+  | IrThisRef => scope receiverTypeRefHolder first
+  |=> typeRef
+
+IrExpr zigBlockMaybe -> IrBlock? =
+  | this
+  | IrBlockExpr => block
+  |=> null
+
+ZigContext zigTypeNameFor(typeId): String -> String = [
+  baseId = typeId zigNormalizeTypeId
+  existing = symbols typeNames at: baseId
+  ^ existing orElse: ""
+]
+
+ZigContext zigFieldNamesFor(typeId): String -> Set(String) = [
+  namesMaybe = symbols fieldNames at: (typeId zigNormalizeTypeId)
+  ^ | namesMaybe
+    | null => #()
+    |=> namesMaybe
+]
+
+ZigContext isZigUnionType(typeId): String -> Bool = [
+  defMaybe = symbols unionDefs at: (typeId zigNormalizeTypeId)
+  ^ defMaybe != null
+]
+
+ZigContext zigUnionDefFor(typeId): String -> IrUnionDef? = [
+  ^ symbols unionDefs at: (typeId zigNormalizeTypeId)
+]
+
+// error branches are stored in ir error lists so find their domain union
+ZigContext zigErrorDomainTypeId(typeId): String -> String = [
+  baseId = typeId zigNormalizeTypeId
+  mut domainId::String? = null
+  symbols unionDefs forEach: [key, def ->
+    def isErrorDomain ifTrue: [
+      isSelf = ((def id zigNormalizeTypeId) == baseId)
+      isBranch = def branches any: [br ->
+        ((br typeIdFor: (def pkgId)) zigNormalizeTypeId) == baseId
+      ]
+      (isSelf || isBranch) ifTrue: [domainId <- (def id zigNormalizeTypeId)]
+    ]
+    ()
+  ]
+  ^ domainId orElse: baseId
+]
+
+// one getter and one setter for a common field of a union
+ZigContext emitZigUnionFieldAccess(def): IrUnionDef field: IrField sb: StringBuilder -> Unit = [
+  typeName = this zigTypeNameFor: (def id)
+  fieldName = field name toSafeZigIdent
+  fieldType = field typeRef toZigFieldType: this
+  // mut cells store the value behind a pointer so the setter writes through it
+  isBoxedMut = field typeRef isZigMutBoxType: this
+  setterValueType = isBoxedMut ifTrue: [(field typeRef toZigType: this)] ifFalse: [fieldType]
+  storeExpr = isBoxedMut ifTrue: [(fieldName + ".* = value")] ifFalse: [(fieldName + " = value")]
+  getterName = typeName + "__get__" + fieldName
+  setterName = typeName + "__set__" + fieldName
+  sb appendLine: ("fn " + getterName + "(self: " + typeName + ") " + fieldType + " {")
+  sb appendIndent: 1 line: "return switch (self) {"
+  def branches forEach: [br ->
+    branchName = this zigTypeNameFor: (br typeIdFor: (def pkgId))
+    sb appendIndent: 2 line: ("." + branchName + " => |p| p." + fieldName + ",")
+  ]
+  sb appendIndent: 1 line: "};"
+  sb appendLine: "}"
+  sb appendLine: ""
+  sb appendLine: ("fn " + setterName + "(self: *" + typeName + ", value: " + setterValueType + ") void {")
+  sb appendIndent: 1 line: "switch ((self).*) {"
+  def branches forEach: [br ->
+    branchName = this zigTypeNameFor: (br typeIdFor: (def pkgId))
+    // the capture must be a pointer so the write reaches the stored payload
+    sb appendIndent: 2 line: ("." + branchName + " => |*p| p." + storeExpr + ",")
+  ]
+  sb appendIndent: 1 line: "}"
+  sb appendLine: "}"
+  sb appendLine: ""
+  ()
+]
+
+ZigSymbolTable irFieldTypeOf(receiverTypeRef): IrTypeRef field(fieldName): String -> IrTypeRef? = [
+  key = receiverTypeRef typeId zigNormalizeTypeId
+  fieldMapMaybe = fieldTypesByName at: key
+  ^ | fieldMapMaybe
+    | null => null
+    |=> (fieldMapMaybe at: fieldName)
+]
+
+ZigContext zigFuncNameForFn(fn): IrFunction -> String = [
+  ^ this zigFuncNameFor: (fn goSymbolKey)
+]
+
+ZigContext zigFuncNameFor(funcId): String -> String = [
+  existing = symbols funcNames at: funcId
+  ^ existing orElse: ""
+]
+
+extend ZigContext [
+  on emitResult(result): IrExpr? sb: StringBuilder indent: Int retType: IrTypeRef scope: ZigScope -> Unit = [
+    blockMaybe = | result
+      | null => null
+      |=> result zigBlockMaybe
+    | blockMaybe
+    | null => [
+      hasErrors = retType errors isNotEmpty
+      ctx = this
+      | hasErrors
+      | true => [
+          | result
+          | null => [
+              retType isZigUnitType
+                ifTrue: [sb appendIndent: indent line: "return null;"]
+                ifFalse: [sb appendIndent: indent line: "return .{ .value = undefined, .err = null };"]
+            ]
+          |=> [
+              isPropagating = | result
+                | IrCall => ((result isZigTryCall not) && ((result propagatingErrVar != null) || (result typeRef errors isNotEmpty)))
+                |=> false
+              | isPropagating
+              | true => [
+                  callStr = result toZigExpr: this :scope
+                  resultName = "__callResult" uniqueName: scope locals
+                  sb appendIndent: indent line: ("const " + resultName + " = " + callStr + ";")
+                  sb appendIndent: indent line: ("if ((" + resultName + ").err) |__callErr| {")
+                  sb appendIndent: (indent + 1) line: (retType zigErrorReturn: "__callErr" :ctx)
+                  sb appendIndent: indent line: "}"
+                  | retType isZigUnitType
+                  | true => sb appendIndent: indent line: "return null;"
+                  |=> sb appendIndent: indent line: ("return .{ .value = (" + resultName + ").value, .err = null };")
+                ]
+              |=> [
+                  | retType isZigUnitType
+                  | true => [
+                      result token printGoLine-intoSb: sb
+                      result zigEmitAsUnusedValue: this :scope :sb :indent returnType: retType
+                      sb appendIndent: indent line: "return null;"
+                    ]
+                  |=> [
+                      valueStr = result zigCoercedValueTo: this :scope targetType: retType
+                      sb appendIndent: indent line: ("return .{ .value = " + valueStr + ", .err = null };")
+                    ]
+                ]
+            ]
+        ]
+      |=> [
+          retType isZigUnitType
+            ifTrue: [
+              | result
+              | null => []
+              |=> [
+                result token printGoLine-intoSb: sb
+                result zigEmitAsUnusedValue: this :scope :sb :indent returnType: retType
+              ]
+            ]
+            ifFalse: [
+              | result
+              | null => TO DO: "bug: zig emitResult: missing result for non void return"
+              |=> [
+                result token printGoLine-intoSb: sb
+                result zigNeedsStatements ifTrue: [
+                  TO DO: "zig backend: match as function result must be an if expression"
+                  ()
+                ] ifFalse: [
+                  exprStr = result toZigValueExpr: this :scope
+                  sb appendIndent: indent line: ("return " + exprStr + ";")
+                ]
+              ]
+            ]
+        ]
+    ]
+    |=> [
+      blockScope = scope copyWithUnitReturnValue: false
+      sb appendIndent: indent line: "{"
+      blockMaybe blockToZigStatements: this scope: blockScope :sb indent: (indent + 1) returnType: retType
+      blockResultMaybe = blockMaybe result
+      | blockResultMaybe
+      | null => [
+        blockMaybe zigHasTrailingReturn ifFalse: [
+          this emitResult: null :sb indent: (indent + 1) :retType scope: blockScope
+        ]
+      ]
+      |=> [
+        blockMaybe zigHasTrailingReturn ifFalse: [
+          this emitResult: blockResultMaybe :sb indent: (indent + 1) :retType scope: blockScope
+        ]
+      ]
+      sb appendIndent: indent line: "}"
+    ]
+  ]
+]
+
+IrTypeRef zigCoreFuncNameFromCall(name): String forMut(isMutable): Bool -> String = [
+  baseId = typeId zigNormalizeTypeId
+  recvBase = baseId stripPkgPrefix: "core"
+  recvBaseSafe = recvBase toSafeZigIdent
+  normalized = (isMutable ifTrue: ["mut_"] ifFalse: [""]) + (name goSanitizeIdent)
+  x = name == "echo"
+        ifTrue: ["Any__echo"]
+        ifFalse: [recvBaseSafe + "__" + normalized]
+  ^ x
+]
+
+// goSymbolKey and goFuncNameFromIr are shared ir helpers from goBack
+
+type ZigBackend
+
+constructor ZigBackend [
+  // ---------- type definitions ----------
+
+  on emitTypeDef(def): IrTypeDef ctx: ZigContext sb: StringBuilder -> Unit = [
+    (def typeParams isNotEmpty) ifTrue: [
+      TO DO: "zig backend does not support generic types yet"
+    ]
+    name = ctx zigTypeNameFor: def id
+    sb appendLine: ("const " + name + " = struct {")
+    def fields forEach: [f ->
+      line = (f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ","
+      sb appendIndent: 1 line: line
+    ]
+    sb appendLine: "};"
+    sb appendLine: ""
+    ()
+  ]
+
+  on emitUnionDef(def): IrUnionDef ctx: ZigContext sb: StringBuilder -> Unit = [
+    (def typeParams isNotEmpty) ifTrue: [
+      TO DO: "zig backend does not support generic unions yet"
+    ]
+    def branches forEach: [br ->
+      (br isInclude) ifTrue: [TO DO: "zig backend does not support nested unions yet"]
+      branchTypeId = br typeIdFor: (def pkgId)
+      branchName = ctx zigTypeNameFor: branchTypeId
+      sb appendLine: ("const " + branchName + " = struct {")
+      def commonFields forEach: [f ->
+        sb appendIndent: 1 line: ((f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ",")
+      ]
+      br fields forEach: [f ->
+        sb appendIndent: 1 line: ((f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ",")
+      ]
+      sb appendLine: "};"
+      sb appendLine: ""
+      ()
+    ]
+    name = ctx zigTypeNameFor: def id
+    sb appendLine: ("const " + name + " = union(enum) {")
+    def branches forEach: [br ->
+      (br isInclude) ifTrue: []
+      ifFalse: [
+        branchTypeId = br typeIdFor: (def pkgId)
+        branchName = ctx zigTypeNameFor: branchTypeId
+        sb appendIndent: 1 line: (branchName + ": " + branchName + ",")
+      ]
+    ]
+    sb appendLine: "};"
+    sb appendLine: ""
+    def commonFields forEach: [f -> ctx emitZigUnionFieldAccess: def field: f sb: sb]
+    ()
+  ]
+
+  on emitEnumDef(def): IrEnumDef ctx: ZigContext sb: StringBuilder -> Unit = [
+    name = ctx zigTypeNameFor: def id
+    sb appendLine: ("const " + name + " = enum(i64) {")
+    def values forEach: [v ->
+      sb appendIndent: 1 line: ((v toSafeZigIdent) + ",")
+    ]
+    sb appendLine: "};"
+    sb appendLine: ""
+    ()
+  ]
+
+  // ---------- function definitions ----------
+
+  on emitFunction(fn): IrFunction ctx: ZigContext sb: StringBuilder -> Unit = [
+    (fn generics isNotEmpty) ifTrue: [
+      TO DO: "zig backend does not support generic functions yet"
+    ]
+    name = ctx zigFuncNameForFn: fn
+    argsStr = (fn args map: [a ->
+      (a name toSafeZigIdent) + ": " + (a typeRef toZigParamType: ctx)
+    ]) joinWith: ", "
+    retStr = fn returnType isZigUnitType && (fn returnType errors isEmpty)
+      ifTrue: ["void"]
+      ifFalse: [fn returnType toZigResultType: ctx]
+    fn token printGoLine-intoSb: sb
+    sb appendLine: ("// funcId: " + fn id + " zigName: " + name)
+    sb appendLine: ("fn " + name + "(" + argsStr + ") " + retStr + " {")
+
+    scope = ZigScope new
+    fn body collectAssignedNamesInto: scope assignedNames
+    fn args forEach: [
+      scope locals add: it name
+      scope localTypes at: it name put: it typeRef
+      (it typeRef needsZigPointerFor) ifTrue: [scope pointerLocals add: it name]
+      ()
+    ]
+    fn args isNotEmpty ifTrue: [
+      firstArg = fn args first
+      firstArg name == "this" ifTrue: [
+        scope receiverTypeRefHolder add: firstArg typeRef
+        fieldNames = ctx zigFieldNamesFor: firstArg typeRef typeId
+        scope implicitFields addAll: fieldNames
+      ]
+    ]
+    usedNames::mut Set(String) = #()!
+    fn body collectUsedNamesInto: usedNames
+    thisUsedViaFields = (scope implicitFields toList) any: [f -> usedNames contains: f]
+    fn args forEach: [a ->
+      aName = a name
+      baseUsed = usedNames contains: aName
+      mut isArgUsed = baseUsed
+      (aName == "this") ifTrue: [
+        isArgUsed <- isArgUsed || thisUsedViaFields
+      ]
+      isArgUsed ifFalse: [
+        sb appendIndent: 1 line: ("_ = " + (aName toSafeZigIdent) + ";")
+      ]
+      ()
+    ]
+    fn body blockToZigStatements: ctx :scope :sb indent: 1 returnType: fn returnType
+
+    trailingReturn = fn body zigHasTrailingReturn
+    fn returnType isZigUnitType
+      ifTrue: [
+        trailingReturn ifFalse: [
+          ctx emitResult: (fn body result) :sb indent: 1 retType: fn returnType :scope
+        ]
+      ]
+      ifFalse: [
+        fnBodyResult = fn body result
+        fnBodyResult == null
+          ifTrue: [
+            trailingReturn ifFalse: [
+              ctx emitResult: null :sb indent: 1 retType: fn returnType :scope
+            ]
+          ]
+          ifFalse: [
+            trailingReturn ifFalse: [
+              ctx emitResult: fnBodyResult :sb indent: 1 retType: fn returnType :scope
+            ]
+          ]
+      ]
+
+    sb appendLine: "}"
+    sb appendLine: ""
+    ()
+  ]
+
+  // ---------- entry point ----------
+
+  on emitEntry(entry): IrBlock ctx: ZigContext sb: StringBuilder -> Unit = [
+    sb appendLine: "pub fn main(init: std.process.Init) !void {"
+    sb appendIndent: 1 line: "gc.init();"
+    sb appendIndent: 1 line: "defer gc.deinit();"
+    sb appendIndent: 1 line: "core.alloc = gc.allocator;"
+    sb appendIndent: 1 line: "core.allocAtomic = gc.allocator_atomic;"
+    sb appendIndent: 1 line: "core.initOut(init.io);"
+    sb appendIndent: 1 line: "defer core.flushOut();"
+    sb appendIndent: 1 line: "core.argv = try init.minimal.args.toSlice(init.arena.allocator());"
+    scope = ZigScope new
+    entry collectAssignedNamesInto: scope assignedNames
+    entry blockToZigStatements: ctx :scope :sb indent: 1 returnType: entry resultType
+    entryResult = entry result
+    | entryResult
+    | null => ()
+    |=> [
+      entryResult token printGoLine-intoSb: sb
+      entryResult zigEmitAsUnusedValue: ctx :scope :sb indent: 1 returnType: entry resultType
+    ]
+    sb appendLine: "}"
+    sb appendLine: ""
+    ()
+  ]
+
+  // ---------- symbol planning ----------
+
+  on planZigSymbols(ir): IrModule -> ZigSymbolTable = [
+    typeNames::mut Map(String, String) = #{}!
+    funcNames::mut Map(String, String) = #{}!
+    fieldNames::mut Map(String, Set(String)) = #{}!
+    constructorFieldTypes::mut Map(String, List(IrTypeRef)) = #{}!
+    constructorFieldNames::mut Map(String, List(String)) = #{}!
+    fieldTypesByName::mut Map(String, Map(String, IrTypeRef)) = #{}!
+    unionDefs::mut Map(String, IrUnionDef) = #{}!
+    usedTypeNames::mut Set(String) = #()!
+    usedFuncNames::mut Set(String) = #()!
+
+    registerTypeName = [typeId::String ->
+      baseId = typeId zigNormalizeTypeId
+      existing = typeNames at: baseId
+      | existing
+      | null => [
+          name = ("niva_" + (baseId toSafeZigIdent)) uniqueName: usedTypeNames
+          typeNames at: baseId put: name
+        ]
+      |=> []
+    ]
+
+    registerFuncName = [fn::IrFunction ->
+      funcKey = fn goSymbolKey
+      existing = funcNames at: funcKey
+      | existing
+      | null => [
+          raw = "niva_" + (fn goFuncNameFromIr)
+          name = (raw toSafeZigIdent) uniqueName: usedFuncNames
+          funcNames at: funcKey put: name
+        ]
+      |=> []
+    ]
+
+    collectedTypeIds::mut List(String) = {}!
+    ir packages forEach: [pkg ->
+      pkg types forEach: [def ->
+        collectedTypeIds add: def id
+        fieldNames at: (def id zigNormalizeTypeId) put: ((def fields map: [it name]) toSet)
+        constructorFieldTypes at: (def id zigNormalizeTypeId) put: (def fields map: [it typeRef])
+        constructorFieldNames at: (def id zigNormalizeTypeId) put: (def fields map: [it name])
+        byName::mut Map(String, IrTypeRef) = #{}!
+        def fields forEach: [f -> byName at: f name put: f typeRef]
+        fieldTypesByName at: (def id zigNormalizeTypeId) put: byName
+      ]
+      pkg unions forEach: [def ->
+        collectedTypeIds add: def id
+        unionDefs at: (def id zigNormalizeTypeId) put: def
+        fieldNames at: (def id zigNormalizeTypeId) put: ((def commonFields map: [it name]) toSet)
+        byName::mut Map(String, IrTypeRef) = #{}!
+        def commonFields forEach: [f -> byName at: f name put: f typeRef]
+        fieldTypesByName at: (def id zigNormalizeTypeId) put: byName
+        def branches forEach: [branch ->
+          branchTypeId = branch typeIdFor: (def pkgId)
+          branchFields::List(IrField) = def commonFields + branch fields
+          constructorFieldTypes at: (branchTypeId zigNormalizeTypeId) put: (branchFields map: [it typeRef])
+          constructorFieldNames at: (branchTypeId zigNormalizeTypeId) put: (branchFields map: [it name])
+          branchByName::mut Map(String, IrTypeRef) = #{}!
+          branchFields forEach: [f -> branchByName at: f name put: f typeRef]
+          fieldTypesByName at: (branchTypeId zigNormalizeTypeId) put: branchByName
+          fieldNames at: (branchTypeId zigNormalizeTypeId) put: ((branchFields map: [it name]) toSet)
+          collectedTypeIds add: branchTypeId
+        ]
+      ]
+      pkg enums forEach: [collectedTypeIds add: it id]
+    ]
+
+    typeIds = (collectedTypeIds toList) sortedBy: [it]
+    typeIds forEach: [registerTypeName typeId: it]
+
+    functionsUnsorted::mut List::IrFunction = {}!
+    ir packages forEach: [pkg -> functionsUnsorted addAll: pkg functions]
+    functions = (functionsUnsorted toList) sortedBy: [it id]
+    functions forEach: [registerFuncName fn: it]
+
+    ^ ZigSymbolTable :typeNames :funcNames :fieldNames
+      :constructorFieldTypes :constructorFieldNames :fieldTypesByName :unionDefs
+  ]
+
+  // ---------- validation ----------
+
+  on validateZigIr(ir): IrModule -> List(String) = [
+    errors::mut List(String) = {}!
+    ir hostDeps isNotEmpty ifTrue: [
+      errors add: "zig backend does not support bind files yet"
+    ]
+    ir packages forEach: [pkg ->
+      pkg unions forEach: [def ->
+        (def typeParams isNotEmpty) ifTrue: [
+          errors add: "zig backend does not support generic unions yet"
+        ]
+        def branches forEach: [br ->
+          (br isInclude) ifTrue: [
+            errors add: "zig backend does not support nested unions yet"
+          ]
+        ]
+      ]
+      (pkg stateDefs isNotEmpty) ifTrue: [
+        errors add: "zig backend does not support top level mutable state yet"
+      ]
+    ]
+    ^ errors toList
+  ]
+
+  // ---------- public entry ----------
+
+  on fullFromIrModule(ir): IrModule -> String = [
+    errors = ZigBackend validateZigIr: ir
+    errors isEmpty ifFalse: [
+      message = errors joinWith: "\n"
+      TO DO: "invalid zig ir:\n" + message
+      ()
+    ]
+    goErrors = GoBackend validateIr: ir
+    goErrors isEmpty ifFalse: [
+      message = goErrors joinWith: "\n" transform: [it message]
+      TO DO: "invalid zig ir:\n" + message
+      ()
+    ]
+
+    symbols = ZigBackend planZigSymbols: ir
+    ctx = ZigContext :symbols
+
+    sb = StringBuilder new
+    sb appendLine: "// code generated by niva do not edit"
+    sb appendLine: "const std = @import(\"std\");"
+    sb appendLine: "const gc = @import(\"bdwgc\");"
+    sb appendLine: "const core = @import(\"core.zig\");"
+    sb appendLine: ""
+
+    ir packages forEach: [pkg ->
+      pkg types forEach: [ZigBackend emitTypeDef: it ctx: ctx sb: sb]
+      pkg unions forEach: [ZigBackend emitUnionDef: it ctx: ctx sb: sb]
+      pkg enums forEach: [ZigBackend emitEnumDef: it ctx: ctx sb: sb]
+      pkg functions forEach: [ZigBackend emitFunction: it ctx: ctx sb: sb]
+      ()
+    ]
+    ir entries forEach: [entry -> ZigBackend emitEntry: entry ctx: ctx sb: sb]
+
+    ^ sb toString
+  ]
+]
