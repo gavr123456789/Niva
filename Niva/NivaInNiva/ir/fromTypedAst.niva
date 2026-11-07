@@ -1353,40 +1353,8 @@ MessageDeclT toIrFunction(db): TyperDB currentPkg: String typeFieldsById: Map(St
     ifTrue: [argsList]
     ifFalse: [{(IrArg name: "this" typeRef: receiverArgTypeRef needsGoPointer: receiverArgTypeRef isGoPointerParam)} + argsList]
 
-  // inject field aliases as IrLet bindings at the top of the method body
-  receiverTypeId = receiverType toIrTypeId
-  aliasFields = typeFieldsById at: receiverTypeId
-  aliasLetStmts::mut List(IrStmt) = {}!
-  isConstructor ifFalse: [
-    aliasFieldsMaybe = aliasFields
-    | aliasFieldsMaybe
-    | null => ()
-    |=> [
-      aliasFieldsMaybe forEach: [field ->
-        argShadowsField = args any: [arg -> arg name == field name]
-        argShadowsField ifFalse: [
-          aliasStmt::IrStmt = IrLet
-            token: (Token fake)
-            name: field name
-            typeRef: field typeRef
-            value: (IrFieldGet
-              typeRef: field typeRef
-              token: (Token fake)
-              receiver: (IrThisRef typeRef: receiverArgTypeRef token: (Token fake))
-              field: field name)
-            isMut: false
-            isUsed: false
-          aliasLetStmts add: aliasStmt
-        ]
-      ]
-      ()
-    ]
-  ]
-
   rawBodyBlock = body toIrBlock: db :currentPkg :typeFieldsById thisTypeRef: receiverArgTypeRef
-  bodyBlock = aliasLetStmts isEmpty
-    ifTrue: [rawBodyBlock]
-    ifFalse: [IrBlock stmts: (aliasLetStmts toList + rawBodyBlock stmts) result: rawBodyBlock result resultType: rawBodyBlock resultType]
+  bodyBlock = rawBodyBlock
 
   returnTypeRef = returnType toIrTypeRef
   mut functionId = receiverType toIrFunctionId: name declPkg: currentPkg

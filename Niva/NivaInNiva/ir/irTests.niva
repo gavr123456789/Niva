@@ -32,7 +32,7 @@ Test irTypeAndMethod = [
   ]
 ]
 
-Test irFieldAliasesAreIrLetBindings = [
+Test irFieldNamesAreNotAliases = [
   fileMain = """
     type Person
       name: String
@@ -51,12 +51,17 @@ Test irFieldAliasesAreIrLetBindings = [
   | null => [TO DO: "describe function not found"]
   |=> [
     fn = fnMaybe
-    Assert that: fn body stmts count equals: 2
+    Assert that: (fn body stmts isEmpty) equals: true
 
-    firstStmt = fn body stmts at: 0
-    | firstStmt
-    | IrLet => [Assert that: firstStmt name equals: "name"]
-    |=> [TO DO: "expected IrLet for name field"]
+    resultMaybe = fn body result
+    | resultMaybe
+    | null => [TO DO: "expected field get result"]
+    |=> [
+      fieldGet = resultMaybe
+      | fieldGet
+      | IrFieldGet => [Assert that: fieldGet field equals: "name"]
+      |=> [TO DO: "expected IrFieldGet for name field"]
+    ]
   ]
 ]
 
