@@ -1,0 +1,427 @@
+String assertZigContents(expected): List(String) excludes(excluded): List(String) -> Unit = [
+  expected forEach: [snippet -> Assert that: (this contains: snippet) equals: true]
+  excluded forEach: [snippet -> Assert that: (this contains: snippet) equals: false]
+]
+
+constructor Assert nivaToZig: String containsAll: List(String) -> Unit = [
+  Assert nivaToZig: nivaToZig containsAll: containsAll containsNone: {}
+]
+
+constructor Assert nivaToZig: String containsAll: List(String) containsNone: List(String) -> Unit = [
+  result = ResolverHelper resolve: #{"main" nivaToZig} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  zig = ZigBackend fullFromIrModule: (result toIrModuleForZig)
+  zig assertZigContents: containsAll excludes: containsNone
+]
+
+Test zigSimpleEcho = [
+  Assert nivaToZig: "1 echo" containsAll: {
+    "core.Any__echo(i64, 1)"
+    "pub fn main(init: std.process.Init) !void {"
+    "gc.init();"
+  }
+]
+
+Test zigStringEcho = [
+  Assert nivaToZig: "\"hello world\" echo" containsAll: {
+    "core.Any__echo([]const u8, \"hello world\")"
+  }
+]
+
+Test zigRecordWithMutFields = [
+  Assert nivaToZig: """
+    type Counter
+      base: Int
+      value: mut Int
+
+    mut Counter inc -> Counter = [
+      value <- value + 1
+      ^ this
+    ]
+
+    Unit main -> Unit = [
+      c::mut Counter = Counter base: 1 value: 2
+      c inc
+      c value echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const niva_main_Counter = struct {"
+    "base: i64,"
+    "value: *i64,"
+    "fn niva_main__Counter__inc(this: *niva_main_Counter) niva_main_Counter {"
+    "(this).value.* = (((this).value).* + 1);"
+    "core.newPtr(niva_main_Counter, niva_main_Counter{ .base = 1, .value = core.newPtr(i64, 2) })"
+  }
+]
+
+Test zigWhileAndLists = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      mut sum = 0
+      items::mut List(Int) = {}!
+      items add: 1
+      items add: 2
+      mut i = 0
+      [i < items count] whileTrue: [
+        sum <- sum + (items at: i)
+        i <- i + 1
+      ]
+      sum echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const items: *std.ArrayList(i64) = core.newList(i64, &[_]i64{});"
+    "core.List__mut_add(i64, items, 1)"
+    "core.List__at(i64, (items).*, i)"
+    "core.Any__echo(i64, sum)"
+    "while (true) {"
+    "if (!((i < core.List__count(i64, (items).*)))) { break; }"
+  }
+]
+
+Test zigStringOps = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      s = "hello"
+      s count echo
+      s at: 1 echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const s: []const u8 = \"hello\";"
+    "core.Any__echo(i64, core.String__count(s))"
+    "core.String__at(s, core.Any__echo(i64, 1))"
+  }
+]
+
+Test zigUnionShapes = [
+  Assert nivaToZig: """
+    union Shape =
+    | Rectangle width: Int height: Int
+    | Circle radius: Int
+
+    Shape area -> Int =
+    | this
+    | Rectangle => width * height
+    | Circle => radius * radius * 3
+
+    Unit main -> Unit = [
+      s::mut Shape = Rectangle width: 2 height: 3
+      (s area) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const niva_main_Rectangle = struct {"
+    "const niva_main_Shape = union(enum) {"
+    "niva_main_Rectangle: niva_main_Rectangle,"
+    "fn niva_main__Shape__area(this: niva_main_Shape) i64 {"
+    "switch (this) {"
+    ".niva_main_Rectangle => |__match_payload| {"
+    "niva_main_Shape{ .niva_main_Rectangle = niva_main_Rectangle{ .width = 2, .height = 3 } }"
+  }
+]
+
+Test zigUnionFieldlessBranchAndElse = [
+  Assert nivaToZig: """
+    union Opt =
+    | Some value: Int
+    | None
+
+    Opt fallback: Int -> Int =
+    | this
+    | Some => value
+    |=> fallback
+
+    Unit main -> Unit = [
+      b::Opt = None
+      (b fallback: 7) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const niva_main_None = struct {"
+    "else => {"
+    "else => {"
+    "niva_main_Opt{ .niva_main_None = niva_main_None{} }"
+  }
+]
+
+Test zigRecursiveUnionUsesPointersForFields = [
+  Assert nivaToZig: """
+    union Expr =
+    | Num value: Int
+    | Sum left: Expr right: Expr
+
+    Expr eval -> Int =
+    | this
+    | Num => value
+    | Sum => (left eval) + (right eval)
+
+    Unit main -> Unit = [
+      e::Expr = Num value: 1
+      (e eval) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "left: *niva_main_Expr,"
+    "const e: niva_main_Expr = niva_main_Expr{ .niva_main_Num = niva_main_Num{ .value = 1 } }"
+  }
+]
+
+Test zigErrorThrowAndMatch = [
+  Assert nivaToZig: """
+    errordomain MyError =
+    | Bad text: String
+
+    Unit foo -> Int!{Bad} = [
+      (Bad text: "oops") throw
+      ^ 42
+    ]
+
+    Unit main -> Unit = [
+      value = | () foo
+              | Bad => [it text echo
+                        0]
+              |=> [it]
+      value echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const niva_main_MyError = union(enum) {"
+    "fn niva_main__core_Unit__foo(this: void) struct { value: i64, err: ?*niva_main_MyError } {"
+    "return .{ .value = undefined, .err = core.newPtr(niva_main_MyError, niva_main_MyError{ .niva_main_Bad = niva_main_Bad{ .text = \"oops\" } }) };"
+    "const __matchCall = niva_main__core_Unit__foo({});"
+    "if ((__matchCall).err) |__matchErr| {"
+    "switch ((__matchErr).*) {"
+    ".niva_main_Bad => |__match_payload| {"
+    "const __matchValue = (__matchCall).value;"
+  }
+]
+
+Test zigTryPropagatesError = [
+  Assert nivaToZig: """
+    errordomain MyError =
+    | Bad text: String
+
+    Unit foo -> Int!{Bad} = [
+      (Bad text: "oops") throw
+      ^ 42
+    ]
+
+    Unit bar -> Int!{Bad} = [
+      ^ () foo try
+    ]
+
+    Unit main -> Unit = [
+      (() bar orPANIC) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__core_Unit__bar(this: void) struct { value: i64, err: ?*niva_main_MyError } {"
+    "const __tryResult = niva_main__core_Unit__foo({});"
+    "if ((__tryResult).err) |__tryErr| {"
+    "return .{ .value = undefined, .err = __tryErr };"
+    "break :__niva_try (__tryResult).value;"
+  }
+]
+
+Test zigEnumCodegen = [
+  Assert nivaToZig: """
+    enum Color = Red | Green | Blue
+    x = Color.Red
+  """ containsAll: {
+    "const niva_main_Color = enum(i64) {"
+    "Red,"
+    "Green,"
+    "Blue,"
+    "const x: niva_main_Color = niva_main_Color.Red;"
+  }
+]
+
+Test zigEnumMatchCodegen = [
+  Assert nivaToZig: """
+    enum Color = Red | Green
+    x = Color.Red
+
+    | x
+    | Color.Red => [1 echo]
+    | Color.Green => [2 echo]
+  """ containsAll: {
+    "if (x == niva_main_Color.Red) {"
+    "} else if (x == niva_main_Color.Green) {"
+    "core.Any__echo(i64, 1)"
+    "core.Any__echo(i64, 2)"
+  } containsNone: {"else => @panic(\"unmatched union case\"),"}
+]
+
+Test zigTypeMatchMultipleProngs = [
+  Assert nivaToZig: """
+    union Shape =
+    | Rectangle width: Int height: Int
+    | Circle radius: Int
+    | Dot
+
+    Shape kind -> Int =
+    | this
+    | Rectangle | Circle => 1
+    | Dot => 0
+
+    Unit main -> Unit = [
+      s::Shape = Circle radius: 5
+      (s kind) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "switch (this) {"
+    ".niva_main_Rectangle, .niva_main_Circle => {"
+    "break :__niva_match 1;"
+    ".niva_main_Dot => {"
+  } containsNone: {
+    "else => @panic(\"unmatched union case\"),"
+  }
+]
+
+Test zigTypeMatchMultipleProngsWithAlias = [
+  Assert nivaToZig: """
+    union Opt =
+    | Some value: Int
+    | Other value: Int
+    | None
+
+    Opt read -> Int =
+    | this
+    | Some | Other => value
+    | None => 0
+
+    Unit main -> Unit = [
+      o::Opt = Some value: 7
+      (o read) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    ".niva_main_Some, .niva_main_Other => |__match_payload| {"
+    "break :__niva_match (__match_payload).value;"
+  }
+]
+
+Test zigUnionCommonFieldGetAndSet = [
+  Assert nivaToZig: """
+    union Animal name: String age: mut Int =
+    | Dog
+    | Bird wings: Int
+
+    Animal label -> String = name
+
+    mut Animal rename: String -> Unit = [
+      name <- rename
+    ]
+
+    mut Animal grow -> Unit = [
+      age <- age + 1
+    ]
+
+    Unit main -> Unit = [
+      a::mut Animal = Dog name: "rex" age: 3
+      (a label) echo
+      a rename: "rex2"
+      (a name) echo
+      a grow
+      (a age) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main_Animal__get__name(self: niva_main_Animal) []const u8 {"
+    ".niva_main_Dog => |p| p.name,"
+    "fn niva_main_Animal__set__name(self: *niva_main_Animal, value: []const u8) void {"
+    ".niva_main_Dog => |*p| p.name = value,"
+    "fn niva_main_Animal__get__age(self: niva_main_Animal) *i64 {"
+    "fn niva_main_Animal__set__age(self: *niva_main_Animal, value: i64) void {"
+    ".niva_main_Dog => |*p| p.age.* = value,"
+    "niva_main_Animal__set__name(this, rename);"
+    "niva_main_Animal__set__age(this, ((niva_main_Animal__get__age((this).*)).* + 1));"
+  }
+]
+
+Test zigValueMatchWithAdditionalConditions = [
+  Assert nivaToZig: """
+    enum Color = Red | Green | Blue
+    Unit main -> Unit = [
+      c = Color.Green
+      | c
+      | Color.Red | Color.Green => [1 echo]
+      | Color.Blue => [2 echo]
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "if ((c == niva_main_Color.Red) || (c == niva_main_Color.Green)) {"
+    "} else if (c == niva_main_Color.Blue) {"
+  }
+]
+
+Test zigGenericErrorThrowMatchAndTry = [
+  Assert nivaToZig: """
+    Unit risky -> Int! = [
+      Error throwWithMsg: "boom"
+      ^ 1
+    ]
+
+    Unit safe -> Int! = [
+      ^ () risky try
+    ]
+
+    Unit main -> Unit = [
+      v = | () risky
+           | Error => [it toString echo
+                       0]
+           |=> [999]
+      v echo
+      w = | () safe
+           | Error => [it toString echo
+                       1]
+           |=> [999]
+      w echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__core_Unit__risky(this: void) struct { value: i64, err: ?[]const u8 } {"
+    "const __exprResult = core.Error__throwWithMsg(\"boom\");"
+    "if ((__exprResult).err) |__exprErr| {"
+    "return .{ .value = undefined, .err = __exprErr };"
+    "const __tryResult = niva_main__core_Unit__risky({});"
+    "if ((__tryResult).err) |__tryErr| {"
+    "return .{ .value = undefined, .err = __tryErr };"
+    "break :__niva_try (__tryResult).value;"
+    "const __matchCall = niva_main__core_Unit__risky({});"
+    "if ((__matchCall).err) |__matchErr| {"
+    "core.Any__echo([]const u8, core.Any__toString(__matchErr));"
+    "break :__niva_errmatch 0;"
+    "} else {"
+    "break :__niva_errmatch 999;"
+  }
+]
