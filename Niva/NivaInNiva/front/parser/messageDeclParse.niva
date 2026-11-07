@@ -42,6 +42,12 @@ mut Parser
   this stepBack
   receiverType = this parseType
 
+  // a bare type name at the end of file is an expression not a declaration
+  this done ifTrue: [
+    this restoreFrom: savePosition
+    ^ this nextExpression: this step
+  ]
+
   // Int^ inc =
   // Int^ a::Int b::Int =
   // Int^ a: q::Int b::Int =

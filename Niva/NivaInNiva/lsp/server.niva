@@ -43,8 +43,17 @@ LspServerState handleDocument(doc): LspDocument -> LspHandleResult = [
   | workspaceMaybe
   | null => LspHandleResult state: this frame: null
   |=> [
-      currentWorkspace = workspaceMaybe
-      ^ this withReport: ((currentWorkspace withDocument: doc) compileAndReport: (doc path))
+      rootMaybe = LspDocument nearestRootFor: (doc path) io: (workspaceMaybe io)
+      targetWorkspace = | rootMaybe
+        | null => workspaceMaybe
+        |=> [
+            realRoot = rootMaybe lspRealPath
+            (realRoot == (workspaceMaybe rootFile)) ifTrue: [workspaceMaybe] ifFalse: [
+              // the document lives in another project so rebuild the workspace on its root
+              LspWorkspace fresh: realRoot withIO: (workspaceMaybe io) verbose: (workspaceMaybe verbose)
+            ]
+          ]
+      ^ this withReport: ((targetWorkspace withDocument: doc) compileAndReport: (doc path))
     ]
 ]
 
