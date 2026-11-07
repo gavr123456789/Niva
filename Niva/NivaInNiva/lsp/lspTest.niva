@@ -707,3 +707,83 @@ Test lspDiagnosticMessageIsCleanJson = [
   Assert that: (text contains: esc) equals: false
   Assert that: (text lspValidJson) equals: true
 ]
+
+Test lspNearestRootWalksUpToMain = [
+  io = IO_Container new
+  base = (io currentDir) + "/lspNearestRootTemp"
+  io createDirectories path: (base + "/sub/deeper")
+  io writeFile file: (base + "/main.niva") content: "()"
+  rootMaybe = LspDocument nearestRootFor: (base + "/sub/deeper/doc.niva") io: io
+  root = rootMaybe expect: "nearest root must be found"
+  io deleteRecursively path: base
+  Assert that: (root lspRealPath) equals: ((base + "/main.niva") lspRealPath)
+]
+
+Test lspNearestRootMissingWhenNoProject = [
+  rootMaybe = LspDocument nearestRootFor: "docs/repo-workflow.md" io: (IO_Container new)
+  Assert that: rootMaybe equals: null
+]
+
+// a gap right after a bare type name offers its static members
+Test lspCompletionAfterTypeNameGapSuggestsConstructor = [
+  fileMain = """
+type Person name: String
+
+x = Person
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  personTok = ((tokens filter: [t -> t lexeme == "Person"]) toList) last
+  items = LspCompletion itemsFor: fileMain line: (personTok line - 1)
+    character: (personTok end) resolver: resolver
+  labels = items map: [it label]
+  // the record constructor is named after its fields so it shows as name:
+  Assert that: (labels contains: "name:") equals: true
+  itemMaybe = items find: [it -> it label == "name:"]
+  item = itemMaybe expect: "constructor item must exist"
+  Assert that: item kind equals: 2
+]
+
+// a gap after a variable offers the members of its own type
+Test lspCompletionAfterVarGapSuggestsMembers = [
+  fileMain = """
+type Person name: String
+
+p = Person name: "x"
+p
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  pTok = ((tokens filter: [t -> t lexeme == "p"]) toList) last
+  items = LspCompletion itemsFor: fileMain line: (pTok line - 1)
+    character: (pTok end) resolver: resolver
+  labels = items map: [it label]
+  Assert that: (labels contains: "name") equals: true
+  Assert that: (labels contains: "Bool") equals: false
+]
+
+
+
+// a gap after a complete send offers the members of its result type
+Test lspCompletionAfterSendGapSuggestsResultMembers = [
+  fileMain = """
+type Person name: String
+Person sas = "qwf"
+
+q = Person name: "qwfqwf"
+v = q sas
+v
+"""
+  resolver = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  sf = SourceFile path: "/tmp/completion.niva"
+  tokens = Lexer get-tokens: fileMain file: sf
+  sasTok = ((tokens filter: [t -> t lexeme == "sas"]) toList) last
+  items = LspCompletion itemsFor: fileMain line: (sasTok line - 1)
+    character: (sasTok end) resolver: resolver
+  labels = items map: [it label]
+  Assert that: (labels contains: "count") equals: true
+  Assert that: (labels contains: "name") equals: false
+  Assert that: (labels contains: "sas") equals: false
+]

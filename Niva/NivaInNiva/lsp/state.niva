@@ -34,6 +34,26 @@ static LspDocument pathFromUri(uri): String -> String? =
     ifTrue: [uri substringAfter: "file://"]
     ifFalse: [null]
 
+// nearest ancestor directory holding a main.niva for this document
+// the server may start in a parent folder so the real project sits deeper
+static LspDocument nearestRootFor(docPath): String io: IO_Container -> String? = [
+  mut dir::String = docPath substringBeforeLast: "/"
+  mut found::String? = null
+  mut keepWalking::Bool = true
+  [keepWalking && (dir contains: "/")] whileTrue: [
+    (io exists path: (dir + "/main.niva")) ifTrue: [
+      found <- (dir + "/main.niva")
+      keepWalking <- false
+      ()
+    ] ifFalse: [
+      dir <- (dir substringBeforeLast: "/")
+      ()
+    ]
+    ()
+  ]
+  ^ found
+]
+
 constructor LspDocument changed(params): JsonValue? previous: LspDocument -> LspDocument? = [
   changesMaybe = LspJson member: params key: "contentChanges"
   versionMaybe = LspJson doubleOf: (LspJson member: (LspJson member: params key: "textDocument") key: "version")

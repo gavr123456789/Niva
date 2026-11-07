@@ -374,26 +374,60 @@ static LspCompletion scopeItems(resolver): ResolverHelper prefix: String -> List
   ^ (items sortedBy: [it label]) toList
 ]
 
+// members of the value type of one node with a scope fallback for unresolved nodes
+static LspCompletion itemsForValueType(node): TypedExpr2 resolver: ResolverHelper
+    prefix: String -> List(LspCompletionItem) = [
+  t = node typeInfo t
+  // unknown or nothing means the name is still unresolved so show the scope
+  isNoValue = ((t name) == "Unknown") || ((t name) == "Nothing")
+  isNoValue ifTrue: [LspCompletion scopeItems: resolver prefix: prefix]
+    ifFalse: [LspCompletion memberItems: resolver receiverType: t prefix: prefix]
+]
+
 static LspCompletion itemsForNode(node): TypedExpr2 resolver: ResolverHelper
     prefix: String -> List(LspCompletionItem) =
   | node
-  // after a send the receiver type decides what comes next
-  | MessageSendT => LspCompletion memberItems: resolver receiverType: (node receiver typeInfo t) prefix: prefix
+  // after a complete send its own result type decides what comes next
+  | MessageSendT => LspCompletion itemsForValueType: node resolver: resolver :prefix
   // a bare type name is the class receiver so its static members follow
+  // a plain identifier is a value so its own type decides the members
   | IdentifierT => node isNameOfTheType
       ifTrue: [LspCompletion itemsForTypeName: (node token) resolver: resolver :prefix]
-      ifFalse: [LspCompletion scopeItems: resolver prefix: prefix]
+      ifFalse: [LspCompletion itemsForValueType: node resolver: resolver :prefix]
   // after a complete literal the user is about to send it a message
-  | LiteralExprT => LspCompletion memberItems: resolver receiverType: (node typeInfo t) prefix: prefix
+  | LiteralExprT => LspCompletion itemsForValueType: node resolver: resolver :prefix
   // a paren expression knows the type of its value
-  | ExprInBracketsT => LspCompletion memberItems: resolver receiverType: (node typeInfo t) prefix: prefix
+  | ExprInBracketsT => LspCompletion itemsForValueType: node resolver: resolver :prefix
   |=> LspCompletion scopeItems: resolver prefix: prefix
+
+// while the user types a selector the send does not resolve yet
+// so its own type is empty and the receiver members are wanted
+static LspCompletion itemsForSendBeingTyped(node): TypedExpr2 resolver: ResolverHelper
+    prefix: String -> List(LspCompletionItem) = [
+  t = node typeInfo t
+  isNoValue = ((t name) == "Unknown") || ((t name) == "Nothing")
+  | isNoValue
+  | true => [
+      | node
+      | MessageSendT => LspCompletion memberItems: resolver
+          receiverType: (node receiver typeInfo t) prefix: prefix
+      |=> LspCompletion scopeItems: resolver prefix: prefix
+    ]
+  |=> LspCompletion itemsForValueType: node resolver: resolver :prefix
+]
 
 // when the cursor stands right after a complete token the prefix filter
 // can match nothing like 123 for Int members, then show the full list
 static LspCompletion nodeItemsOrAll(node): TypedExpr2 resolver: ResolverHelper prefix: String
     atEnd: Bool -> List(LspCompletionItem) = [
-  items = LspCompletion itemsForNode: node resolver: resolver :prefix
+  isSend = | node
+    | MessageSendT => true
+    |=> false
+  items = isSend ifTrue: [
+      LspCompletion itemsForSendBeingTyped: node resolver: resolver :prefix
+    ] ifFalse: [
+      LspCompletion itemsForNode: node resolver: resolver :prefix
+    ]
   | true
   | items isNotEmpty => items
   | (prefix isEmpty) || (atEnd not) => items
