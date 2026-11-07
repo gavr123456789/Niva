@@ -1,0 +1,255 @@
+#!/bin/sh
+: <<'usage'
+run from the repository directory
+./scripts/zig-smoke-check.sh
+
+each case builds a small project with the zig backend
+and compares the program output with the expected text
+usage
+
+set -eu
+
+project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+main_jar="$project_root/main.jar"
+
+if [ ! -s "$main_jar" ]; then
+  printf '%s\n' "main.jar is missing run niva build first"
+  exit 1
+fi
+
+tmp_dir=$(mktemp -d)
+trap 'rm -rf "$tmp_dir"' EXIT
+
+failures=0
+
+check_case() {
+  name=$1
+  expected_file=$2
+  shift 2
+  dir="$tmp_dir/$name"
+  mkdir -p "$dir"
+  cat > "$dir/main.niva"
+  printf '%s\n' "case $name"
+  if ! (cd "$dir" && java -jar "$main_jar" run main.niva --backend=zig "$@" > out.txt 2> err.txt); then
+    printf '%s\n' "build or run failed for $name"
+    cat "$dir/err.txt"
+    failures=$((failures + 1))
+    return
+  fi
+  if ! diff -u "$expected_file" "$dir/out.txt"; then
+    failures=$((failures + 1))
+    return
+  fi
+  printf '%s\n' "ok"
+}
+
+cat > "$tmp_dir/expected.basics" <<'EOF'
+42
+hello
+3.5
+true
+e
+42
+EOF
+check_case basics "$tmp_dir/expected.basics" <<'EOF'
+Unit main -> Unit = [
+  42 echo
+  "hello" echo
+  3.5 echo
+  true echo
+  (101 toChar) echo
+  (42 toString) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.lists" <<'EOF'
+3
+4
+EOF
+check_case lists "$tmp_dir/expected.lists" <<'EOF'
+Unit main -> Unit = [
+  items::mut List(Int) = {}!
+  items add: 1
+  items add: 2
+  mut sum = 0
+  mut i = 0
+  [i < items count] whileTrue: [
+    sum <- sum + (items at: i)
+    i <- i + 1
+  ]
+  sum echo
+  items add: 4
+  (items at: 2) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.union" <<'EOF'
+12
+0
+rex2
+4
+EOF
+check_case union "$tmp_dir/expected.union" <<'EOF'
+union Shape =
+| Rectangle width: Int height: Int
+| Circle radius: Int
+| Dot
+
+Shape area -> Int =
+| this
+| Rectangle => width * height
+| Circle => radius * radius * 3
+| Dot => 0
+
+union Animal name: String age: mut Int =
+| Dog
+| Bird wings: Int
+
+Animal label -> String = name
+
+mut Animal rename: String -> Unit = [
+  name <- rename
+]
+
+mut Animal grow -> Unit = [
+  age <- age + 1
+]
+
+Unit main -> Unit = [
+  s::Shape = Circle radius: 2
+  (s area) echo
+  d::Shape = Dot
+  (d area) echo
+  a::mut Animal = Dog name: "rex" age: 3
+  a rename: "rex2"
+  (a name) echo
+  a grow
+  (a age) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.errors" <<'EOF'
+7
+1
+17
+EOF
+check_case errors "$tmp_dir/expected.errors" <<'EOF'
+errordomain MyError =
+| Bad text: String
+| Ugly code: Int
+
+Unit risky -> Int!{Bad Ugly} = [
+  (Ugly code: 7) throw
+  ^ 1
+]
+
+Unit calm -> Int!{Bad Ugly} = [
+  ^ () risky try
+]
+
+Unit main -> Unit = [
+  v = | () risky
+       | Bad => [it text echo
+                 0]
+       | Ugly => [it code echo
+                  1]
+       |=> [it]
+  v echo
+  w = | () calm
+       | Bad => [0]
+       | Ugly => [it code + 10]
+       |=> [it]
+  w echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.enums" <<'EOF'
+2
+1
+EOF
+check_case enums "$tmp_dir/expected.enums" <<'EOF'
+enum Color = Red | Green | Blue
+
+Unit main -> Unit = [
+  c = Color.Green
+  | c
+  | Color.Red => [1 echo]
+  | Color.Green => [2 echo]
+  | Color.Blue => [3 echo]
+  r = Color.Red
+  | r
+  | Color.Red => [1 echo]
+  | Color.Green => [2 echo]
+  | Color.Blue => [3 echo]
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.args" <<'EOF'
+hello
+2
+EOF
+check_case args "$tmp_dir/expected.args" '--args=hello world' <<'EOF'
+Unit main -> Unit = [
+  args = Compiler cliArgs
+  (args first) echo
+  (args count) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.generr" <<'EOF'
+boom
+0
+boom
+1
+EOF
+check_case generr "$tmp_dir/expected.generr" <<'EOF'
+Unit risky -> Int! = [
+  Error throwWithMsg: "boom"
+  ^ 1
+]
+
+Unit safe -> Int! = [
+  ^ () risky try
+]
+
+Unit main -> Unit = [
+  v = | () risky
+       | Error => [it toString echo
+                   0]
+       |=> [999]
+  v echo
+  w = | () safe
+       | Error => [it toString echo
+                   1]
+       |=> [999]
+  w echo
+  ()
+]
+
+() main
+EOF
+
+if [ "$failures" -ne 0 ]; then
+  printf '%s\n' "$failures smoke cases failed"
+  exit 1
+fi
+
+printf '%s\n' "all zig smoke cases passed"
