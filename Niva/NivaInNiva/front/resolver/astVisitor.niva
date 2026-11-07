@@ -518,18 +518,6 @@ MessageDecl resolveBodyWithDb(db): TyperDB pkg: NivaPkg extraTypes: mut Map(Stri
       c defineVar: it name withType: (TypeInfo t: argType isMut: argTypeInfoFromAst isMut listOfErrors: errorsList)
     ]
 
-    receiverFields::mut List(TypeTField) =
-      | receiverType
-      | Complex => receiverType fields
-      |=> {}!
-
-    receiverFields forEach: [
-      existingArg = c vars at: it name
-      existingArg == null ifTrue: [
-        c defineVar: it name withType: (TypeInfo t: it typeT isMut: it isMut listOfErrors: {})
-      ]
-    ]
-
     c
   ]
   // resolve body
