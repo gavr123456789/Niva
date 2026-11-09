@@ -571,6 +571,97 @@ Test zigNullableListPointerValues = [
   }
 ]
 
+Test zigSetBasics = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      s::mut Set(Int) = #()!
+      s add: 1
+      s add: 2
+      s add: 2
+      (s count) echo
+      (s contains: 2) echo
+      s2 = #(3, 4)
+      big = s + s2
+      (big count) echo
+      (s remove: 1) echo
+      l = s toList
+      (l count) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const s: *core.SetType(i64) = core.newSet(i64, &[_]i64{});"
+    "core.Set__mut_add(i64, s, 2);"
+    "core.Set__count(i64, (s).*)"
+    "core.Set__contains(i64, (s).*, 2)"
+    "core.setOf(i64, &[_]i64{3, 4})"
+    "core.Set__plus(i64,"
+    "core.Set__mut_remove(i64, s, 1)"
+    "core.Set__toList(i64, (s).*)"
+  }
+]
+
+Test zigMapBasics = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      m::mut Map(String, Int) = #{}!
+      m at: "a" put: 1
+      m at: "b" put: 2
+      (m count) echo
+      (m containsKey: "a") echo
+      v = m at: "a"
+      r = | v
+        | null => [0]
+        |=> [v orPANIC]
+      r echo
+      (m keys count) echo
+      (m values count) echo
+      (m isEmpty) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const m: *core.MapType([]const u8, i64) = core.newMap([]const u8, i64, &[_][]const u8{}, &[_]i64{});"
+    "core.Map__mut_at__put([]const u8, i64, m, \"a\", 1);"
+    "core.Map__count([]const u8, i64, (m).*)"
+    "core.Map__containsKey([]const u8, i64, (m).*, \"a\")"
+    "core.Map__keys([]const u8, i64, (m).*)"
+    "core.Map__values([]const u8, i64, (m).*)"
+    "core.Map__isEmpty([]const u8, i64, (m).*)"
+  }
+]
+
+Test zigNullableSetAndMap = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      base::mut Set(Int) = #()!
+      base add: 7
+      s::Set?(Int) = base
+      base add: 8
+      r = | s
+        | null => [0]
+        |=> [(s orPANIC) count]
+      r echo
+      m::Map?(String, Int) = null
+      r2 = | m
+        | null => [0]
+        |=> [(m orPANIC) count]
+      r2 echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const s: ?*core.SetType(i64) = base;"
+    "const m: ?*core.MapType([]const u8, i64) = null;"
+    "if (s == null) {"
+    "if (m == null) {"
+    "((s).?).*"
+  }
+]
+
 Test zigUnitNullableErrorMatch = [
   Assert nivaToZig: """
     errordomain MyError =

@@ -77,7 +77,8 @@ extend IrTypeRef [
 
   on isZigPointerParam -> Bool =
     isMut && (
-      ((kind == IrTypeRefKind.Builtin) && (typeId zigNormalizeTypeId == "core_List")) ||
+      ((kind == IrTypeRefKind.Builtin) &&
+        (#("core_List" "core_Set" "core_Map") contains: (typeId zigNormalizeTypeId))) ||
       ((kind == IrTypeRefKind.Custom) && (this isZigRefLike not))
     )
 
@@ -102,6 +103,18 @@ extend IrTypeRef [
               ifTrue: [args first toZigType: ctx]
               ifFalse: [TO DO: "zig backend: list without element type"]
             "std.ArrayList(" + elem + ")"
+          ]
+        | "core_Set"    => [
+            elem = args isNotEmpty
+              ifTrue: [args first toZigType: ctx]
+              ifFalse: [TO DO: "zig backend: set without element type"]
+            "core.SetType(" + elem + ")"
+          ]
+        | "core_Map"    => [
+            (args count < 2) ifTrue: [TO DO: "zig backend: map without key or value type"]
+            key = (args at: 0) toZigType: ctx
+            value = (args at: 1) toZigType: ctx
+            "core.MapType(" + key + ", " + value + ")"
           ]
         |=> TO DO: "zig backend does not support type " + baseId
       ]
@@ -594,11 +607,7 @@ IrNewExpr newExprToZigValue(ctx): ZigContext scope: ZigScope -> String = [
     valueStr = | fieldIsBoxed
       | true => [
           | arg
-          | IrCollectionLiteral => [
-              itemsStr = arg collectionToZigItems: ctx :scope elemType: (arg typeRef args first)
-              elem = (arg typeRef args first) toZigType: ctx
-              "core.newList(" + elem + ", &[_]" + elem + "{" + itemsStr + "})"
-            ]
+          | IrCollectionLiteral => arg collectionToZigNewValue: ctx :scope
           |=> [
               isPtrValue = arg isZigPointerValue: ctx :scope
               isPtrValue ifTrue: [arg toZigExpr: ctx :scope] ifFalse: [
@@ -613,14 +622,75 @@ IrNewExpr newExprToZigValue(ctx): ZigContext scope: ZigScope -> String = [
   ^ typeName + "{ " + (parts joinWith: ", ") + " }"
 ]
 
-IrCollectionLiteral collectionToZigListValue(ctx): ZigContext scope: ZigScope -> String = [
-  (kind == IrCollectionKind.List) ifFalse: [
-    TO DO: "zig backend supports only list literals"
+IrCollectionLiteral collectionToZigListValue(ctx): ZigContext scope: ZigScope -> String =
+  this collectionToZigValue: ctx :scope
+
+// literal value for lists sets and maps
+IrCollectionLiteral collectionToZigValue(ctx): ZigContext scope: ZigScope -> String =
+  | kind
+  | IrCollectionKind.List => [
+      elemType = typeRef args first
+      elem = elemType toZigType: ctx
+      itemsStr = this collectionToZigItems: ctx :scope elemType: elemType
+      "core.listOf(" + elem + ", &[_]" + elem + "{" + itemsStr + "})"
+    ]
+  | IrCollectionKind.Set => [
+      elemType = typeRef args first
+      elem = elemType toZigType: ctx
+      itemsStr = this collectionToZigItems: ctx :scope elemType: elemType
+      "core.setOf(" + elem + ", &[_]" + elem + "{" + itemsStr + "})"
+    ]
+  |=> [
+      keyType = typeRef args at: 0
+      valueType = typeRef args at: 1
+      key = keyType toZigType: ctx
+      value = valueType toZigType: ctx
+      keysStr = this collectionToZigMapKeys: ctx :scope keyType: keyType
+      valuesStr = this collectionToZigMapValues: ctx :scope valueType: valueType
+      "core.mapOf(" + key + ", " + value + ", &[_]" + key + "{" + keysStr + "}, &[_]" + value + "{" + valuesStr + "})"
+    ]
+
+// boxed literal creation for lists sets and maps
+IrCollectionLiteral collectionToZigNewValue(ctx): ZigContext scope: ZigScope -> String =
+  | kind
+  | IrCollectionKind.List => [
+      elemType = typeRef args first
+      elem = elemType toZigType: ctx
+      itemsStr = this collectionToZigItems: ctx :scope elemType: elemType
+      "core.newList(" + elem + ", &[_]" + elem + "{" + itemsStr + "})"
+    ]
+  | IrCollectionKind.Set => [
+      elemType = typeRef args first
+      elem = elemType toZigType: ctx
+      itemsStr = this collectionToZigItems: ctx :scope elemType: elemType
+      "core.newSet(" + elem + ", &[_]" + elem + "{" + itemsStr + "})"
+    ]
+  |=> [
+      keyType = typeRef args at: 0
+      valueType = typeRef args at: 1
+      key = keyType toZigType: ctx
+      value = valueType toZigType: ctx
+      keysStr = this collectionToZigMapKeys: ctx :scope keyType: keyType
+      valuesStr = this collectionToZigMapValues: ctx :scope valueType: valueType
+      "core.newMap(" + key + ", " + value + ", &[_]" + key + "{" + keysStr + "}, &[_]" + value + "{" + valuesStr + "})"
+    ]
+
+IrCollectionLiteral collectionToZigMapKeys(ctx): ZigContext scope: ZigScope keyType: IrTypeRef -> String = [
+  parts::mut List(String) = {}!
+  items forEachIndexed: [i, item ->
+    (i % 2 == 0) ifTrue: [parts add: (item zigCoercedValueTo: ctx :scope targetType: keyType)]
+    ()
   ]
-  elemType = typeRef args first
-  elem = elemType toZigType: ctx
-  itemsStr = this collectionToZigItems: ctx :scope elemType: elemType
-  ^ "core.listOf(" + elem + ", &[_]" + elem + "{" + itemsStr + "})"
+  ^ parts zigJoinArgs
+]
+
+IrCollectionLiteral collectionToZigMapValues(ctx): ZigContext scope: ZigScope valueType: IrTypeRef -> String = [
+  parts::mut List(String) = {}!
+  items forEachIndexed: [i, item ->
+    (i % 2 == 1) ifTrue: [parts add: (item zigCoercedValueTo: ctx :scope targetType: valueType)]
+    ()
+  ]
+  ^ parts zigJoinArgs
 ]
 
 IrCollectionLiteral collectionToZigItems(ctx): ZigContext scope: ZigScope elemType: IrTypeRef -> String =
@@ -1605,10 +1675,9 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
         ]
         | valueExpr
         | IrCollectionLiteral => [
-            itemsStr = valueExpr collectionToZigItems: ctx :scope elemType: (valueExpr typeRef args first)
-            elem = (valueExpr typeRef args first) toZigType: ctx
+            newStr = valueExpr collectionToZigNewValue: ctx :scope
             sb appendIndent: indent line:
-              (keyword + " " + goName + ": " + cellType + " = core.newList(" + elem + ", &[_]" + elem + "{" + itemsStr + "});")
+              (keyword + " " + goName + ": " + cellType + " = " + newStr + ";")
           ]
         | IrNewExpr => [
             lit = valueExpr newExprToZigValue: ctx :scope
@@ -1685,10 +1754,9 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
         localType::IrTypeRef = localTypeMaybe orElse: valueExpr typeRef
         | valueExpr
         | IrCollectionLiteral => [
-            itemsStr = valueExpr collectionToZigItems: ctx :scope elemType: (valueExpr typeRef args first)
-            elem = (valueExpr typeRef args first) toZigType: ctx
+            newStr = valueExpr collectionToZigNewValue: ctx :scope
             sb appendIndent: indent line:
-              (goName + " = core.newList(" + elem + ", &[_]" + elem + "{" + itemsStr + "});")
+              (goName + " = " + newStr + ";")
           ]
         | IrNewExpr => [
             lit = valueExpr newExprToZigValue: ctx :scope

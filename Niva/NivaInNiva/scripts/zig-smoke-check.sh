@@ -286,6 +286,91 @@ EOF
 cat > "$tmp_dir/expected.nullptr" <<'EOF'
 2
 EOF
+cat > "$tmp_dir/expected.setBasics" <<'EOF'
+2
+true
+false
+4
+true
+1
+EOF
+check_case setBasics "$tmp_dir/expected.setBasics" <<'EOF'
+Unit main -> Unit = [
+  s::mut Set(Int) = #()!
+  s add: 1
+  s add: 2
+  s add: 2
+  (s count) echo
+  (s contains: 2) echo
+  (s contains: 5) echo
+  s2 = #(3, 4)
+  big = s + s2
+  (big count) echo
+  (s remove: 1) echo
+  l = s toList
+  (l count) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.mapBasics" <<'EOF'
+2
+true
+false
+1
+2
+2
+false
+EOF
+check_case mapBasics "$tmp_dir/expected.mapBasics" <<'EOF'
+Unit main -> Unit = [
+  m::mut Map(String, Int) = #{}!
+  m at: "a" put: 1
+  m at: "b" put: 2
+  (m count) echo
+  (m containsKey: "a") echo
+  (m containsKey: "z") echo
+  v = m at: "a"
+  r = | v
+    | null => [0]
+    |=> [v orPANIC]
+  r echo
+  (m keys count) echo
+  (m values count) echo
+  (m isEmpty) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.nullableSetMap" <<'EOF'
+2
+0
+EOF
+check_case nullableSetMap "$tmp_dir/expected.nullableSetMap" <<'EOF'
+Unit main -> Unit = [
+  base::mut Set(Int) = #()!
+  base add: 7
+  s::Set?(Int) = base
+  base add: 8
+  r = | s
+    | null => [0]
+    |=> [(s orPANIC) count]
+  r echo
+  m::Map?(String, Int) = null
+  r2 = | m
+    | null => [0]
+    |=> [(m orPANIC) count]
+  r2 echo
+  ()
+]
+
+() main
+EOF
+
 cat > "$tmp_dir/expected.nullableList" <<'EOF'
 2
 2

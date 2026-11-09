@@ -404,6 +404,226 @@ constructor ZigRuntimeSources coreSource -> String = """
       return out.toOwnedSlice(elemAlloc(u8)) catch @panic("out of memory");
   }
 
+  // set and map keys hash by content so strings work like values
+  fn hashKeyInto(comptime K: type, hasher: anytype, k: K) void {
+      if (K == []const u8) {
+          hasher.update(k);
+          return;
+      }
+      switch (@typeInfo(K)) {
+          .@"struct" => |info| {
+              inline for (info.fields) |f| {
+                  hashKeyInto(f.type, hasher, @field(k, f.name));
+              }
+          },
+          else => hasher.update(std.mem.asBytes(&k)),
+      }
+  }
+
+  fn keyHash(comptime K: type, k: K) u64 {
+      var h = std.hash.Wyhash.init(0);
+      hashKeyInto(K, &h, k);
+      return h.final();
+  }
+
+  fn keysEqual(comptime K: type, a: K, b: K) bool {
+      if (K == []const u8) return std.mem.eql(u8, a, b);
+      switch (@typeInfo(K)) {
+          .@"struct" => |info| {
+              inline for (info.fields) |f| {
+                  if (!keysEqual(f.type, @field(a, f.name), @field(b, f.name))) return false;
+              }
+              return true;
+          },
+          else => return std.meta.eql(a, b),
+      }
+  }
+
+  pub fn KeyContext(comptime K: type) type {
+      return struct {
+          pub fn hash(self: @This(), k: K) u64 {
+              _ = self;
+              return keyHash(K, k);
+          }
+          pub fn eql(self: @This(), a: K, b: K) bool {
+              _ = self;
+              return keysEqual(K, a, b);
+          }
+      };
+  }
+
+  pub fn SetType(comptime K: type) type {
+      return std.HashMapUnmanaged(K, void, KeyContext(K), 80);
+  }
+
+  pub fn MapType(comptime K: type, comptime V: type) type {
+      return std.HashMapUnmanaged(K, V, KeyContext(K), 80);
+  }
+
+  pub fn newSet(comptime T: type, items: []const T) *SetType(T) {
+      const p = alloc.create(SetType(T)) catch @panic("out of memory");
+      p.* = .empty;
+      for (items) |it| p.put(alloc, it, {}) catch @panic("out of memory");
+      return p;
+  }
+
+  pub fn setOf(comptime T: type, items: []const T) SetType(T) {
+      var s = SetType(T).empty;
+      for (items) |it| s.put(alloc, it, {}) catch @panic("out of memory");
+      return s;
+  }
+
+  pub fn newMap(comptime K: type, comptime V: type, keys: []const K, values: []const V) *MapType(K, V) {
+      const p = alloc.create(MapType(K, V)) catch @panic("out of memory");
+      p.* = .empty;
+      for (keys, values) |k, v| p.put(alloc, k, v) catch @panic("out of memory");
+      return p;
+  }
+
+  pub fn mapOf(comptime K: type, comptime V: type, keys: []const K, values: []const V) MapType(K, V) {
+      var m = MapType(K, V).empty;
+      for (keys, values) |k, v| m.put(alloc, k, v) catch @panic("out of memory");
+      return m;
+  }
+
+  pub fn Set__count(comptime T: type, s: SetType(T)) i64 {
+      return @intCast(s.count());
+  }
+
+  pub fn Set__contains(comptime T: type, s: SetType(T), v: T) bool {
+      return s.contains(v);
+  }
+
+  pub fn Set__first(comptime T: type, s: SetType(T)) T {
+      var it = s.iterator();
+      if (it.next()) |e| return e.key_ptr.*;
+      @panic("set is empty");
+  }
+
+  pub fn Set__toList(comptime T: type, s: SetType(T)) std.ArrayList(T) {
+      var l = std.ArrayList(T).empty;
+      var it = s.iterator();
+      while (it.next()) |e| l.append(elemAlloc(T), e.key_ptr.*) catch @panic("out of memory");
+      return l;
+  }
+
+  pub fn Set__toMutableList(comptime T: type, s: SetType(T)) std.ArrayList(T) {
+      return Set__toList(T, s);
+  }
+
+  pub fn Set__toSet(comptime T: type, s: SetType(T)) SetType(T) {
+      var out = SetType(T).empty;
+      var it = s.iterator();
+      while (it.next()) |e| out.put(alloc, e.key_ptr.*, {}) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn Set__toMutableSet(comptime T: type, s: SetType(T)) SetType(T) {
+      return Set__toSet(T, s);
+  }
+
+  pub fn Set__plus(comptime T: type, s: SetType(T), o: SetType(T)) SetType(T) {
+      var out = SetType(T).empty;
+      var it = s.iterator();
+      while (it.next()) |e| out.put(alloc, e.key_ptr.*, {}) catch @panic("out of memory");
+      it = o.iterator();
+      while (it.next()) |e| out.put(alloc, e.key_ptr.*, {}) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn Set__minus(comptime T: type, s: SetType(T), o: SetType(T)) SetType(T) {
+      var out = SetType(T).empty;
+      var it = s.iterator();
+      while (it.next()) |e| {
+          if (!o.contains(e.key_ptr.*)) out.put(alloc, e.key_ptr.*, {}) catch @panic("out of memory");
+      }
+      return out;
+  }
+
+  pub fn Set__mut_add(comptime T: type, s: *SetType(T), v: T) void {
+      s.put(alloc, v, {}) catch @panic("out of memory");
+  }
+
+  pub fn Set__mut_addAll(comptime T: type, s: *SetType(T), o: SetType(T)) void {
+      var it = o.iterator();
+      while (it.next()) |e| s.put(alloc, e.key_ptr.*, {}) catch @panic("out of memory");
+  }
+
+  pub fn Set__mut_remove(comptime T: type, s: *SetType(T), v: T) bool {
+      return s.remove(v);
+  }
+
+  pub fn Set__mut_clear(comptime T: type, s: *SetType(T)) void {
+      s.clearRetainingCapacity();
+  }
+
+  pub fn Map__count(comptime K: type, comptime V: type, m: MapType(K, V)) i64 {
+      return @intCast(m.count());
+  }
+
+  pub fn Map__isEmpty(comptime K: type, comptime V: type, m: MapType(K, V)) bool {
+      return m.count() == 0;
+  }
+
+  pub fn Map__at(comptime K: type, comptime V: type, m: MapType(K, V), k: K) ?V {
+      return m.get(k);
+  }
+
+  pub fn Map__containsKey(comptime K: type, comptime V: type, m: MapType(K, V), k: K) bool {
+      return m.contains(k);
+  }
+
+  pub fn Map__keys(comptime K: type, comptime V: type, m: MapType(K, V)) SetType(K) {
+      var out = SetType(K).empty;
+      var it = m.iterator();
+      while (it.next()) |e| out.put(alloc, e.key_ptr.*, {}) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn Map__values(comptime K: type, comptime V: type, m: MapType(K, V)) std.ArrayList(V) {
+      var out = std.ArrayList(V).empty;
+      var it = m.iterator();
+      while (it.next()) |e| out.append(elemAlloc(V), e.value_ptr.*) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn Map__plus(comptime K: type, comptime V: type, m: MapType(K, V), o: MapType(K, V)) MapType(K, V) {
+      var out = MapType(K, V).empty;
+      var it = m.iterator();
+      while (it.next()) |e| out.put(alloc, e.key_ptr.*, e.value_ptr.*) catch @panic("out of memory");
+      it = o.iterator();
+      while (it.next()) |e| out.put(alloc, e.key_ptr.*, e.value_ptr.*) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn Map__minus(comptime K: type, comptime V: type, m: MapType(K, V), k: K) MapType(K, V) {
+      var out = MapType(K, V).empty;
+      var it = m.iterator();
+      while (it.next()) |e| {
+          if (!keysEqual(K, e.key_ptr.*, k)) out.put(alloc, e.key_ptr.*, e.value_ptr.*) catch @panic("out of memory");
+      }
+      return out;
+  }
+
+  pub fn Map__toMap(comptime K: type, comptime V: type, m: MapType(K, V)) MapType(K, V) {
+      var out = MapType(K, V).empty;
+      var it = m.iterator();
+      while (it.next()) |e| out.put(alloc, e.key_ptr.*, e.value_ptr.*) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn Map__toMutableMap(comptime K: type, comptime V: type, m: MapType(K, V)) MapType(K, V) {
+      return Map__toMap(K, V, m);
+  }
+
+  pub fn Map__mut_at__put(comptime K: type, comptime V: type, m: *MapType(K, V), k: K, v: V) void {
+      m.put(alloc, k, v) catch @panic("out of memory");
+  }
+
+  pub fn Map__mut_clear(comptime K: type, comptime V: type, m: *MapType(K, V)) void {
+      m.clearRetainingCapacity();
+  }
+
   pub fn newList(comptime T: type, items: []const T) *std.ArrayList(T) {
       const p = alloc.create(std.ArrayList(T)) catch @panic("out of memory");
       p.* = std.ArrayList(T).empty;
