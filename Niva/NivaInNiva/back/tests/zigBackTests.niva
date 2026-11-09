@@ -472,6 +472,105 @@ Test zigNullableNullAndPanic = [
   }
 ]
 
+Test zigNullableCustomPointerValues = [
+  Assert nivaToZig: """
+    type Person
+      name: String
+
+    Unit main -> Unit = [
+      p::Person? = Person name: "Ada"
+      q::Person? = p
+      person = p orPANIC
+      (person name) echo
+      result = | q
+        | null => ["none"]
+        |=> [q name]
+      result echo
+    ]
+
+    () main
+  """ containsAll: {
+    "const p: ?*niva_main_Person = core.newPtr(niva_main_Person, niva_main_Person{ .name = \"Ada\" });"
+    "const q: ?*niva_main_Person = p;"
+    "break :__niva_try (__tryResult).?;"
+    ").*;"
+    "core.Any__echo([]const u8, (person).name);"
+    "break :__niva_match ((q).?).name;"
+  }
+]
+
+Test zigNullableCustomSharedPointer = [
+  Assert nivaToZig: """
+    type Counter
+      value: mut Int
+
+    mut Counter bump -> Unit = [
+      value <- value + 1
+    ]
+
+    Unit bumpCounter: mut Counter -> Unit = [
+      bumpCounter bump
+    ]
+
+    Unit main -> Unit = [
+      a::Counter? = Counter value: 1
+      b::Counter? = a
+      () bumpCounter: (a orPANIC)
+      result = | b
+        | null => [0]
+        |=> [b value]
+      result echo
+    ]
+
+    () main
+  """ containsAll: {
+    "const a: ?*niva_main_Counter = core.newPtr(niva_main_Counter, niva_main_Counter{ .value = core.newPtr(i64, 1) });"
+    "const b: ?*niva_main_Counter = a;"
+    "break :__niva_try_1 (__tryResult_1).?;"
+    "break :__niva_match (((b).?).value).*;"
+  }
+]
+
+Test zigNullableListPointerValues = [
+  Assert nivaToZig: """
+    type Holder
+      items: List?(Int)
+
+    Unit showCount: List?(Int) -> Unit = [
+      r = | showCount
+        | null => [0]
+        |=> [g = showCount orPANIC
+             g count]
+      r echo
+    ]
+
+    Unit main -> Unit = [
+      items::mut List(Int) = {}!
+      items add: 1
+      l::List?(Int) = items
+      items add: 2
+      () showCount: l
+      m::mut List?(Int) = items
+      m <- null
+      n = | m
+        | null => [0]
+        |=> [(m orPANIC) count]
+      n echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const l: ?*std.ArrayList(i64) = items;"
+    "items: ?*std.ArrayList(i64),"
+    "showCount: ?*std.ArrayList(i64)"
+    "niva_main__core_Unit__showCount({}, l);"
+    "if (showCount == null) {"
+    "const g: std.ArrayList(i64) = ((showCount).?).*;"
+    "m = null;"
+  }
+]
+
 Test zigUnitNullableErrorMatch = [
   Assert nivaToZig: """
     errordomain MyError =

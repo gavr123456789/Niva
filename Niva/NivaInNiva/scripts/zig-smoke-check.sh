@@ -283,6 +283,62 @@ Unit main -> Unit = [
 () main
 EOF
 
+cat > "$tmp_dir/expected.nullptr" <<'EOF'
+2
+EOF
+cat > "$tmp_dir/expected.nullableList" <<'EOF'
+2
+2
+2
+EOF
+check_case nullableList "$tmp_dir/expected.nullableList" <<'EOF'
+Unit main -> Unit = [
+  items::mut List(Int) = {}!
+  items add: 1
+  l::List?(Int) = items
+  items add: 2
+  n = l orPANIC
+  n count echo
+  r = | l
+    | null => [0]
+    |=> [(l orPANIC) count]
+  r echo
+  m::mut List?(Int) = null
+  m <- items
+  q = m orPANIC
+  q count echo
+  ()
+]
+
+() main
+EOF
+
+check_case nullptr "$tmp_dir/expected.nullptr" <<'EOF'
+type Counter
+  value: mut Int
+
+mut Counter bump -> Unit = [
+  value <- value + 1
+]
+
+Unit bumpCounter: mut Counter -> Unit = [
+  bumpCounter bump
+]
+
+Unit main -> Unit = [
+  a::Counter? = Counter value: 1
+  b::Counter? = a
+  () bumpCounter: (a orPANIC)
+  result = | b
+    | null => [0]
+    |=> [b value]
+  result echo
+  ()
+]
+
+() main
+EOF
+
 cat > "$tmp_dir/expected.matchexpr" <<'EOF'
 43
 44

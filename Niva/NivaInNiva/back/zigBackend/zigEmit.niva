@@ -112,9 +112,21 @@ extend IrTypeRef [
     |=> TO DO: "zig backend does not support function types yet"
   ]
 
+  // nullable custom values and collections share one object through a pointer
+  on isZigNullablePointer(ctx): ZigContext -> Bool =
+    nullable && (
+      ((kind == IrTypeRefKind.Custom) && ((ctx isZigUnionType: typeId) not)) ||
+        ((kind == IrTypeRefKind.Builtin) && (this isZigRefLike))
+    )
+
   // optionals wrap the plain zig type in a null marker
+  // nullable custom values use a pointer so all copies share one object
   on toZigType(ctx): ZigContext -> String = nullable
-    ifTrue: ["?" + (this toZigBaseType: ctx)]
+    ifTrue: [
+      (this isZigNullablePointer: ctx)
+        ifTrue: ["?*" + (this toZigBaseType: ctx)]
+        ifFalse: ["?" + (this toZigBaseType: ctx)]
+    ]
     ifFalse: [this toZigBaseType: ctx]
 
   // parameter type for function signatures
@@ -187,6 +199,12 @@ extend IrExpr [
 
   // wraps a value into a fresh cell and lifts it into a union when needed
   on toZigBoxedCoercedValue(ctx): ZigContext scope: ZigScope targetType: IrTypeRef -> String = [
+    // a mut custom cell can hold the nullable pointer without another box
+    ((targetType isMut) && ((targetType kind == IrTypeRefKind.Custom) &&
+      ((targetType nullable not) && ((ctx isZigUnionType: (targetType typeId)) not)))) ifTrue: [
+        (this isZigNullablePointerSource: ctx :scope) ifTrue:
+          [^ this zigNullablePointerRef: ctx :scope]
+      ]
     valueStr = this zigCoercedValueTo: ctx :scope targetType: targetType
     baseId = targetType typeId zigNormalizeTypeId
     isList = (targetType kind == IrTypeRefKind.Builtin) && (baseId == "core_List")
@@ -196,6 +214,89 @@ extend IrExpr [
       ] ifFalse: [
         "core.newPtr(" + (targetType toZigType: ctx) + ", " + valueStr + ")"
       ]
+  ]
+
+  // true when the expression already holds a nullable custom pointer
+  on isZigNullablePointerSource(ctx): ZigContext scope: ZigScope -> Bool =
+    | this
+    | IrVarRef | IrThisRef => [
+        varName = | this
+          | IrVarRef => name
+          |=> "this"
+        localTypeMaybe = scope localTypes at: varName
+        ^ | localTypeMaybe
+          | null => false
+          |=> localTypeMaybe isZigNullablePointer: ctx
+      ]
+    | IrCall => [
+        // unwrap on a nullable custom value keeps the shared pointer
+        (this isZigTryCall) ifFalse: [^ false]
+        (args count > 0) ifFalse: [^ false]
+        (typeRef errors isNotEmpty) ifTrue: [^ false]
+        (args first typeRef isZigNullablePointer: ctx) ifTrue: [^ true]
+        // a narrowed nullable local still holds its pointer after unwrap
+        inputNameMaybe = args first zigVarRefName
+        inputName::String = inputNameMaybe orElse: ""
+        (inputName == "") ifTrue: [^ false]
+        localTypeMaybe = scope localTypes at: inputName
+        ^ | localTypeMaybe
+          | null => false
+          |=> localTypeMaybe isZigNullablePointer: ctx
+      ]
+    |=> [
+      (typeRef errors isNotEmpty) ifTrue: [false] ifFalse: [typeRef isZigNullablePointer: ctx]
+    ]
+
+  // reads a nullable custom pointer as its plain value
+  // a narrowed local is already unwrapped so only dereference it
+  on zigNullablePointerValue(ctx): ZigContext scope: ZigScope -> String? = [
+    (this isZigNullablePointerSource: ctx :scope) ifFalse: [^ null]
+    | this
+    | IrLiteralExpr => (literal kind == IrLiteralKind.Null) ifTrue: [^ null] ifFalse: []
+    |=> ()
+    exprStr = this toZigExpr: ctx :scope
+    | this
+    | IrCall => ["(" + exprStr + ").*"]
+    |=> [
+        varNameMaybe = | this
+          | IrVarRef => name
+          | IrThisRef => "this"
+          |=> null
+        narrowedMaybe = | varNameMaybe
+          | null => null
+          |=> scope narrowedNames at: varNameMaybe
+        ^ | narrowedMaybe
+          | null => ["(" + exprStr + ").?.*"]
+          |=> ["(" + exprStr + ").*"]
+      ]
+  ]
+
+  // pointer form of a nullable custom value for mutation and sharing
+  on zigNullablePointerRef(ctx): ZigContext scope: ZigScope -> String =
+    | this
+    | IrLiteralExpr => TO DO: "zig backend cannot take the pointer of null"
+    | IrCall => this toZigExpr: ctx :scope
+    | IrVarRef | IrThisRef => [
+        varName = | this
+          | IrVarRef => name
+          |=> "this"
+        exprStr = this toZigExpr: ctx :scope
+        narrowedMaybe = scope narrowedNames at: varName
+        ^ | narrowedMaybe
+          | null => ["(" + exprStr + ").?"]
+          |=> exprStr
+      ]
+    |=> ["(" + (this toZigExpr: ctx :scope) + ").?"]
+
+  // writes a value into a nullable custom slot without losing the pointer
+  on toZigNullablePointerAssign(ctx): ZigContext scope: ZigScope targetType: IrTypeRef -> String = [
+    (this isZigNullLiteral) ifTrue: [^ "null"]
+    (this isZigNullablePointerSource: ctx :scope) ifTrue: [^ this toZigExpr: ctx :scope]
+    // a plain collection pointer already points at one shared list
+    ((this isZigPointerValue: ctx :scope) && (typeRef isZigRefLike)) ifTrue:
+      [^ this toZigExpr: ctx :scope]
+    baseType = targetType toZigBaseType: ctx
+    ^ "core.newPtr(" + baseType + ", " + (this toZigValueExpr: ctx :scope) + ")"
   ]
 
   // returns union wrapper text when the value must be lifted into a union
@@ -221,9 +322,26 @@ extend IrExpr [
 
   // value text converted to the expected target type
   on zigCoercedValueTo(ctx): ZigContext scope: ZigScope targetType: IrTypeRef -> String = [
-    valueStr = this toZigValueExpr: ctx :scope
-    wrapMaybe = this zigUnionWrapString: ctx targetType: targetType valueStr: valueStr
-    ^ wrapMaybe orElse: valueStr
+    // nullable custom targets keep pointer identity between locals
+    (targetType isZigNullablePointer: ctx) ifTrue:
+      [^ this toZigNullablePointerAssign: ctx :scope targetType: targetType]
+    // mut custom targets keep the shared pointer instead of copying
+    targetIsMutCustom = (targetType isMut) &&
+      ((targetType kind == IrTypeRefKind.Custom) && (targetType nullable not)) &&
+      ((ctx isZigUnionType: (targetType typeId)) not)
+    targetIsMutCustom ifTrue: [
+        (this isZigNullablePointerSource: ctx :scope) ifTrue:
+          [^ this zigNullablePointerRef: ctx :scope]
+      ]
+    // plain custom targets read the object behind a nullable pointer
+    ptrValueMaybe = this zigNullablePointerValue: ctx :scope
+    ^ | ptrValueMaybe
+      | null => [
+          valueStr = this toZigValueExpr: ctx :scope
+          wrapMaybe = this zigUnionWrapString: ctx targetType: targetType valueStr: valueStr
+          ^ wrapMaybe orElse: valueStr
+        ]
+      |=> ptrValueMaybe
   ]
 
   // argument for one call parameter
@@ -232,6 +350,26 @@ extend IrExpr [
       | IrLambda => true
       |=> false
     isLambdaArg ifTrue: [TO DO: "zig backend does not support lambda arguments yet"]
+    ^ this toZigCustomArgExpr: ctx :scope paramType: paramType
+  ]
+
+  // custom argument conversion keeps nullable pointer identity when needed
+  on toZigCustomArgExpr(ctx): ZigContext scope: ZigScope paramType: IrTypeRef -> String = [
+    // nullable custom params keep shared pointers and box plain values
+    (paramType isZigNullablePointer: ctx) ifTrue:
+      [^ this toZigNullablePointerAssign: ctx :scope targetType: paramType]
+    // a nullable custom source can pass its pointer or its value
+    ptrValueMaybe = this zigNullablePointerValue: ctx :scope
+    ^ | ptrValueMaybe
+      | null => this toZigPlainArgExpr: ctx :scope paramType: paramType
+      |=> [
+          (paramType needsZigPointerFor) ifTrue: [this zigNullablePointerRef: ctx :scope]
+            ifFalse: [ptrValueMaybe]
+        ]
+  ]
+
+  // the original argument conversion for non nullable custom values
+  on toZigPlainArgExpr(ctx): ZigContext scope: ZigScope paramType: IrTypeRef -> String = [
     exprStr = this toZigExpr: ctx :scope
     needsPtr = paramType needsZigPointerFor
     targetIsUnion = (paramType kind == IrTypeRefKind.Custom) && (ctx isZigUnionType: (paramType typeId))
@@ -1064,6 +1202,12 @@ IrExpr isZigNullLiteral -> Bool =
   | IrLiteralExpr => literal kind == IrLiteralKind.Null
   |=> false
 
+// name of a plain variable reference when the expression is one
+IrExpr zigVarRefName -> String? =
+  | this
+  | IrVarRef => name
+  |=> null
+
 ZigContext emitValueMatchStatement(matchExpr): IrMatchExpr sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope -> Unit =
   this emitValueMatch: matchExpr :sb :indent :returnType :scope label: null subjectName: null
 
@@ -1441,7 +1585,9 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
               ()
             ] ifFalse: [
           vv = valueLocal
-          (vv isZigPointerValue: ctx :scope) ifTrue: [targetIsMutCell <- true]
+          // nullable pointer slots keep the value form so they stay nullable
+          ((vv isZigPointerValue: ctx :scope) && ((typeRef isZigNullablePointer: ctx) not)) ifTrue:
+            [targetIsMutCell <- true]
             ]
         ]
       targetIsMutCell ifTrue: [scope pointerLocals add: name]
