@@ -247,6 +247,124 @@ Unit main -> Unit = [
 () main
 EOF
 
+cat > "$tmp_dir/expected.nullable" <<'EOF'
+42
+42
+1
+boom
+EOF
+check_case nullable "$tmp_dir/expected.nullable" <<'EOF'
+errordomain MyError =
+| Bad
+
+Unit risky -> Unit!{MyError} = [
+  (Bad) throw
+]
+
+Unit genericRisky -> Unit! = [
+  Error throwWithMsg: "boom"
+]
+
+Unit main -> Unit = [
+  value::Int? = 42
+  | value
+  | null => [0 echo]
+  |=> [value echo]
+  (value try) echo
+  | () risky
+  | Bad => [1 echo]
+  |=> [2 echo]
+  | () genericRisky
+  | Error => [it toString echo]
+  |=> ["no" echo]
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.matchexpr" <<'EOF'
+43
+44
+0
+42
+EOF
+check_case matchexpr "$tmp_dir/expected.matchexpr" <<'EOF'
+Unit main -> Unit = [
+  value::Int? = 42
+  r = | value
+       | null => [0]
+       | 42 => [(value try) + 1]
+       |=> [value + 2]
+  r echo
+  (r + 1) echo
+  empty::Int? = null
+  q = | empty
+       | null => [0]
+       |=> [empty + 5]
+  q echo
+  (value orPANIC) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.nullerr" <<'EOF'
+5
+1
+2
+EOF
+check_case nullerr "$tmp_dir/expected.nullerr" <<'EOF'
+errordomain MyError =
+| Bad
+
+Unit badThrow -> Unit!{Bad} = [
+  (Bad) throw
+]
+
+Unit badInt -> Int!{Bad} = [
+  (Bad) throw
+]
+
+Unit unitOk -> Unit?!{Bad} = [
+  doThrow::mut Bool = false
+  doThrow ifTrue: [() badThrow try]
+  ^ ()
+]
+
+Unit intOk -> Int?!{Bad} = [
+  doThrow::mut Bool = false
+  doThrow ifTrue: [() badInt try]
+  ^ 5
+]
+
+Unit unitProp -> Unit?!{Bad} = [
+  () badThrow try
+]
+
+Unit intProp -> Int?!{Bad} = [
+  () badInt try
+]
+
+Unit main -> Unit = [
+  () unitOk orPANIC
+  value = (() intOk orPANIC)
+  value echo
+  a = | () unitProp
+       | Bad => [1]
+       |=> [0]
+  a echo
+  b = | () intProp
+       | Bad => [2]
+       |=> [it]
+  (b orPANIC) echo
+  ()
+]
+
+() main
+EOF
+
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "$failures smoke cases failed"
   exit 1

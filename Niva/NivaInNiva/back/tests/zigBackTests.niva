@@ -213,6 +213,8 @@ Test zigErrorThrowAndMatch = [
 ]
 
 Test zigTryPropagatesError = [
+
+
   Assert nivaToZig: """
     errordomain MyError =
     | Bad text: String
@@ -383,6 +385,7 @@ Test zigValueMatchWithAdditionalConditions = [
 ]
 
 Test zigGenericErrorThrowMatchAndTry = [
+
   Assert nivaToZig: """
     Unit risky -> Int! = [
       Error throwWithMsg: "boom"
@@ -423,5 +426,220 @@ Test zigGenericErrorThrowMatchAndTry = [
     "break :__niva_errmatch 0;"
     "} else {"
     "break :__niva_errmatch 999;"
+  }
+]
+
+Test zigNullableTypesAndMatch = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      value::Int? = 42
+      | value
+      | null => [0 echo]
+      |=> [value echo]
+      unwrapped = value try
+      forced = value orPANIC
+      unwrapped echo
+      forced echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const value: ?i64 = 42;"
+    "if (value == null) {"
+    "core.Any__echo(i64, (value).?);"
+    "const __tryResult = value;"
+    "if (__tryResult == null) {"
+    "@panic(\"try on null\");"
+    "break :__niva_try (__tryResult).?;"
+  }
+]
+
+Test zigNullableNullAndPanic = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      empty::Int? = null
+      forced = empty orPANIC
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const empty: ?i64 = null;"
+    "const __tryResult = empty;"
+    "if (__tryResult == null) {"
+    "@panic(\"try on null\");"
+  }
+]
+
+Test zigUnitNullableErrorMatch = [
+  Assert nivaToZig: """
+    errordomain MyError =
+    | Bad
+
+    Unit badThrow -> Unit!{Bad} = [
+      (Bad) throw
+    ]
+
+    Unit unitOk -> Unit?!{Bad} = [
+      doThrow::mut Bool = false
+      doThrow ifTrue: [() badThrow try]
+      ^ ()
+    ]
+
+    Unit main -> Unit = [
+      () unitOk orPANIC
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__core_Unit__unitOk(this: void) struct { value: ?void, err: ?*niva_main_MyError } {"
+    "if (__tryResult) |__tryErr| {"
+    "return .{ .value = undefined, .err = __tryErr };"
+    "if ((__tryResult).value == null) {"
+    "return .{ .value = {}, .err = null };"
+    "if ((__tryResult).err != null) {"
+  }
+]
+
+Test zigIntNullableErrorPropagation = [
+  Assert nivaToZig: """
+    errordomain MyError =
+    | Bad
+
+    Unit badInt -> Int!{Bad} = [
+      (Bad) throw
+    ]
+
+    Unit intProp -> Int?!{Bad} = [
+      () badInt try
+    ]
+
+    Unit main -> Unit = [
+      value = | () intProp
+               | Bad => [2]
+               |=> [it]
+      (value orPANIC) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__core_Unit__intProp(this: void) struct { value: ?i64, err: ?*niva_main_MyError } {"
+    "return .{ .value = undefined, .err = __tryErr };"
+    "if ((__matchCall).err) |__matchErr| {"
+    "const __matchValue = (__matchCall).value;"
+  }
+]
+
+Test zigUnitDomainErrorMatch = [
+  Assert nivaToZig: """
+    errordomain MyError =
+    | Bad
+
+    Unit risky -> Unit!{MyError} = [
+      (Bad) throw
+    ]
+
+    Unit main -> Unit = [
+      v = | () risky
+           | Bad => [1 echo]
+           |=> [2 echo]
+      v echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__core_Unit__risky(this: void) ?*niva_main_MyError {"
+    "return core.newPtr(niva_main_MyError, niva_main_MyError{ .niva_main_Bad = niva_main_Bad{} });"
+    "if (__matchCall) |__matchErr| {"
+  }
+]
+
+Test zigUnitGenericErrorMatch = [
+  Assert nivaToZig: """
+    Unit risky -> Unit! = [
+      Error throwWithMsg: "boom"
+    ]
+
+    Unit main -> Unit = [
+      v = | () risky
+           | Error => [1 echo]
+           |=> [2 echo]
+      v echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__core_Unit__risky(this: void) ?[]const u8 {"
+    "if (__matchCall != null) {"
+  }
+]
+
+Test zigValueMatchAsExpression = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      value::Int? = 42
+      r = | value
+           | null => [0]
+           |=> [value + 1]
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "__niva_match: {"
+    "if (value == null) {"
+    "break :__niva_match 0;"
+    "} else {"
+    "break :__niva_match ((value).? + 1);"
+  }
+]
+
+Test zigValueMatchExpressionNarrowsInBranches = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      value::Int? = 42
+      r = | value
+           | null => [0]
+           | 42 => [(value try) + 10]
+           |=> [value + 20]
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "if (value == null) {"
+    "break :__niva_match 0;"
+    "} else if (value == 42) {"
+    "break :__niva_match (__niva_try: {"
+    "const __tryResult = value;"
+    "if (__tryResult == null) {"
+    "break :__niva_try (__tryResult).?;"
+    "} else {"
+    "break :__niva_match ((value).? + 20);"
+  }
+]
+
+Test zigValueMatchExpressionWithTempSubject = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      r = | 40 + 2
+           | 42 => [1]
+           |=> [0]
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const __matchSubject = (40 + 2);"
+    "if (__matchSubject == 42) {"
+    "break :__niva_match 1;"
   }
 ]

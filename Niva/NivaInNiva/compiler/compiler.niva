@@ -592,7 +592,7 @@ constructor NivaCompiler [
         zigTool = ZigRuntimeSources zigBinaryPath
         buildZigProject = [
           buildResult = io runProgramFromPath path: realZigPath
-            args: {zigTool "build" "-Doptimize=ReleaseFast"}
+            args: {zigTool "build" "-Doptimize=Debug"}
           buildResult != 0 ifTrue: [
             TO DO: "zig build failed"
             ()

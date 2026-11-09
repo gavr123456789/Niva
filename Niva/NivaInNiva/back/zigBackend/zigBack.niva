@@ -20,11 +20,13 @@ assignedNames: mut Set(String)
   narrowedNames: mut Map(String, String)
  unitReturnValue: Bool
 receiverTypeRefHolder: mut List(IrTypeRef)
+   returnTypeHolder: mut List(IrTypeRef)
 
 constructor ZigScope new -> ZigScope = [
   ^ ZigScope locals: #()! pointerLocals: #()! mutLocals: #()! implicitFields: #()!
     assignedNames: #()! localTypes: #{}! narrowedNames: #{}!
     unitReturnValue: false receiverTypeRefHolder: {}!
+    returnTypeHolder: {}!
 ]
 
 ZigScope copy -> ZigScope = [
@@ -37,6 +39,8 @@ ZigScope copy -> ZigScope = [
   newNarrowedNames::mut Map(String, String) = #{}!
   newReceiverTypeRefHolder::mut List(IrTypeRef) = {}!
   newReceiverTypeRefHolder addAll: receiverTypeRefHolder
+  newReturnTypeHolder::mut List(IrTypeRef) = {}!
+  newReturnTypeHolder addAll: returnTypeHolder
   newLocals addAll: locals
   newPointers addAll: pointerLocals
   newMutLocals addAll: mutLocals
@@ -48,6 +52,11 @@ ZigScope copy -> ZigScope = [
     implicitFields: newImplicitFields assignedNames: newAssignedNames localTypes: newLocalTypes
     narrowedNames: newNarrowedNames unitReturnValue: unitReturnValue
     receiverTypeRefHolder: newReceiverTypeRefHolder
+    returnTypeHolder: newReturnTypeHolder
+]
+
+ZigScope zigReturnTypeOrNull -> IrTypeRef? = [
+  ^ returnTypeHolder isEmpty ifTrue: [null] ifFalse: [returnTypeHolder first]
 ]
 
 ZigScope copyWithUnitReturnValue(value): Bool -> ZigScope = [
@@ -175,28 +184,34 @@ extend ZigContext [
       | true => [
           | result
           | null => [
-              retType isZigUnitType
+              retType isZigUnitErrorValue
                 ifTrue: [sb appendIndent: indent line: "return null;"]
-                ifFalse: [sb appendIndent: indent line: "return .{ .value = undefined, .err = null };"]
+                ifFalse: [sb appendIndent: indent line: "return .{ .value = {}, .err = null };"]
             ]
           |=> [
+              callType = result typeRef
+              isUnitCallErr = callType isZigUnitErrorValue
               isPropagating = | result
-                | IrCall => ((result isZigTryCall not) && ((result propagatingErrVar != null) || (result typeRef errors isNotEmpty)))
+                | IrCall => ((result isZigTryCall not) && ((result propagatingErrVar != null) || (callType errors isNotEmpty)))
                 |=> false
               | isPropagating
               | true => [
                   callStr = result toZigExpr: this :scope
                   resultName = "__callResult" uniqueName: scope locals
                   sb appendIndent: indent line: ("const " + resultName + " = " + callStr + ";")
-                  sb appendIndent: indent line: ("if ((" + resultName + ").err) |__callErr| {")
+                  isUnitCallErr ifTrue: [
+                      sb appendIndent: indent line: ("if (" + resultName + ") |__callErr| {")
+                    ] ifFalse: [
+                      sb appendIndent: indent line: ("if ((" + resultName + ").err) |__callErr| {")
+                    ]
                   sb appendIndent: (indent + 1) line: (retType zigErrorReturn: "__callErr" :ctx)
                   sb appendIndent: indent line: "}"
-                  | retType isZigUnitType
+                  | retType isZigUnitErrorValue
                   | true => sb appendIndent: indent line: "return null;"
                   |=> sb appendIndent: indent line: ("return .{ .value = (" + resultName + ").value, .err = null };")
                 ]
               |=> [
-                  | retType isZigUnitType
+                  | retType isZigUnitErrorValue
                   | true => [
                       result token printGoLine-intoSb: sb
                       result zigEmitAsUnusedValue: this :scope :sb :indent returnType: retType
@@ -353,6 +368,7 @@ constructor ZigBackend [
     sb appendLine: ("fn " + name + "(" + argsStr + ") " + retStr + " {")
 
     scope = ZigScope new
+    scope returnTypeHolder add: fn returnType
     fn body collectAssignedNamesInto: scope assignedNames
     fn args forEach: [
       scope locals add: it name
@@ -424,6 +440,7 @@ constructor ZigBackend [
     sb appendIndent: 1 line: "defer core.flushOut();"
     sb appendIndent: 1 line: "core.argv = try init.minimal.args.toSlice(init.arena.allocator());"
     scope = ZigScope new
+    scope returnTypeHolder add: entry resultType
     entry collectAssignedNamesInto: scope assignedNames
     entry blockToZigStatements: ctx :scope :sb indent: 1 returnType: entry resultType
     entryResult = entry result

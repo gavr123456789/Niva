@@ -20,12 +20,16 @@ extend IrTypeRef [
       "?*" + (ctx zigTypeNameFor: (this zigErrorTypeId: ctx))
     ]
 
+  // unit without nullable stores only the error pointer
+  on isZigUnitErrorValue -> Bool =
+    (this isZigUnitType) && (nullable not)
+
   // one return slot for a value and its error
   on toZigResultType(ctx): ZigContext -> String = [
     hasErrors = errors isNotEmpty
     ^ hasErrors ifFalse: [this toZigType: ctx] ifTrue: [
         errPtr = this toZigErrorPointer: ctx
-        this isZigUnitType
+        this isZigUnitErrorValue
           ifTrue: [errPtr]
           ifFalse: ["struct { value: " + (this toZigType: ctx) + ", err: " + errPtr + " }"]
       ]
@@ -34,7 +38,7 @@ extend IrTypeRef [
   // the result field that callers read when no error happened
   on zigResultValue(resultName): String ctx: ZigContext -> String =
     (errors isNotEmpty) ifFalse: [resultName] ifTrue: [
-      this isZigUnitType ifTrue: ["{}"] ifFalse: [resultName + ".value"]
+      this isZigUnitErrorValue ifTrue: ["{}"] ifFalse: [resultName + ".value"]
     ]
 
   // a return statement that propagates an error from a result slot
@@ -42,7 +46,7 @@ extend IrTypeRef [
     hasErrors = errors isNotEmpty
     errReturn = | hasErrors
       | true => [
-          this isZigUnitType
+          this isZigUnitErrorValue
             ifTrue: ["return " + resultName + ";"]
             ifFalse: ["return .{ .value = undefined, .err = " + resultName + " };"]
         ]
@@ -79,8 +83,7 @@ extend IrTypeRef [
 
   on needsZigPointerFor -> Bool = this isZigPointerParam
 
-  on toZigType(ctx): ZigContext -> String = [
-    nullable ifTrue: [TO DO: "zig backend does not support nullable types yet"]
+  on toZigBaseType(ctx): ZigContext -> String = [
     baseId = typeId zigNormalizeTypeId
     | kind
     | IrTypeRefKind.Builtin => [
@@ -109,6 +112,11 @@ extend IrTypeRef [
     |=> TO DO: "zig backend does not support function types yet"
   ]
 
+  // optionals wrap the plain zig type in a null marker
+  on toZigType(ctx): ZigContext -> String = nullable
+    ifTrue: ["?" + (this toZigBaseType: ctx)]
+    ifFalse: [this toZigBaseType: ctx]
+
   // parameter type for function signatures
   on toZigParamType(ctx): ZigContext -> String =
     this needsZigPointerFor,
@@ -132,6 +140,7 @@ IrLiteral toZigLiteral -> String = [
   ^ | kind
     | IrLiteralKind.Unit => "{}"
     | IrLiteralKind.Bool | IrLiteralKind.Int | IrLiteralKind.Double | IrLiteralKind.Char | IrLiteralKind.String => lexeme
+    | IrLiteralKind.Null => "null"
     | IrLiteralKind.Float => lexeme endsWith: "f", ifTrue: [lexeme dropLast: 1] ifFalse: [lexeme]
     | IrLiteralKind.RawString => [
         rawContent = (lexeme drop: 3) dropLast: 3
@@ -324,10 +333,12 @@ IrCall boolBranchToZigStatement(ctx): ZigContext scope: ZigScope returnType: IrT
 ]
 
 // a call whose value is discarded
+
 IrCall callAsStatement(ctx): ZigContext scope: ZigScope -> String = [
   isVoid = this typeRef isZigUnitType
   exprStr = this toZigExpr: ctx :scope
-  ^ isVoid ifTrue: [exprStr + ";"] ifFalse: ["_ = " + exprStr + ";"]
+  suffix = (exprStr trim endsWith: "}") ifTrue: [""] ifFalse: [";"]
+  ^ isVoid ifTrue: [exprStr + suffix] ifFalse: ["_ = " + exprStr + ";"]
 ]
 
 // any other expression whose value is discarded
@@ -338,7 +349,8 @@ IrExpr valueAsStatement(ctx): ZigContext scope: ZigScope -> String = [
   isLiteralUnit ifTrue: [""] ifFalse: [
     isVoid = this typeRef isZigUnitType
     exprStr = this toZigExpr: ctx :scope
-    isVoid ifTrue: [exprStr + ";"] ifFalse: ["_ = " + exprStr + ";"]
+    suffix = (exprStr trim endsWith: "}") ifTrue: [""] ifFalse: [";"]
+    isVoid ifTrue: [exprStr + suffix] ifFalse: ["_ = " + exprStr + ";"]
   ]
 ]
 
@@ -673,29 +685,60 @@ IrCall toZigTryExpr(ctx): ZigContext scope: ZigScope -> String = [
   input = args first
   inputType = input typeRef
   hasErrors = inputType errors isNotEmpty
+  isNullable = inputType nullable
   msgNameLocal = this msgNameOrEmpty
   isOrPanic = (msgNameLocal == "orPANIC") || (msgNameLocal == "unpackOrPANIC")
   outputType = typeRef
   resultName = "__tryResult" uniqueName: scope locals
   callStr = input toZigExpr: ctx :scope
   label = "__niva_try" uniqueName: scope locals
+
+  // errors from try must return as the enclosing function returns
+  enclosingMaybe = scope zigReturnTypeOrNull
+  enclosingType = enclosingMaybe orElse: typeRef
+
+  hasValue = hasErrors && (inputType isZigUnitErrorValue not)
+  errBase = | hasErrors
+    | true => inputType isZigUnitErrorValue
+        ifTrue: [resultName]
+        ifFalse: ["(" + resultName + ").err"]
+    |=> resultName
+  nullBase = hasErrors ifTrue: ["(" + resultName + ").value"] ifFalse: [resultName]
   ^ | true
-    | hasErrors not => input toZigExpr: ctx :scope
+    | (hasErrors not) && (isNullable not) => input toZigExpr: ctx :scope
     |=> [
         sb = StringBuilder new
         sb appendLine: (label + ": {")
         sb appendIndent: 1 line: ("const " + resultName + " = " + callStr + ";")
-        isOrPanic ifTrue: [
-            sb appendIndent: 1 line: ("if ((" + resultName + ").err != null) {")
-            sb appendIndent: 2 line: "@panic(\"try failed\");"
+        hasErrors ifTrue: [
+            isOrPanic ifTrue: [
+                sb appendIndent: 1 line: ("if (" + errBase + " != null) {")
+                sb appendIndent: 2 line: "@panic(\"try failed\");"
+                sb appendIndent: 1 line: "}"
+              ] ifFalse: [
+                | inputType isZigUnitErrorValue
+                | true => [
+                    sb appendIndent: 1 line: ("if (" + resultName + ") |__tryErr| {")
+                    sb appendIndent: 2 line: (enclosingType zigErrorReturn: "__tryErr" :ctx)
+                    sb appendIndent: 1 line: "}"
+                  ]
+                |=> [
+                    sb appendIndent: 1 line: ("if ((" + resultName + ").err) |__tryErr| {")
+                    sb appendIndent: 2 line: (enclosingType zigErrorReturn: "__tryErr" :ctx)
+                    sb appendIndent: 1 line: "}"
+                  ]
+              ]
+          ] ifFalse: []
+        isNullable ifTrue: [
+            sb appendIndent: 1 line: ("if (" + nullBase + " == null) {")
+            sb appendIndent: 2 line: "@panic(\"try on null\");"
             sb appendIndent: 1 line: "}"
-          ] ifFalse: [
-            sb appendIndent: 1 line: ("if ((" + resultName + ").err) |__tryErr| {")
-            sb appendIndent: 2 line: (inputType zigErrorReturn: "__tryErr" :ctx)
-            sb appendIndent: 1 line: "}"
-          ]
-        valueStr = inputType isZigUnitType ifTrue: ["{}"] ifFalse: ["(" + resultName + ").value"]
-        sb appendIndent: 1 line: ("break :" + label + " " + valueStr + ";")
+          ] ifFalse: []
+        valueBase = hasValue ifTrue: ["(" + resultName + ").value"] ifFalse: [resultName]
+        valueStr = isNullable ifTrue: ["(" + valueBase + ").?"] ifFalse: [valueBase]
+        | typeRef isZigUnitType
+        | true => sb appendIndent: 1 line: ("break :" + label + ";")
+        |=> sb appendIndent: 1 line: ("break :" + label + " " + valueStr + ";")
         sb appendLine: "}"
         sb toString
       ]
@@ -988,12 +1031,56 @@ IrMatchExpr matchToZigValueExpr(ctx): ZigContext scope: ZigScope retType: IrType
         sb appendIndent: 1 line: "}"
         label + ": {\n" + (sb toString) + "}"
       ]
+    | IrMatchKind.ByValue => [
+        label = "__niva_match" uniqueName: scope locals
+        innerScope = scope copy
+        subjectMaybe = subject
+        subjectVarName = | subjectMaybe
+          | IrVarRef => subjectMaybe name
+          |=> ""
+        isLocalSubject = (subjectVarName != "") && (innerScope locals contains: subjectVarName)
+        mut subjectNameMaybe::String? = null
+        isLocalSubject ifFalse: [
+            subjectNameMaybe <- ("__matchSubject" uniqueName: innerScope locals)
+          ]
+        sb = StringBuilder new
+        isLocalSubject ifFalse: [
+            tempName = subjectNameMaybe orElse: ""
+            subjectStr = subject toZigValueExpr: ctx scope: innerScope
+            sb appendIndent: 1 line: ("const " + tempName + " = " + subjectStr + ";")
+          ]
+        mut subjectForEmit::String? = subjectNameMaybe
+        isLocalSubject ifTrue: [subjectForEmit <- subjectVarName]
+        ctx emitValueMatch: this sb: sb indent: 1 returnType: retType scope: innerScope
+          label: label subjectName: subjectForEmit
+        label + ": {\n" + (sb toString) + "}"
+      ]
     |=> TO DO: "zig backend does not support this match kind yet"
 ]
 
 // enum and value matches compare the subject against each case value
-ZigContext emitValueMatchStatement(matchExpr): IrMatchExpr sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope -> Unit = [
-  subjectStr = matchExpr subject toZigValueExpr: this :scope
+IrExpr isZigNullLiteral -> Bool =
+  | this
+  | IrLiteralExpr => literal kind == IrLiteralKind.Null
+  |=> false
+
+ZigContext emitValueMatchStatement(matchExpr): IrMatchExpr sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope -> Unit =
+  this emitValueMatch: matchExpr :sb :indent :returnType :scope label: null subjectName: null
+
+// value match as a plain if chain
+// label null means statement mode where a branch value is a statement
+// subjectName overrides the subject text after a temp binding
+ZigContext emitValueMatch(matchExpr): IrMatchExpr sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope label: String? subjectName: String? -> Unit = [
+  subjectMaybe = matchExpr subject
+  boundName = subjectName orElse: ""
+  subjectStr = (boundName == "") ifTrue: [subjectMaybe toZigValueExpr: this :scope] ifFalse: [boundName]
+  hasNullCase = matchExpr cases any: [c -> c condition isZigNullLiteral]
+  subjectLocalNameMaybe::String? = | subjectMaybe
+    | IrVarRef => (scope locals contains: subjectMaybe name) ifTrue: [subjectMaybe name] ifFalse: [null]
+    |=> null
+  subjectLocal = | subjectLocalNameMaybe
+    | null => ""
+    |=> subjectLocalNameMaybe
   elseBranchMaybe = matchExpr elseBranch
   hasElse = elseBranchMaybe != null
   casesCount = matchExpr cases count
@@ -1015,7 +1102,19 @@ ZigContext emitValueMatchStatement(matchExpr): IrMatchExpr sb: StringBuilder ind
     resultMaybe = c body result
     | resultMaybe
     | null => []
-    |=> this emitResult: resultMaybe sb: sb indent: (indent + 1) retType: returnType scope: caseScope
+    |=> [
+        labelLocal = label
+        | labelLocal
+        | null => this emitResult: resultMaybe sb: sb indent: (indent + 1) retType: returnType scope: caseScope
+        |=> [
+            returnType isZigUnitType ifTrue: [
+              this emitResult: resultMaybe sb: sb indent: (indent + 1) retType: returnType scope: caseScope
+            ] ifFalse: [
+              valueStr = resultMaybe zigCoercedValueTo: this scope: caseScope targetType: returnType
+              sb appendIndent: (indent + 1) line: ("break :" + labelLocal + " " + valueStr + ";")
+            ]
+          ]
+      ]
     (isLast && (hasElse not)) ifTrue: [
       sb appendIndent: indent line: "} else {"
       sb appendIndent: (indent + 1) line: "@panic(\"unmatched value\");"
@@ -1025,11 +1124,27 @@ ZigContext emitValueMatchStatement(matchExpr): IrMatchExpr sb: StringBuilder ind
   elseBranchMaybe ifNotNull: [elseBlock ->
     sb appendIndent: indent line: "} else {"
     elseScope = scope copy
+    (subjectLocal != "") ifTrue: [
+      hasNullCase ifTrue: [elseScope narrowedNames at: subjectLocal put: ("(" + subjectLocal + ").?")]
+      ()
+    ]
     elseBlock blockToZigStatements: this scope: elseScope sb: sb indent: (indent + 1) returnType: returnType
     elseResultMaybe = elseBlock result
     | elseResultMaybe
     | null => []
-    |=> this emitResult: elseResultMaybe sb: sb indent: (indent + 1) retType: returnType scope: elseScope
+    |=> [
+        labelLocal = label
+        | labelLocal
+        | null => this emitResult: elseResultMaybe sb: sb indent: (indent + 1) retType: returnType scope: elseScope
+        |=> [
+            returnType isZigUnitType ifTrue: [
+              this emitResult: elseResultMaybe sb: sb indent: (indent + 1) retType: returnType scope: elseScope
+            ] ifFalse: [
+              valueStr = elseResultMaybe zigCoercedValueTo: this scope: elseScope targetType: returnType
+              sb appendIndent: (indent + 1) line: ("break :" + labelLocal + " " + valueStr + ";")
+            ]
+          ]
+      ]
     sb appendIndent: indent line: "}"
   ]
 ]
@@ -1040,8 +1155,26 @@ ZigContext emitValueMatchStatement(matchExpr): IrMatchExpr sb: StringBuilder ind
 ZigContext emitGenericErrorMatch(matchExpr): IrMatchExpr sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope label: String? -> Unit = [
   callStr = matchExpr subject toZigExpr: this :scope
   resultName = "__matchCall" uniqueName: scope locals
+  subjectType = matchExpr subject typeRef
+  hasValueSlot = (subjectType isZigUnitErrorValue not)
   sb appendIndent: indent line: ("const " + resultName + " = " + callStr + ";")
-  sb appendIndent: indent line: ("if ((" + resultName + ").err) |__matchErr| {")
+  aliasForUse = matchExpr matchAliasOrIt
+  mut unitUsesAlias::Bool = false
+  (matchExpr cases isNotEmpty) ifTrue: [
+      firstCase::IrMatchCase = matchExpr cases first
+      caseUsed::mut Set(String) = #()!
+      firstCase body collectUsedNamesInto: caseUsed
+      unitUsesAlias <- (caseUsed contains: aliasForUse)
+    ] ifFalse: []
+  | hasValueSlot
+  | true => sb appendIndent: indent line: ("if ((" + resultName + ").err) |__matchErr| {")
+  |=> [
+      unitUsesAlias ifTrue: [
+          sb appendIndent: indent line: ("if (" + resultName + ") |__matchErr| {")
+        ] ifFalse: [
+          sb appendIndent: indent line: ("if (" + resultName + " != null) {")
+        ]
+    ]
   (matchExpr cases isEmpty) ifTrue: [
     TO DO: "zig backend: generic error match without an error case"
   ]
@@ -1050,9 +1183,10 @@ ZigContext emitGenericErrorMatch(matchExpr): IrMatchExpr sb: StringBuilder inden
   alias = matchExpr matchAliasOrIt
   usedNames::mut Set(String) = #()!
   errCase body collectUsedNamesInto: usedNames
-  (usedNames contains: alias) ifTrue: [
+  usesAlias = usedNames contains: alias
+  usesAlias ifTrue: [
     caseScope narrowedNames at: alias put: "__matchErr"
-  ]
+  ] ifFalse: []
   errCase body blockToZigStatements: this scope: caseScope sb: sb indent: (indent + 1) returnType: returnType
   resultMaybe = errCase body result
   | resultMaybe
@@ -1079,7 +1213,7 @@ ZigContext emitGenericErrorMatch(matchExpr): IrMatchExpr sb: StringBuilder inden
       | null => []
       |=> [
           valueStr = returnType isZigUnitType ifTrue: ["{}"] ifFalse: [
-            (matchExpr subjectIsUnit) ifTrue: ["{}"] ifFalse: ["(" + resultName + ").value"]
+            hasValueSlot ifTrue: ["(" + resultName + ").value"] ifFalse: ["{}"]
           ]
           sb appendIndent: indent line: ("break :" + labelLocal + " " + valueStr + ";")
         ]
@@ -1089,7 +1223,7 @@ ZigContext emitGenericErrorMatch(matchExpr): IrMatchExpr sb: StringBuilder inden
       elseScope = scope copy
       elseUsedNames::mut Set(String) = #()!
       elseBranchMaybe collectUsedNamesInto: elseUsedNames
-      ((matchExpr subjectIsUnit not) && (elseUsedNames contains: alias)) ifTrue: [
+      (hasValueSlot && (elseUsedNames contains: alias)) ifTrue: [
         valueName = "__matchValue" uniqueName: elseScope locals
         sb appendIndent: (indent + 1) line: ("const " + valueName + " = (" + resultName + ").value;")
         elseScope locals add: alias
@@ -1126,9 +1260,14 @@ ZigContext emitErrorMatch(matchExpr): IrMatchExpr sb: StringBuilder indent: Int 
 // a match over the error slot of a call, label null means statement mode
 ZigContext emitDomainErrorMatch(matchExpr): IrMatchExpr sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope label: String? -> Unit = [
   callStr = matchExpr subject toZigExpr: this :scope
+  hasValueSlot = (matchExpr subject typeRef isZigUnitErrorValue not)
   resultName = "__matchCall" uniqueName: scope locals
   sb appendIndent: indent line: ("const " + resultName + " = " + callStr + ";")
-  sb appendIndent: indent line: ("if ((" + resultName + ").err) |__matchErr| {")
+  hasValueSlot ifTrue: [
+      sb appendIndent: indent line: ("if ((" + resultName + ").err) |__matchErr| {")
+    ] ifFalse: [
+      sb appendIndent: indent line: ("if (" + resultName + ") |__matchErr| {")
+    ]
   sb appendIndent: (indent + 1) line: "switch ((__matchErr).*) {"
   matchExpr cases forEach: [c ->
     assertedMaybe = c assertedTypeRef
@@ -1200,7 +1339,7 @@ ZigContext emitDomainErrorMatch(matchExpr): IrMatchExpr sb: StringBuilder indent
       | null => []
       |=> [
           valueStr = returnType isZigUnitType ifTrue: ["{}"] ifFalse: [
-            matchExpr subjectIsUnit ifTrue: ["{}"] ifFalse: ["(" + resultName + ").value"]
+            hasValueSlot ifTrue: ["(" + resultName + ").value"] ifFalse: ["{}"]
           ]
           sb appendIndent: indent line: ("break :" + labelLocal + " " + valueStr + ";")
         ]
@@ -1211,7 +1350,7 @@ ZigContext emitDomainErrorMatch(matchExpr): IrMatchExpr sb: StringBuilder indent
       alias = matchExpr matchAliasOrIt
       usedNames::mut Set(String) = #()!
       elseBranchMaybe collectUsedNamesInto: usedNames
-      ((matchExpr subjectIsUnit not) && (usedNames contains: alias)) ifTrue: [
+      (hasValueSlot && (usedNames contains: alias)) ifTrue: [
         valueName = "__matchValue" uniqueName: elseScope locals
         sb appendIndent: (indent + 1) line: ("const " + valueName + " = (" + resultName + ").value;")
         elseScope locals add: alias
@@ -1266,7 +1405,11 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
           isCallValue = | valueLocal
             | IrCall => true
             |=> false
-          isPropagatingLet = (typeRef errors isNotEmpty) && isCallValue
+          callType = valueLocal typeRef
+          isNotTry = | valueLocal
+            | IrCall => (valueLocal isZigTryCall not)
+            |=> true
+          isPropagatingLet = (callType errors isNotEmpty) && isCallValue && isNotTry
           isPropagatingLet ifTrue: [
               (targetIsMutCell) ifTrue: [
                 TO DO: "zig backend: error result in a mut cell is not supported"
@@ -1274,16 +1417,24 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
               callStr = valueLocal toZigExpr: ctx :scope
               resultName = "__letResult" uniqueName: scope locals
               sb appendIndent: indent line: ("const " + resultName + " = " + callStr + ";")
-              sb appendIndent: indent line: ("if ((" + resultName + ").err) |__letErr| {")
-              sb appendIndent: (indent + 1) line: (returnType zigErrorReturn: "__letErr" :ctx)
-              sb appendIndent: indent line: "}"
-              (typeRef isZigUnitType) ifFalse: [
+              | callType isZigUnitErrorValue
+              | true => [
+                  sb appendIndent: indent line: ("if (" + resultName + ") |__letErr| {")
+                  sb appendIndent: (indent + 1) line: (returnType zigErrorReturn: "__letErr" :ctx)
+                  sb appendIndent: indent line: "}"
+                ]
+              |=> [
+                  sb appendIndent: indent line: ("if ((" + resultName + ").err) |__letErr| {")
+                  sb appendIndent: (indent + 1) line: (returnType zigErrorReturn: "__letErr" :ctx)
+                  sb appendIndent: indent line: "}"
+                ]
+              (callType isZigUnitErrorValue) ifFalse: [
                   valueStr = "(" + resultName + ").value"
                   typeStr = typeRef toZigType: ctx
                   sb appendIndent: indent line: (keyword + " " + goName + ": " + typeStr + " = " + valueStr + ";")
                 ]
               isUsed ifFalse: [
-                (typeRef isZigUnitType) ifFalse: [
+                (callType isZigUnitErrorValue) ifFalse: [
                   sb appendIndent: indent line: ("_ = " + goName + ";")
                 ]
               ]
@@ -1353,22 +1504,32 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
         TO DO: "zig backend: assignment to non mut var " + name
       ]
       valueExpr = value
-      localTypeMaybe = scope localTypes at: name
-      localType = localTypeMaybe orElse: valueExpr typeRef
       isCallValue = | valueExpr
         | IrCall => true
         |=> false
-      isPropagatingSet = (localType errors isNotEmpty) && isCallValue
+      callType = valueExpr typeRef
+      isNotTry = | valueExpr
+        | IrCall => (valueExpr isZigTryCall not)
+        |=> true
+      isPropagatingSet = (callType errors isNotEmpty) && isCallValue && isNotTry
       isPropagatingSet ifTrue: [
           callStr = valueExpr toZigExpr: ctx :scope
           resultName = "__setResult" uniqueName: scope locals
           sb appendIndent: indent line: ("const " + resultName + " = " + callStr + ";")
-          sb appendIndent: indent line: ("if ((" + resultName + ").err) |__setErr| {")
-          sb appendIndent: (indent + 1) line: (returnType zigErrorReturn: "__setErr" :ctx)
-          sb appendIndent: indent line: "}"
+          | callType isZigUnitErrorValue
+          | true => [
+              sb appendIndent: indent line: ("if (" + resultName + ") |__setErr| {")
+              sb appendIndent: (indent + 1) line: (returnType zigErrorReturn: "__setErr" :ctx)
+              sb appendIndent: indent line: "}"
+            ]
+          |=> [
+              sb appendIndent: indent line: ("if ((" + resultName + ").err) |__setErr| {")
+              sb appendIndent: (indent + 1) line: (returnType zigErrorReturn: "__setErr" :ctx)
+              sb appendIndent: indent line: "}"
+            ]
           targetLocalType = scope localTypes at: name
           targetType = targetLocalType orElse: valueExpr typeRef
-          (targetType isZigUnitType) ifFalse: [
+          (callType isZigUnitErrorValue) ifFalse: [
             sb appendIndent: indent line: (goName + " = (" + resultName + ").value;")
           ]
           ()
@@ -1463,11 +1624,9 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
       | true => [
           | exprLocal
           | null => [
-              returnType isZigUnitType
-                ifTrue: [sb appendIndent: indent line: "return null;"]
-                ifFalse: [
-                  sb appendIndent: indent line: "return .{ .value = undefined, .err = null };"
-                ]
+              | returnType isZigUnitErrorValue
+              | true => sb appendIndent: indent line: "return null;"
+              |=> sb appendIndent: indent line: "return .{ .value = {}, .err = null };"
             ]
           |=> [
               isPropagating = | exprLocal
@@ -1481,12 +1640,14 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
                   sb appendIndent: indent line: ("if ((" + resultName + ").err) |__returnErr| {")
                   sb appendIndent: (indent + 1) line: (returnType zigErrorReturn: "__returnErr" :ctx)
                   sb appendIndent: indent line: "}"
-                  | returnType isZigUnitType
+                  | returnType isZigUnitErrorValue
                   | true => sb appendIndent: indent line: "return null;"
                   |=> sb appendIndent: indent line: ("return .{ .value = (" + resultName + ").value, .err = null };")
                 ]
               |=> [
-                  valueStr = exprLocal zigCoercedValueTo: ctx :scope targetType: returnType
+                  valueStr = returnType isZigUnitType
+                    ifTrue: ["{}"]
+                    ifFalse: [exprLocal zigCoercedValueTo: ctx :scope targetType: returnType]
                   sb appendIndent: indent line:
                     ("return .{ .value = " + valueStr + ", .err = null };")
                 ]
@@ -1563,7 +1724,11 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
             (typeId == "core_Error") ifTrue: [
               TO DO: "zig backend does not support generic error throws yet"
             ] ifFalse: [
-              ctx zigTypeNameFor: (throwExpr ref typeId) + "{}"
+              branchValue = (ctx zigTypeNameFor: (throwExpr ref typeId)) + "{}"
+              (typeId == domainId) ifTrue: [branchValue] ifFalse: [
+                branchName = ctx zigTypeNameFor: (throwExpr ref typeId)
+                domainName + "{ ." + branchName + " = " + branchValue + " }"
+              ]
             ]
           ]
         |=> [
