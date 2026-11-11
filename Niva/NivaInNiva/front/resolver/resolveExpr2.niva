@@ -1090,7 +1090,8 @@ Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: N
     bindingTypeInfo = valueIsTry
       ifTrue: [TypeInfo t: typedExpr typeInfo t isMut: typedExpr typeInfo isMut listOfErrors: {}]
       ifFalse: [varTypeInfo]
-    c defineVar: name withType: bindingTypeInfo
+    declarationErrors = c defineVar: name withType: bindingTypeInfo tok: this token isMut: this isMut
+    declarationErrors forEach: [db addErrorMessage: it]
 
     isVarUsed = c currentBlockRefNames contains: name
 
@@ -1114,6 +1115,21 @@ Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: N
                   | null => AssignKind.TO_LOCAL_MUT
                   |=>       AssignKind.TO_THIS_FIELD
               ]
+
+      | kind
+      | AssignKind.TO_THIS_FIELD => ()
+      |=> [
+          targetMaybe = c lookupForVar: name
+          | targetMaybe
+          | null => ()
+          |=> [
+              mutable = c isVarMutable: name
+              mutable ifFalse: [
+                db addErrorFromTok: this token withMsg: "Variable $name is immutable, can't assign with `<-`"
+              ]
+              ()
+            ]
+        ]
 
     AssignT :token typeInfo: db dtc unit toTypeInfoDefault :name value: (value toTypedExprFromDb2: db withContext: c) :kind
   ]
@@ -1139,7 +1155,9 @@ Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: N
         db addErrorMessage: (LazyError tok: token msg: errMsg)
       ]
       |=> [
-        c defineVar: binding localName withType: field typeT toTypeInfoDefault
+        destructureErrors = c defineVar: binding localName withType: field typeT toTypeInfoDefault
+        destructureErrors forEach: [db addErrorMessage: it]
+        ()
       ]
     ]
 

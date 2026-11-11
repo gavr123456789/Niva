@@ -50,6 +50,31 @@ Test duplicateMethodErrorAtDuplicate = [
   Assert that: (error tok end) equals: 11
 ]
 
+Test duplicateVarErrorAtBothDeclarations = [
+  source = "ready = true\nready = false"
+
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 2
+
+  first = errors first
+  second = errors at: 1
+  Assert that: (first tok line) equals: 2
+  Assert that: (second tok line) equals: 1
+  Assert that: (first msg) equals: (second msg)
+]
+
+Test immutableLocalAssignError = [
+  source = "year = 2026\nyear <- year + 1"
+
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  error = errors first
+  Assert that: (error tok line) equals: 2
+  Assert that: (error msg) equals: "Variable year is immutable, can't assign with `<-`"
+]
+
 Test errorEffectsMismatch = [
   fileMain = """
     Unit sas -> Int = [
