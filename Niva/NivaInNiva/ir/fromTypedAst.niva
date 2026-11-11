@@ -530,7 +530,8 @@ CodeBlockT toIrLambdaExpr(db): TyperDB currentPkg: String typeFieldsById: Map(St
           | lambdaType
           | FuntionT => [
               lambdaType fields map: [f ->
-                argName = f name == "" ifTrue: ["it"] ifFalse: [f name]
+                fieldName = f name
+                argName = (fieldName isEmpty || (fieldName == "__unnamed")) ifTrue: ["it"] ifFalse: [fieldName]
                 IrArg name: argName typeRef: (f typeT toIrType-immut-no-errors) needsGoPointer: false
               ]
             ]
