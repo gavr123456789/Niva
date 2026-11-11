@@ -78,9 +78,25 @@ constructor ZigRuntimeSources coreSource -> String = """
       };
   }
 
+  // only values without pointers can live in atomic gc memory
+  fn isPointerFree(comptime T: type) bool {
+      if (isScalar(T) or T == void) return true;
+      return switch (@typeInfo(T)) {
+          .@"enum" => true,
+          .array => |info| isPointerFree(info.child),
+          .@"struct" => |info| blk: {
+              inline for (info.field_types) |FieldType| {
+                  if (!isPointerFree(FieldType)) break :blk false;
+              }
+              break :blk true;
+          },
+          else => false,
+      };
+  }
+
   // buffers of scalar values use atomic gc memory
   fn elemAlloc(comptime T: type) std.mem.Allocator {
-      return if (isScalar(T)) allocAtomic else alloc;
+      return if (isPointerFree(T)) allocAtomic else alloc;
   }
 
   // strings are plain byte buffers so they use atomic gc memory
@@ -196,77 +212,221 @@ constructor ZigRuntimeSources coreSource -> String = """
       return .{ .value = {}, .err = msg };
   }
 
-  pub fn Any__echo(comptime T: type, o: T) T {
-      switch (T) {
-          i64 => printInt(o),
-          f64 => printDouble(o),
-          f32 => {
-              var buf: [32]u8 = undefined;
-              const s = formatFloat(f32, &buf, o);
-              stdout_writer.interface.writeAll(s) catch {};
-          },
-          bool => printBool(o),
-          []const u8 => printStr(o),
-          u21 => printChar(o),
-          void => {},
-          comptime_int => Any__echo(i64, @as(i64, o)),
-          comptime_float => Any__echo(f64, @as(f64, o)),
-          else => @compileError("echo is not supported for this type yet"),
+  // a mutable byte builder backed by gc memory
+  pub const StringBuilder = struct {
+      chars: std.ArrayList(u8),
+      units: i64,
+  };
+
+  pub fn StringBuilder__new() *StringBuilder {
+      const p = alloc.create(StringBuilder) catch @panic("out of memory");
+      p.* = .{ .chars = std.ArrayList(u8).empty, .units = 0 };
+      return p;
+  }
+
+  fn utf16Units(s: []const u8) i64 {
+      var n: i64 = 0;
+      var i: usize = 0;
+      while (i < s.len) {
+          const l = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+          n += if (l > 2) @as(i64, 2) else @as(i64, 1);
+          i += l;
       }
-      newline();
-      return o;
+      return n;
+  }
+
+  pub fn StringBuilder__append(s: *StringBuilder, value: []const u8) *StringBuilder {
+      s.chars.appendSlice(strAlloc(), value) catch @panic("out of memory");
+      s.units += utf16Units(value);
+      return s;
+  }
+
+  pub fn StringBuilder__appendLine(s: *StringBuilder, value: []const u8) *StringBuilder {
+      _ = StringBuilder__append(s, value);
+      s.chars.append(strAlloc(), '\n') catch @panic("out of memory");
+      s.units += 1;
+      return s;
+  }
+
+  pub fn StringBuilder__count(s: *StringBuilder) i64 {
+      return s.units;
+  }
+
+  pub fn StringBuilder__clear(s: *StringBuilder) *StringBuilder {
+      s.chars.clearRetainingCapacity();
+      s.units = 0;
+      return s;
+  }
+
+  pub fn StringBuilder__toString(s: *StringBuilder) []const u8 {
+      return s.chars.items;
+  }
+
+  pub fn StringBuilder__trim(s: *StringBuilder) []const u8 {
+      return std.mem.trim(u8, s.chars.items, " \t\r\n");
+  }
+
+  pub fn StringBuilder__mut_append(s: *StringBuilder, value: []const u8) *StringBuilder {
+      return StringBuilder__append(s, value);
+  }
+
+  pub fn StringBuilder__mut_appendLine(s: *StringBuilder, value: []const u8) *StringBuilder {
+      return StringBuilder__appendLine(s, value);
+  }
+
+  // one text form for values used by echo and toString
+  fn toStringValue(value: anytype, comptime nested: bool) []const u8 {
+    const T = @TypeOf(value);
+    if (T == []const u8) {
+      if (nested) {
+        const copy = strAlloc().alloc(u8, value.len + 2) catch @panic("out of memory");
+        copy[0] = '"';
+        @memcpy(copy[1..value.len + 1], value);
+        copy[value.len + 1] = '"';
+        return copy;
+      }
+      return value;
+    }
+    if (T == *StringBuilder) return value.chars.items;
+    if (T == u21) {
+      var buf: [4]u8 = undefined;
+      const n = std.unicode.utf8Encode(value, &buf) catch 0;
+      const copy = strAlloc().alloc(u8, n) catch @panic("out of memory");
+      @memcpy(copy, buf[0..n]);
+      return copy;
+    }
+    const info = @typeInfo(T);
+    switch (info) {
+      .int, .comptime_int => return std.fmt.allocPrint(strAlloc(), "{d}", .{value}) catch @panic("out of memory"),
+      .float, .comptime_float => {
+        var buf: [64]u8 = undefined;
+        const text = if (T == f32)
+          formatFloat(f32, &buf, value)
+        else
+          formatFloat(f64, &buf, @as(f64, @floatCast(value)));
+        const copy = strAlloc().alloc(u8, text.len) catch @panic("out of memory");
+        @memcpy(copy, text);
+        return copy;
+      },
+      .bool => return if (value) "true" else "false",
+      .void => return "",
+      .optional => {
+        if (value) |inner| return toStringValue(inner, nested);
+        return "null";
+      },
+      .pointer => |ptr| {
+        if (ptr.size == .slice) {
+          var out = std.ArrayList(u8).empty;
+          out.appendSlice(strAlloc(), "{") catch @panic("out of memory");
+          for (value, 0..) |item, i| {
+            if (i > 0) out.appendSlice(strAlloc(), ", ") catch @panic("out of memory");
+            out.appendSlice(strAlloc(), toStringValue(item, true)) catch @panic("out of memory");
+          }
+          out.appendSlice(strAlloc(), "}") catch @panic("out of memory");
+          return out.toOwnedSlice(strAlloc()) catch @panic("out of memory");
+        }
+        if (ptr.size == .one) return toStringValue(value.*, nested);
+        return @typeName(T);
+      },
+      .@"enum" => return @tagName(value),
+      .@"struct" => |struct_info| {
+        if (comptime std.mem.startsWith(u8, @typeName(T), "array_list.Aligned(")) {
+          var out = std.ArrayList(u8).empty;
+          out.appendSlice(strAlloc(), "{") catch @panic("out of memory");
+          for (value.items, 0..) |item, i| {
+            if (i > 0) out.appendSlice(strAlloc(), ", ") catch @panic("out of memory");
+            out.appendSlice(strAlloc(), toStringValue(item, true)) catch @panic("out of memory");
+          }
+          out.appendSlice(strAlloc(), "}") catch @panic("out of memory");
+          return out.toOwnedSlice(strAlloc()) catch @panic("out of memory");
+        }
+        if (comptime std.mem.startsWith(u8, @typeName(T), "hash_map.Custom(")) {
+          var out = std.ArrayList(u8).empty;
+          const isMap = @FieldType(T.KV, "value") != void;
+          if (isMap) {
+            out.appendSlice(strAlloc(), "#{") catch @panic("out of memory");
+          } else {
+            out.appendSlice(strAlloc(), "#(") catch @panic("out of memory");
+          }
+          var it = value.iterator();
+          var count: usize = 0;
+          while (it.next()) |entry| {
+            if (count > 0) out.appendSlice(strAlloc(), ", ") catch @panic("out of memory");
+            out.appendSlice(strAlloc(), toStringValue(entry.key_ptr.*, true)) catch @panic("out of memory");
+            if (isMap) {
+              out.appendSlice(strAlloc(), ": ") catch @panic("out of memory");
+              out.appendSlice(strAlloc(), toStringValue(entry.value_ptr.*, true)) catch @panic("out of memory");
+            }
+            count += 1;
+          }
+          if (isMap) {
+            out.appendSlice(strAlloc(), "}") catch @panic("out of memory");
+          } else {
+            out.appendSlice(strAlloc(), ")") catch @panic("out of memory");
+          }
+          return out.toOwnedSlice(strAlloc()) catch @panic("out of memory");
+        }
+        var out = std.ArrayList(u8).empty;
+        out.appendSlice(strAlloc(), shortTypeName(T)) catch @panic("out of memory");
+        out.appendSlice(strAlloc(), " {") catch @panic("out of memory");
+        var first = true;
+        inline for (struct_info.field_names, struct_info.field_types) |name, FieldType| {
+          if (FieldType != void) {
+            if (first) {
+              out.appendSlice(strAlloc(), " ") catch @panic("out of memory");
+            } else {
+              out.appendSlice(strAlloc(), ", ") catch @panic("out of memory");
+            }
+            out.appendSlice(strAlloc(), name) catch @panic("out of memory");
+            out.appendSlice(strAlloc(), ": ") catch @panic("out of memory");
+            out.appendSlice(strAlloc(), toStringValue(@field(value, name), true)) catch @panic("out of memory");
+            first = false;
+          }
+        }
+        out.appendSlice(strAlloc(), " }") catch @panic("out of memory");
+        return out.toOwnedSlice(strAlloc()) catch @panic("out of memory");
+      },
+      .@"union" => {
+        switch (value) {
+          inline else => |payload, tag| {
+            if (@TypeOf(payload) == void) return @tagName(tag);
+            const payloadType = @TypeOf(payload);
+            if (comptime @typeInfo(payloadType) == .@"struct") {
+              return toStringValue(payload, nested);
+            }
+            return std.fmt.allocPrint(strAlloc(), "{s} {s}", .{@tagName(tag), toStringValue(payload, true)}) catch @panic("out of memory");
+          },
+        }
+      },
+      else => return @typeName(T),
+    }
+  }
+
+  fn shortTypeName(comptime T: type) []const u8 {
+    const full = @typeName(T);
+    const pos = std.mem.lastIndexOfScalar(u8, full, '.');
+    const leaf = if (pos) |i| full[i + 1..] else full;
+    if (std.mem.startsWith(u8, leaf, "niva_")) {
+      const rest = leaf["niva_".len..];
+      const split = std.mem.indexOfScalar(u8, rest, '_');
+      if (split) |i| return rest[i + 1..];
+      return rest;
+    }
+    return leaf;
+  }
+
+  pub fn Any__echo(comptime T: type, o: T) T {
+    printStr(Any__toString(o));
+    newline();
+    return o;
   }
 
   pub fn Any__echonl(o: anytype) void {
-      const T = @TypeOf(o);
-      switch (T) {
-          i64 => printInt(o),
-          f64 => printDouble(o),
-          f32 => {
-              var buf: [32]u8 = undefined;
-              const s = formatFloat(f32, &buf, o);
-              stdout_writer.interface.writeAll(s) catch {};
-          },
-          bool => printBool(o),
-          []const u8 => printStr(o),
-          u21 => printChar(o),
-          void => {},
-          comptime_int => Any__echonl(@as(i64, o)),
-          comptime_float => Any__echonl(@as(f64, o)),
-          else => @compileError("echonl is not supported for this type yet"),
-      }
+    printStr(Any__toString(o));
   }
 
   pub fn Any__toString(o: anytype) []const u8 {
-      const T = @TypeOf(o);
-      switch (T) {
-          i64 => return std.fmt.allocPrint(strAlloc(), "{d}", .{o}) catch @panic("out of memory"),
-          f64 => return std.fmt.allocPrint(strAlloc(), "{d}", .{o}) catch @panic("out of memory"),
-          f32 => {
-              var buf: [32]u8 = undefined;
-              const s = formatFloat(f32, &buf, o);
-              const copy = strAlloc().alloc(u8, s.len) catch @panic("out of memory");
-              @memcpy(copy, s);
-              return copy;
-          },
-          bool => return if (o) "true" else "false",
-          []const u8 => return o,
-          u21 => {
-              const buf = strAlloc().alloc(u8, 4) catch @panic("out of memory");
-              const n = std.unicode.utf8Encode(o, buf) catch @panic("bad code point");
-              return buf[0..n];
-          },
-          void => return "",
-          comptime_int => return Any__toString(@as(i64, o)),
-          comptime_float => {
-              var buf: [32]u8 = undefined;
-              const s = formatFloat(f64, &buf, @as(f64, o));
-              const copy = strAlloc().alloc(u8, s.len) catch @panic("out of memory");
-              @memcpy(copy, s);
-              return copy;
-          },
-          else => @compileError("toString is not supported for this type yet"),
-      }
+    return toStringValue(o, false);
   }
 
   pub fn Int__toString(s: i64) []const u8 {
@@ -311,6 +471,10 @@ constructor ZigRuntimeSources coreSource -> String = """
 
   pub fn String__isNotEmpty(s: []const u8) bool {
       return s.len != 0;
+  }
+
+  pub fn String__trim(s: []const u8) []const u8 {
+      return std.mem.trim(u8, s, " \t\r\n");
   }
 
   pub fn String__count(s: []const u8) i64 {
@@ -376,6 +540,80 @@ constructor ZigRuntimeSources coreSource -> String = """
 
   pub fn List__isNotEmpty(comptime T: type, s: std.ArrayList(T)) bool {
       return s.items.len != 0;
+  }
+
+  // compare values by content including strings and nested collections
+  fn valueEquals(comptime T: type, a: T, b: T) bool {
+    if (T == []const u8) return std.mem.eql(u8, a, b);
+    const typeName = @typeName(T);
+    if (comptime std.mem.startsWith(u8, typeName, "array_list.Aligned(")) {
+      if (a.items.len != b.items.len) return false;
+      for (a.items, b.items) |x, y| {
+        if (!valueEquals(@TypeOf(x), x, y)) return false;
+      }
+      return true;
+    }
+    if (comptime std.mem.startsWith(u8, typeName, "hash_map.Custom(")) {
+      const ValueType = @FieldType(T.KV, "value");
+      if (a.count() != b.count()) return false;
+      var it = a.iterator();
+      while (it.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (ValueType == void) {
+          if (!b.contains(key)) return false;
+        } else {
+          const otherMaybe = b.get(key);
+          const other = otherMaybe orelse return false;
+          if (!valueEquals(ValueType, entry.value_ptr.*, other)) return false;
+        }
+      }
+      return true;
+    }
+    switch (@typeInfo(T)) {
+      .@"struct" => |info| {
+        inline for (info.field_names, info.field_types) |name, FieldType| {
+          if (!valueEquals(FieldType, @field(a, name), @field(b, name))) return false;
+        }
+        return true;
+      },
+      .pointer => |ptr| {
+        if (ptr.size == .one) return valueEquals(ptr.child, a.*, b.*);
+        return false;
+      },
+      .optional => {
+        if (a == null or b == null) return a == null and b == null;
+        return valueEquals(@typeInfo(T).optional.child, a.?, b.?);
+      },
+      else => return std.meta.eql(a, b),
+    }
+  }
+
+  pub fn List__eq(comptime T: type, a: std.ArrayList(T), b: std.ArrayList(T)) bool {
+    if (a.items.len != b.items.len) return false;
+    for (a.items, b.items) |x, y| {
+      if (!valueEquals(T, x, y)) return false;
+    }
+    return true;
+  }
+
+  pub fn Set__eq(comptime T: type, a: SetType(T), b: SetType(T)) bool {
+    if (a.count() != b.count()) return false;
+    var it = a.iterator();
+    while (it.next()) |entry| {
+      if (!b.contains(entry.key_ptr.*)) return false;
+    }
+    return true;
+  }
+
+  pub fn Map__eq(comptime K: type, comptime V: type, a: MapType(K, V), b: MapType(K, V)) bool {
+    if (a.count() != b.count()) return false;
+    var it = a.iterator();
+    while (it.next()) |entry| {
+      const otherMaybe = b.get(entry.key_ptr.*);
+      const other = otherMaybe orelse return false;
+      if (!valueEquals(V, entry.value_ptr.*, other)) return false;
+    }
+    return true;
   }
 
   pub fn List__mut_add(comptime T: type, s: *std.ArrayList(T), v: T) void {

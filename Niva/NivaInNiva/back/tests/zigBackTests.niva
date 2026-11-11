@@ -180,6 +180,116 @@ Test zigRecursiveUnionUsesPointersForFields = [
   }
 ]
 
+Test zigExplicitGenericUnion = [
+  Assert nivaToZig: """
+    union Result(T) =
+    | Ok value: T
+    | Baad x: T
+
+    Unit main -> Unit = [
+      r = Ok value: 42
+      | r
+      | Ok => [1 echo]
+      | Baad => [2 echo]
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main_Ok(comptime T: type) type {"
+    "fn niva_main_Baad(comptime T: type) type {"
+    "fn niva_main_Result(comptime T: type) type {"
+    "return union(enum) {"
+    "niva_main_Ok: niva_main_Ok(T),"
+    "niva_main_Baad: niva_main_Baad(T),"
+    "const r: niva_main_Ok(i64) = niva_main_Ok(i64){ .value = 42 };"
+    "switch (niva_main_Result(i64){ .niva_main_Ok = r }) {"
+  }
+]
+
+Test zigImplicitGenericUnion = [
+  Assert nivaToZig: """
+    union Res =
+    | Ok value: T
+    | Bad x: T
+
+    Unit main -> Unit = [
+      r = Ok value: 42
+      | r
+      | Ok => [1 echo]
+      | Bad => [2 echo]
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main_Ok(comptime T: type) type {"
+    "fn niva_main_Bad(comptime T: type) type {"
+    "fn niva_main_Res(comptime T: type) type {"
+    "niva_main_Ok: niva_main_Ok(T),"
+    "niva_main_Bad: niva_main_Bad(T),"
+    "switch (niva_main_Res(i64){ .niva_main_Ok = r }) {"
+  }
+]
+
+Test zigGenericUnionFieldlessBranch = [
+  Assert nivaToZig: """
+    union Result(T) =
+    | Ok value: T
+    | Bad
+
+    Unit showOk -> Unit = [
+      r = Ok value: 42
+      | r
+      | Ok => [1 echo]
+      | Bad => [0 echo]
+    ]
+
+    Unit showBad -> Unit = [
+      r = Bad
+      | r
+      | Ok => [2 echo]
+      | Bad => [3 echo]
+    ]
+
+    Unit main -> Unit = [
+      () showOk
+      () showBad
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main_Ok(comptime T: type) type {"
+    "const niva_main_Bad = struct {"
+    "fn niva_main_Result(comptime T: type) type {"
+    "niva_main_Ok: niva_main_Ok(T),"
+    "niva_main_Bad: niva_main_Bad,"
+    "switch (niva_main_Result(i64){ .niva_main_Ok = r }) {"
+    "switch (niva_main_Result(void){ .niva_main_Bad = r }) {"
+  }
+]
+
+Test zigGenericUnionCommonFieldAccess = [
+  Assert nivaToZig: """
+    union Pair(T) shared: T =
+    | A extra: T
+    | B
+
+    Unit main -> Unit = [
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main_A(comptime T: type) type {"
+    "fn niva_main_Pair(comptime T: type) type {"
+    "niva_main_A: niva_main_A(T),"
+    "fn niva_main_Pair__get__shared(comptime T: type, self: niva_main_Pair(T)) T {"
+    "fn niva_main_Pair__set__shared(comptime T: type, self: *niva_main_Pair(T), value: T) void {"
+  }
+]
+
 Test zigErrorThrowAndMatch = [
   Assert nivaToZig: """
     errordomain MyError =
@@ -662,10 +772,108 @@ Test zigNullableSetAndMap = [
   }
 ]
 
+Test zigSetForEachAndFilter = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      s = #(1, 2, 3)
+      mut sum = 0
+      s forEach: [it -> sum <- sum + it]
+      big = s filter: [it -> it > 1]
+      (big count) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "var __setIter = "
+    "const __setEntry = __setIter.next() orelse break;"
+    "const it = __setEntry.key_ptr.*;"
+    "sum = (sum + it);"
+    "var out = core.SetType(i64).empty;"
+    "out.put(core.alloc, it, {})"
+    "break :__setFilterOut out;"
+  }
+]
+
+Test zigMapForEach = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      m = #{"a" 1 "b" 2}
+      mut total = 0
+      m forEach: [key value -> total <- total + value]
+      (total toString) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "var __mapIter = "
+    "const key = __mapEntry.key_ptr.*;"
+    "const value = __mapEntry.value_ptr.*;"
+    "_ = key;"
+    "total = (total + value);"
+  }
+]
+
+Test zigGenericTypesAndFunctions = [
+  Assert nivaToZig: """
+    type Box(T)
+      value: T
+
+    T pick(other): T = other
+
+    Unit main -> Unit = [
+      b::Box(Int) = Box value: 42
+      (b value) echo
+      x = 5 pick: 7
+      x echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main_Box(comptime T: type) type {"
+    "return struct {"
+    "value: T,"
+    "fn niva_main__T__pick(comptime T: type, this: T, other: T) T {"
+    "const b: niva_main_Box(i64) = niva_main_Box(i64){ .value = 42 };"
+    "const x: i64 = niva_main__T__pick(i64, 5, 7);"
+  }
+]
+
+Test zigGenericMethodAndNestedCollections = [
+  Assert nivaToZig: """
+    type Box(T)
+      value: T
+
+    type Pair(A, B)
+      first: A
+      second: List(B)
+
+    Box(T) tGet(other): T = other
+
+    Unit main -> Unit = [
+      b::Box(Int) = Box value: 1
+      r = b tGet: 7
+      r echo
+      p::Pair(Int, String) = Pair first: 1 second: {"a" "b"}
+      (p second count) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__Box__T__tGet(comptime T: type, this: niva_main_Box(T), other: T) T {"
+    "const r: i64 = niva_main__Box__T__tGet(i64, b, 7);"
+    "const p: niva_main_Pair(i64, []const u8) = niva_main_Pair(i64, []const u8){"
+    ".second = core.listOf([]const u8, &[_][]const u8{\"a\", \"b\"})"
+  }
+]
+
 Test zigUnitNullableErrorMatch = [
   Assert nivaToZig: """
     errordomain MyError =
-    | Bad
+    | Bad text: String
 
     Unit badThrow -> Unit!{Bad} = [
       (Bad) throw
@@ -696,7 +904,7 @@ Test zigUnitNullableErrorMatch = [
 Test zigIntNullableErrorPropagation = [
   Assert nivaToZig: """
     errordomain MyError =
-    | Bad
+    | Bad text: String
 
     Unit badInt -> Int!{Bad} = [
       (Bad) throw
@@ -831,5 +1039,191 @@ Test zigValueMatchExpressionWithTempSubject = [
     "const __matchSubject = (40 + 2);"
     "if (__matchSubject == 42) {"
     "break :__niva_match 1;"
+  }
+]
+
+Test zigValueMatchWithCallSubjectErrors = [
+  Assert nivaToZig: """
+    errordomain MyError =
+    | Bad text: String
+
+    enum Color = Red | Green
+
+    Unit f -> Color!{MyError} = [
+      doThrow::Bool = false
+      doThrow ifTrue: [(Bad text: "oops") throw]
+      ^ Color.Red
+    ]
+
+    Unit main -> Unit = [
+      r = | () f
+           | Color.Red => [1]
+           | Bad => [it text echo 2]
+           |=> [0]
+      (r orPANIC) echo
+
+      | () f
+      | Color.Red => [3 echo]
+      | Bad => [it text echo 4]
+      |=> [5 echo]
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const __matchSubject = niva_main__core_Unit__f({});"
+    "if ((__matchSubject).err) |__matchErr| {"
+    "switch ((__matchErr).*) {"
+    ".niva_main_Bad => |__matchErrPayload| {"
+    "break :__niva_match 2;"
+    "} else {"
+    "if ((__matchSubject).value == niva_main_Color.Red) {"
+    "break :__niva_match 1;"
+    "break :__niva_match 0;"
+    "} else {"
+    ".niva_main_Bad => |__matchErrPayload| {"
+    "core.Any__echo([]const u8, (__matchErrPayload).text)"
+  }
+]
+
+Test zigMutErrorResultCell = [
+  Assert nivaToZig: """
+    errordomain MyError =
+    | Bad text: String
+
+    Unit make -> List(Int)!{MyError} = [
+      (Bad text: "oops") throw
+      ^ {1}
+    ]
+
+    Unit main -> Unit!{MyError} = [
+      x::mut List(Int) = () make
+      x add: 2
+      (x count) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const __letResult = niva_main__core_Unit__make({});"
+    "if ((__letResult).err) |__letErr| {"
+    "return __letErr;"
+    "const x: *std.ArrayList(i64) = core.boxList(i64, (__letResult).value);"
+    "core.List__mut_add(i64, x, 2);"
+    "_ = core.Any__echo(i64, core.List__count(i64, (x).*));"
+  }
+]
+
+Test zigGenericErrorThrowAsReturn = [
+  Assert nivaToZig: """
+    Unit risky -> Int! = [
+      ^ Error throwWithMsg: "boom"
+    ]
+
+    Unit main -> Unit = [
+      r = | () risky
+           | Error => [0]
+           |=> [1]
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const __returnResult = core.Error__throwWithMsg(\"boom\");"
+    "if ((__returnResult).err) |__returnErr| {"
+    "return .{ .value = undefined, .err = __returnErr };"
+  }
+]
+
+Test zigEntryPointDomainError = [
+  Assert nivaToZig: """
+    errordomain MyError =
+    | Bad text: String
+
+    Unit main -> Unit!{MyError} = [
+      (Bad text: "oops") throw
+    ]
+
+    () main
+  """ containsAll: {
+    "const __entryCallResult = niva_main__core_Unit__main({});"
+    "if (__entryCallResult) |__entryErr| {"
+    "core.flushOut();"
+    "core.Any__toString((__entryErr).*)"
+    "std.process.exit(1);"
+  }
+]
+
+Test zigEntryPointGenericError = [
+  Assert nivaToZig: """
+    Unit main -> Unit! = [
+      Error throwWithMsg: "boom"
+    ]
+
+    () main
+  """ containsAll: {
+    "const __entryCallResult = niva_main__core_Unit__main({});"
+    "if (__entryCallResult) |__entryErr| {"
+    "core.flushOut();"
+    "std.debug.print(\"error: {s}\\n\", .{__entryErr});"
+    "std.process.exit(1);"
+  }
+]
+
+Test zigCollectionEquality = [
+  Assert nivaToZig: """
+    type Pair a: Int b: Int
+
+    Unit main -> Unit = [
+      a = {1, 2}
+      b = {1, 2}
+      s1 = #(1)
+      s2 = #(1)
+      m1 = #{"k" 1}
+      m2 = #{"k" 1}
+      (a == b) echo
+      (a != b) echo
+      (s1 == s2) echo
+      (m1 == m2) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "core.List__eq(i64, a, b)"
+    "(!core.List__eq(i64, a, b))"
+    "core.Set__eq(i64, s1, s2)"
+    "core.Map__eq([]const u8, i64, m1, m2)"
+  }
+]
+
+Test zigUnitNullableErrorReturnNull = [
+  Assert nivaToZig: """
+    errordomain MyError =
+    | Bad
+
+    Unit badThrow -> Unit!{MyError} = [
+      (Bad) throw
+    ]
+
+    Unit maybe -> Unit?!{MyError} = [
+      doThrow::Bool = false
+      doThrow ifTrue: [() badThrow try]
+      ^ null
+    ]
+
+    Unit main -> Unit = [
+      r = | () maybe
+           | Bad => [1]
+           |=> [2]
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__core_Unit__maybe(this: void) struct { value: ?void, err: ?*niva_main_MyError } {"
+    "return .{ .value = {}, .err = null };"
   }
 ]

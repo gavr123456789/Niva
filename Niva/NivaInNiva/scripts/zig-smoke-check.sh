@@ -22,6 +22,10 @@ trap 'rm -rf "$tmp_dir"' EXIT
 
 failures=0
 
+cleanup_case() {
+  rm -rf "$1/.niva_zig"
+}
+
 check_case() {
   name=$1
   expected_file=$2
@@ -38,8 +42,33 @@ check_case() {
   fi
   if ! diff -u "$expected_file" "$dir/out.txt"; then
     failures=$((failures + 1))
+    cleanup_case "$dir"
     return
   fi
+  cleanup_case "$dir"
+  printf '%s\n' "ok"
+}
+
+check_error_case() {
+  name=$1
+  dir="$tmp_dir/$name"
+  mkdir -p "$dir"
+  cat > "$dir/main.niva"
+  printf '%s\n' "case $name"
+  if (cd "$dir" && java -jar "$main_jar" run main.niva --backend=zig > out.txt 2> err.txt); then
+    printf '%s\n' "expected exit failure for $name"
+    failures=$((failures + 1))
+    cleanup_case "$dir"
+    return
+  fi
+  if [ -s "$dir/out.txt" ]; then
+    printf '%s\n' "unexpected stdout for $name"
+    cat "$dir/out.txt"
+    failures=$((failures + 1))
+    cleanup_case "$dir"
+    return
+  fi
+  cleanup_case "$dir"
   printf '%s\n' "ok"
 }
 
@@ -346,6 +375,80 @@ Unit main -> Unit = [
 () main
 EOF
 
+cat > "$tmp_dir/expected.setIterFilter" <<'EOF'
+6
+2
+false
+EOF
+check_case setIterFilter "$tmp_dir/expected.setIterFilter" <<'EOF'
+Unit main -> Unit = [
+  s = #(1, 2, 3)
+  mut sum = 0
+  s forEach: [it -> sum <- sum + it]
+  (sum toString) echo
+  big = s filter: [it -> it > 1]
+  (big count) echo
+  (big contains: 1) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.mapIter" <<'EOF'
+3
+2
+EOF
+check_case mapIter "$tmp_dir/expected.mapIter" <<'EOF'
+Unit main -> Unit = [
+  m = #{"a" 1 "b" 2}
+  mut total = 0
+  m forEach: [key value -> total <- total + value]
+  (total toString) echo
+  mut keysSeen = 0
+  m forEach: [key value -> keysSeen <- keysSeen + 1]
+  (keysSeen toString) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.generics" <<'EOF'
+42
+7
+1
+2
+hi
+EOF
+check_case generics "$tmp_dir/expected.generics" <<'EOF'
+type Box(T)
+  value: T
+
+type Pair(A, B)
+  first: A
+  second: List(B)
+
+Box(T) tGet(other): T = other
+
+T pick(other): T = other
+
+Unit main -> Unit = [
+  b::Box(Int) = Box value: 42
+  (b value) echo
+  r = b tGet: 7
+  r echo
+  p::Pair(Int, String) = Pair first: 1 second: {"a" "b"}
+  (p first) echo
+  (p second count) echo
+  m::mut Box(String) = Box value: "hi"
+  (m value) echo
+  ()
+]
+
+() main
+EOF
+
 cat > "$tmp_dir/expected.nullableSetMap" <<'EOF'
 2
 0
@@ -500,6 +603,290 @@ Unit main -> Unit = [
        | Bad => [2]
        |=> [it]
   (b orPANIC) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.valueErrorMatch" <<'EOF'
+1
+2
+EOF
+check_case valueErrorMatch "$tmp_dir/expected.valueErrorMatch" <<'EOF'
+errordomain MyError =
+| Bad
+
+enum Color = Red | Green
+
+Unit ok -> Color!{MyError} = [
+  doThrow::Bool = false
+  doThrow ifTrue: [(Bad) throw]
+  ^ Color.Red
+]
+
+Unit bad -> Color!{MyError} = [
+  (Bad) throw
+]
+
+Unit main -> Unit = [
+  r = | () ok
+       | Color.Red => [1]
+       | Bad => [2]
+       |=> [0]
+  r echo
+  | () bad
+  | Color.Red => [9 echo]
+  | Bad => [2 echo]
+  |=> [8 echo]
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.mutErrCell" <<'EOF'
+2
+EOF
+check_case mutErrCell "$tmp_dir/expected.mutErrCell" <<'EOF'
+errordomain MyError =
+| Bad text: String
+
+Unit make -> List(Int)!{MyError} = [
+  doThrow::Bool = false
+  doThrow ifTrue: [(Bad text: "oops") throw]
+  ^ {1}
+]
+
+Unit main -> Unit!{MyError} = [
+  x::mut List(Int) = () make
+  x add: 2
+  (x count) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.generrReturn" <<'EOF'
+0
+EOF
+check_case generrReturn "$tmp_dir/expected.generrReturn" <<'EOF'
+Unit risky -> Int! = [
+  ^ Error throwWithMsg: "boom"
+]
+
+Unit main -> Unit = [
+  r = | () risky
+       | Error => [0]
+       |=> [1]
+  r echo
+  ()
+]
+
+() main
+EOF
+
+check_error_case entryDomainError <<'EOF'
+errordomain MyError =
+| Bad text: String
+
+Unit main -> Unit!{MyError} = [
+  (Bad text: "oops") throw
+]
+
+() main
+EOF
+
+check_error_case entryGenericError <<'EOF'
+Unit main -> Unit! = [
+  Error throwWithMsg: "boom"
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.toStringEcho" <<'EOF'
+Person { name: "ada", age: 3 }
+Person { name: "ada", age: 3 }
+{1, 2}
+#(1, 2)
+#{"a": 1}
+Circle { radius: 5 }
+Counter { value: 3 }
+Red
+null
+Person { name: "ada", age: 3 }
+EOF
+check_case toStringEcho "$tmp_dir/expected.toStringEcho" <<'EOF'
+type Person name: String age: Int
+
+type Counter value: Int
+
+union Shape =
+| Circle radius: Int
+| Dot
+
+enum Color = Red | Green
+
+Unit main -> Unit = [
+  p = Person name: "ada" age: 3
+  p echo
+  (p toString) echo
+  {1, 2} echo
+  #(1, 2) echo
+  #{"a" 1} echo
+  (Circle radius: 5) echo
+  c = Counter value: 3
+  c echo
+  Color.Red echo
+  n::Int? = null
+  n echo
+  maybe::Person? = p
+  maybe echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.stringBuilder" <<'EOF'
+3
+ab
+
+hello
+EOF
+check_case stringBuilder "$tmp_dir/expected.stringBuilder" <<'EOF'
+Unit main -> Unit = [
+  b = StringBuilder new
+  b append: "a"
+  b appendLine: "b"
+  (b count) echo
+  (b toString) echo
+  c = StringBuilder new
+  c appendLine: "hello"
+  (c toString trim) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.pureStructs" <<'EOF'
+3
+4
+EOF
+check_case pureStructs "$tmp_dir/expected.pureStructs" <<'EOF'
+type Pair a: Int b: Int
+
+Unit main -> Unit = [
+  items = {(Pair a: 1 b: 2), (Pair a: 3 b: 4)}
+  p = items at: 1
+  (p a) echo
+  (p b) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.genericUnion" <<'EOF'
+42
+bad
+EOF
+check_case genericUnion "$tmp_dir/expected.genericUnion" <<'EOF'
+union Result(T) =
+| Ok value: T
+| Baad x: T
+
+Unit showInt -> Unit = [
+  r = Ok value: 42
+  | r
+  | Ok => [r value echo]
+  | Baad => [r x echo]
+]
+
+Unit showText -> Unit = [
+  r = Baad x: "bad"
+  | r
+  | Ok => [r value echo]
+  | Baad => [r x echo]
+]
+
+Unit main -> Unit = [
+  () showInt
+  () showText
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.genericUnionCommon" <<'EOF'
+1
+two
+EOF
+check_case genericUnionCommon "$tmp_dir/expected.genericUnionCommon" <<'EOF'
+union Pair(T) tag: T =
+| One
+| Two
+
+Unit showInt -> Unit = [
+  p = One tag: 1
+  | p
+  | One => [p tag echo]
+  | Two => [0 echo]
+]
+
+Unit showText -> Unit = [
+  p = Two tag: "two"
+  | p
+  | One => [p tag echo]
+  | Two => [p tag echo]
+]
+
+Unit main -> Unit = [
+  () showInt
+  () showText
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.collectionEquality" <<'EOF'
+true
+false
+true
+true
+false
+true
+false
+true
+EOF
+check_case collectionEquality "$tmp_dir/expected.collectionEquality" <<'EOF'
+type Pair a: Int b: Int
+
+Unit main -> Unit = [
+  a = {1, 2}
+  b = {1, 2}
+  c = {1, 3}
+  (a == b) echo
+  (a == c) echo
+  (a != c) echo
+  sa = #("x")
+  sb = #("x")
+  sc = #("y")
+  (sa == sb) echo
+  (sa == sc) echo
+  ma = #{"k" {1}}
+  mb = #{"k" {1}}
+  mc = #{"k" {2}}
+  (ma == mb) echo
+  (ma == mc) echo
+  pa = {(Pair a: 1 b: 2)}
+  pb = {(Pair a: 1 b: 2)}
+  (pa == pb) echo
   ()
 ]
 

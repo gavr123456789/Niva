@@ -6,9 +6,16 @@ constructorFieldTypes: Map(String, List(IrTypeRef))
 constructorFieldNames: Map(String, List(String))
 fieldTypesByName: Map(String, Map(String, IrTypeRef))
 unionDefs: Map(String, IrUnionDef)
+branchOwners: Map(String, String)
+genericTypeParams: Map(String, List(String))
+genericFuncParams: Map(String, List(String))
+genericFuncArgTypes: Map(String, List(IrTypeRef))
 
 type ZigContext
   symbols: ZigSymbolTable
+  // active type parameter names while a generic function or type is emitted
+  typeParams: mut Map(String, String)
+  typeParamStack: mut List(Map(String, String))
 
 type ZigScope
                 locals: mut Set(String)
@@ -19,14 +26,17 @@ assignedNames: mut Set(String)
     localTypes: mut Map(String, IrTypeRef)
   narrowedNames: mut Map(String, String)
  unitReturnValue: Bool
+        atEntry: Bool
 receiverTypeRefHolder: mut List(IrTypeRef)
    returnTypeHolder: mut List(IrTypeRef)
+  lambdaRetLabels: mut List(String)
+   lambdaRetTypes: mut Map(String, IrTypeRef)
 
 constructor ZigScope new -> ZigScope = [
   ^ ZigScope locals: #()! pointerLocals: #()! mutLocals: #()! implicitFields: #()!
     assignedNames: #()! localTypes: #{}! narrowedNames: #{}!
-    unitReturnValue: false receiverTypeRefHolder: {}!
-    returnTypeHolder: {}!
+    unitReturnValue: false atEntry: false receiverTypeRefHolder: {}!
+    returnTypeHolder: {}! lambdaRetLabels: {}! lambdaRetTypes: #{}!
 ]
 
 ZigScope copy -> ZigScope = [
@@ -41,6 +51,10 @@ ZigScope copy -> ZigScope = [
   newReceiverTypeRefHolder addAll: receiverTypeRefHolder
   newReturnTypeHolder::mut List(IrTypeRef) = {}!
   newReturnTypeHolder addAll: returnTypeHolder
+  newLambdaRetLabels::mut List(String) = {}!
+  newLambdaRetLabels addAll: lambdaRetLabels
+  newLambdaRetTypes::mut Map(String, IrTypeRef) = #{}!
+  lambdaRetTypes forEach: [k, v -> newLambdaRetTypes at: k put: v]
   newLocals addAll: locals
   newPointers addAll: pointerLocals
   newMutLocals addAll: mutLocals
@@ -51,12 +65,26 @@ ZigScope copy -> ZigScope = [
   ^ ZigScope locals: newLocals pointerLocals: newPointers mutLocals: newMutLocals
     implicitFields: newImplicitFields assignedNames: newAssignedNames localTypes: newLocalTypes
     narrowedNames: newNarrowedNames unitReturnValue: unitReturnValue
+    atEntry: atEntry
     receiverTypeRefHolder: newReceiverTypeRefHolder
     returnTypeHolder: newReturnTypeHolder
+    lambdaRetLabels: newLambdaRetLabels lambdaRetTypes: newLambdaRetTypes
 ]
 
 ZigScope zigReturnTypeOrNull -> IrTypeRef? = [
   ^ returnTypeHolder isEmpty ifTrue: [null] ifFalse: [returnTypeHolder first]
+]
+
+// callback returns turn into break inside the inlined iteration body
+ZigScope pushLambdaReturn(label): String retType: IrTypeRef -> Unit = [
+  lambdaRetLabels add: label
+  lambdaRetTypes at: label put: retType
+  ()
+]
+
+ZigScope popLambdaReturn -> Unit = [
+  lambdaRetLabels removeAt: (lambdaRetLabels count - 1)
+  ()
 ]
 
 ZigScope copyWithUnitReturnValue(value): Bool -> ZigScope = [
@@ -88,6 +116,18 @@ ZigContext zigTypeNameFor(typeId): String -> String = [
   ^ existing orElse: ""
 ]
 
+// a result value boxed into a mutable cell target
+ZigContext zigBoxedResultValueTo(targetType): IrTypeRef valueStr: String -> String = [
+  baseId = targetType typeId zigNormalizeTypeId
+  isList = (targetType kind == IrTypeRefKind.Builtin) && (baseId == "core_List")
+  ^ isList ifTrue: [
+      elem = targetType args first toZigType: this
+      "core.boxList(" + elem + ", " + valueStr + ")"
+    ] ifFalse: [
+      "core.newPtr(" + (targetType toZigType: this) + ", " + valueStr + ")"
+    ]
+]
+
 ZigContext zigFieldNamesFor(typeId): String -> Set(String) = [
   namesMaybe = symbols fieldNames at: (typeId zigNormalizeTypeId)
   ^ | namesMaybe
@@ -102,6 +142,11 @@ ZigContext isZigUnionType(typeId): String -> Bool = [
 
 ZigContext zigUnionDefFor(typeId): String -> IrUnionDef? = [
   ^ symbols unionDefs at: (typeId zigNormalizeTypeId)
+]
+
+// find the root union that owns a concrete branch
+ZigContext zigUnionOwnerTypeIdFor(typeId): String -> String? = [
+  ^ symbols branchOwners at: (typeId zigNormalizeTypeId)
 ]
 
 // error branches are stored in ir error lists so find their domain union
@@ -121,18 +166,90 @@ ZigContext zigErrorDomainTypeId(typeId): String -> String = [
   ^ domainId orElse: baseId
 ]
 
-// one getter and one setter for a common field of a union
+// make a generic type call using active bindings where possible
+ZigContext zigGenericTypeCall(name): String params: List(String) -> String = [
+  params isEmpty ifTrue: [^ name]
+  args = params map: [param -> ((typeParams at: param) orElse: (param toSafeZigIdent))]
+  ^ name + "(" + (args joinWith: ", ") + ")"
+]
+
+// build a root union type when a branch subject carries fewer params
+ZigContext zigUnionSubjectTypeCall(ownerId): String subjectType: IrTypeRef -> String = [
+  baseName = this zigTypeNameFor: ownerId
+  paramsMaybe = symbols genericTypeParams at: ownerId
+  emptyParams::List(String) = {}!
+  (paramsMaybe == null) ifTrue: [^ baseName]
+  params::List(String) = | paramsMaybe
+    | null => emptyParams
+    |=> paramsMaybe
+  (params isEmpty) ifTrue: [^ baseName]
+  subjectTypeId = subjectType typeId zigNormalizeTypeId
+  branchParamsMaybe = symbols genericTypeParams at: subjectTypeId
+  emptyBranchParams::List(String) = {}!
+  branchParams::List(String) = | branchParamsMaybe
+    | null => emptyBranchParams
+    |=> branchParamsMaybe
+  parts::mut List(String) = {}!
+  ((subjectType args count) == (params count)) ifTrue: [
+    subjectType args forEach: [arg ->
+      argText = arg toZigType: this
+      (argText isEmpty) ifTrue: [parts add: "void"] ifFalse: [parts add: argText]
+      ()
+    ]
+    ^ baseName + "(" + (parts joinWith: ", ") + ")"
+  ]
+  params forEach: [ownerParam ->
+    mut ownerText = ""
+    mut hasOwnerText = false
+    branchParams forEachIndexed: [i, branchParam ->
+      ((branchParam == ownerParam) && hasOwnerText not) ifTrue: [
+        ownerText <- ((subjectType args at: i) toZigType: this)
+        hasOwnerText <- true
+      ]
+      ()
+    ]
+    hasOwnerText ifTrue: [parts add: ownerText] ifFalse: [
+      parts add: "void"
+    ]
+    ()
+  ]
+  ^ baseName + "(" + (parts joinWith: ", ") + ")"
+]
+
+// make a generic type call from a concrete type reference
+ZigContext zigGenericTypeCallFor(typeRef): IrTypeRef -> String = [
+  baseName = this zigTypeNameFor: (typeRef typeId)
+  paramsMaybe = symbols genericTypeParams at: (typeRef typeId zigNormalizeTypeId)
+  | paramsMaybe
+  | null => baseName
+  |=> [
+      params = paramsMaybe
+      params isEmpty ifTrue: [baseName] ifFalse: [
+        args = (typeRef args count == params count) ifTrue:
+          [typeRef args map: [it toZigType: this]] ifFalse:
+          [params map: [param -> ((typeParams at: param) orElse: (param toSafeZigIdent))]]
+        baseName + "(" + (args joinWith: ", ") + ")"
+      ]
+    ]
+]
+
+// one getter and setter for a common field of a union
 ZigContext emitZigUnionFieldAccess(def): IrUnionDef field: IrField sb: StringBuilder -> Unit = [
-  typeName = this zigTypeNameFor: (def id)
+  baseName = this zigTypeNameFor: (def id)
+  params = def zigUnionTypeParams
+  selfType = this zigGenericTypeCall: baseName params: params
   fieldName = field name toSafeZigIdent
+  (params isNotEmpty) ifTrue: [this pushZigTypeParamNames: params]
   fieldType = field typeRef toZigFieldType: this
   // mut cells store the value behind a pointer so the setter writes through it
   isBoxedMut = field typeRef isZigMutBoxType: this
   setterValueType = isBoxedMut ifTrue: [(field typeRef toZigType: this)] ifFalse: [fieldType]
   storeExpr = isBoxedMut ifTrue: [(fieldName + ".* = value")] ifFalse: [(fieldName + " = value")]
-  getterName = typeName + "__get__" + fieldName
-  setterName = typeName + "__set__" + fieldName
-  sb appendLine: ("fn " + getterName + "(self: " + typeName + ") " + fieldType + " {")
+  paramDecl = params isEmpty ifTrue: [""] ifFalse:
+    [(params joinWith: ", " transform: ["comptime " + (it toSafeZigIdent) + ": type"]) + ", "]
+  getterName = baseName + "__get__" + fieldName
+  setterName = baseName + "__set__" + fieldName
+  sb appendLine: ("fn " + getterName + "(" + paramDecl + "self: " + selfType + ") " + fieldType + " {")
   sb appendIndent: 1 line: "return switch (self) {"
   def branches forEach: [br ->
     branchName = this zigTypeNameFor: (br typeIdFor: (def pkgId))
@@ -141,7 +258,7 @@ ZigContext emitZigUnionFieldAccess(def): IrUnionDef field: IrField sb: StringBui
   sb appendIndent: 1 line: "};"
   sb appendLine: "}"
   sb appendLine: ""
-  sb appendLine: ("fn " + setterName + "(self: *" + typeName + ", value: " + setterValueType + ") void {")
+  sb appendLine: ("fn " + setterName + "(" + paramDecl + "self: *" + selfType + ", value: " + setterValueType + ") void {")
   sb appendIndent: 1 line: "switch ((self).*) {"
   def branches forEach: [br ->
     branchName = this zigTypeNameFor: (br typeIdFor: (def pkgId))
@@ -151,7 +268,44 @@ ZigContext emitZigUnionFieldAccess(def): IrUnionDef field: IrField sb: StringBui
   sb appendIndent: 1 line: "}"
   sb appendLine: "}"
   sb appendLine: ""
+  (params isNotEmpty) ifTrue: [this popZigTypeParams]
   ()
+]
+
+// one generic parameter name used by a type reference
+IrTypeRef collectZigTypeParamsInto(names): mut List(String) seen: mut Set(String) -> Unit = [
+  baseId = typeId zigNormalizeTypeId
+  isParam = (kind == IrTypeRefKind.Custom) && (baseId isGeneric)
+  isParam ifTrue: [
+    (seen contains: baseId) ifFalse: [
+      seen add: baseId
+      names add: baseId
+    ]
+  ]
+  args forEach: [it collectZigTypeParamsInto: names :seen]
+  returnTypeMaybe = returnType
+  returnTypeMaybe ifNotNull: [it -> it collectZigTypeParamsInto: names :seen]
+  errors forEach: [it collectZigTypeParamsInto: names :seen]
+  ()
+]
+
+List(IrField) zigTypeParamsFromFields -> List(String) = [
+  names::mut List(String) = {}!
+  seen::mut Set(String) = #()!
+  this forEach: [field -> field typeRef collectZigTypeParamsInto: names :seen]
+  ^ names toList
+]
+
+// declared union params or all params found in its branch fields
+IrUnionDef zigUnionTypeParams -> List(String) = [
+  (typeParams isNotEmpty) ifTrue: [^ typeParams]
+  names::mut List(String) = {}!
+  seen::mut Set(String) = #()!
+  commonFields forEach: [field -> field typeRef collectZigTypeParamsInto: names :seen]
+  branches forEach: [branch ->
+    branch fields forEach: [field -> field typeRef collectZigTypeParamsInto: names :seen]
+  ]
+  ^ names
 ]
 
 ZigSymbolTable irFieldTypeOf(receiverTypeRef): IrTypeRef field(fieldName): String -> IrTypeRef? = [
@@ -291,49 +445,95 @@ constructor ZigBackend [
 
   on emitTypeDef(def): IrTypeDef ctx: ZigContext sb: StringBuilder -> Unit = [
     (def typeParams isNotEmpty) ifTrue: [
-      TO DO: "zig backend does not support generic types yet"
-    ]
-    name = ctx zigTypeNameFor: def id
-    sb appendLine: ("const " + name + " = struct {")
-    def fields forEach: [f ->
-      line = (f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ","
-      sb appendIndent: 1 line: line
-    ]
-    sb appendLine: "};"
-    sb appendLine: ""
-    ()
-  ]
-
-  on emitUnionDef(def): IrUnionDef ctx: ZigContext sb: StringBuilder -> Unit = [
-    (def typeParams isNotEmpty) ifTrue: [
-      TO DO: "zig backend does not support generic unions yet"
-    ]
-    def branches forEach: [br ->
-      (br isInclude) ifTrue: [TO DO: "zig backend does not support nested unions yet"]
-      branchTypeId = br typeIdFor: (def pkgId)
-      branchName = ctx zigTypeNameFor: branchTypeId
-      sb appendLine: ("const " + branchName + " = struct {")
-      def commonFields forEach: [f ->
-        sb appendIndent: 1 line: ((f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ",")
+      name = ctx zigTypeNameFor: def id
+      params = def typeParams joinWith: ", " transform: ["comptime " + (it toSafeZigIdent) + ": type"]
+      sb appendLine: ("fn " + name + "(" + params + ") type {")
+      ctx pushZigTypeParamNames: def typeParams
+      sb appendIndent: 1 line: "return struct {"
+      def fields forEach: [f ->
+        line = (f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ","
+        sb appendIndent: 2 line: line
       ]
-      br fields forEach: [f ->
-        sb appendIndent: 1 line: ((f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ",")
+      sb appendIndent: 1 line: "};"
+      sb appendLine: "}"
+      sb appendLine: ""
+      ctx popZigTypeParams
+      ()
+    ] ifFalse: [
+      name = ctx zigTypeNameFor: def id
+      sb appendLine: ("const " + name + " = struct {")
+      def fields forEach: [f ->
+        line = (f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ","
+        sb appendIndent: 1 line: line
       ]
       sb appendLine: "};"
       sb appendLine: ""
       ()
     ]
+  ]
+
+  on emitUnionDef(def): IrUnionDef ctx: ZigContext sb: StringBuilder -> Unit = [
+    unionParams = def zigUnionTypeParams
+    def branches forEach: [br ->
+      (br isInclude) ifTrue: [TO DO: "zig backend does not support nested unions yet"]
+      branchTypeId = br typeIdFor: (def pkgId)
+      branchName = ctx zigTypeNameFor: branchTypeId
+      branchFields::List(IrField) = def commonFields + br fields
+      branchParams = branchFields zigTypeParamsFromFields
+      (branchParams isNotEmpty) ifTrue: [
+        paramDecl = branchParams joinWith: ", " transform: ["comptime " + (it toSafeZigIdent) + ": type"]
+        sb appendLine: ("fn " + branchName + "(" + paramDecl + ") type {")
+        sb appendIndent: 1 line: "return struct {"
+        ctx pushZigTypeParamNames: branchParams
+        def commonFields forEach: [f ->
+          sb appendIndent: 2 line: ((f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ",")
+        ]
+        br fields forEach: [f ->
+          sb appendIndent: 2 line: ((f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ",")
+        ]
+        ctx popZigTypeParams
+        sb appendIndent: 1 line: "};"
+        sb appendLine: "}"
+        sb appendLine: ""
+      ] ifFalse: [
+        sb appendLine: ("const " + branchName + " = struct {")
+        def commonFields forEach: [f ->
+          sb appendIndent: 1 line: ((f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ",")
+        ]
+        br fields forEach: [f ->
+          sb appendIndent: 1 line: ((f name toSafeZigIdent) + ": " + (f typeRef toZigFieldType: ctx) + ",")
+        ]
+        sb appendLine: "};"
+        sb appendLine: ""
+      ]
+    ]
     name = ctx zigTypeNameFor: def id
-    sb appendLine: ("const " + name + " = union(enum) {")
+    (unionParams isNotEmpty) ifTrue: [
+      paramDecl = unionParams joinWith: ", " transform: ["comptime " + (it toSafeZigIdent) + ": type"]
+      sb appendLine: ("fn " + name + "(" + paramDecl + ") type {")
+      sb appendIndent: 1 line: "return union(enum) {"
+      ctx pushZigTypeParamNames: unionParams
+      ()
+    ] ifFalse: [
+      sb appendLine: ("const " + name + " = union(enum) {")
+      ()
+    ]
     def branches forEach: [br ->
       (br isInclude) ifTrue: []
       ifFalse: [
         branchTypeId = br typeIdFor: (def pkgId)
         branchName = ctx zigTypeNameFor: branchTypeId
-        sb appendIndent: 1 line: (branchName + ": " + branchName + ",")
+        branchFields::List(IrField) = def commonFields + br fields
+        branchParams = branchFields zigTypeParamsFromFields
+        payloadTypeName = (ctx zigGenericTypeCall: branchName params: branchParams)
+        sb appendIndent: 1 line: (branchName + ": " + payloadTypeName + ",")
       ]
     ]
     sb appendLine: "};"
+    (unionParams isNotEmpty) ifTrue: [
+      ctx popZigTypeParams
+      sb appendLine: "}"
+    ]
     sb appendLine: ""
     def commonFields forEach: [f -> ctx emitZigUnionFieldAccess: def field: f sb: sb]
     ()
@@ -353,13 +553,13 @@ constructor ZigBackend [
   // ---------- function definitions ----------
 
   on emitFunction(fn): IrFunction ctx: ZigContext sb: StringBuilder -> Unit = [
-    (fn generics isNotEmpty) ifTrue: [
-      TO DO: "zig backend does not support generic functions yet"
-    ]
+    (fn generics isNotEmpty) ifTrue: [ctx pushZigTypeParamNames: fn generics] ifFalse: []
     name = ctx zigFuncNameForFn: fn
-    argsStr = (fn args map: [a ->
-      (a name toSafeZigIdent) + ": " + (a typeRef toZigParamType: ctx)
-    ]) joinWith: ", "
+    paramDecls = (fn generics map: [g -> "comptime " + (g toSafeZigIdent) + ": type"]) +
+      (fn args map: [a ->
+        (a name toSafeZigIdent) + ": " + (a typeRef toZigParamType: ctx)
+      ])
+    argsStr = paramDecls joinWith: ", "
     retStr = fn returnType isZigUnitType && (fn returnType errors isEmpty)
       ifTrue: ["void"]
       ifFalse: [fn returnType toZigResultType: ctx]
@@ -425,12 +625,14 @@ constructor ZigBackend [
 
     sb appendLine: "}"
     sb appendLine: ""
+    (fn generics isNotEmpty) ifTrue: [ctx popZigTypeParams] ifFalse: []
     ()
   ]
 
   // ---------- entry point ----------
 
   on emitEntry(entry): IrBlock ctx: ZigContext sb: StringBuilder -> Unit = [
+    entryResultType = entry resultType
     sb appendLine: "pub fn main(init: std.process.Init) !void {"
     sb appendIndent: 1 line: "gc.init();"
     sb appendIndent: 1 line: "defer gc.deinit();"
@@ -439,7 +641,8 @@ constructor ZigBackend [
     sb appendIndent: 1 line: "core.initOut(init.io);"
     sb appendIndent: 1 line: "defer core.flushOut();"
     sb appendIndent: 1 line: "core.argv = try init.minimal.args.toSlice(init.arena.allocator());"
-    scope = ZigScope new
+    baseScope = ZigScope new
+    scope = baseScope atEntry: true
     scope returnTypeHolder add: entry resultType
     entry collectAssignedNamesInto: scope assignedNames
     entry blockToZigStatements: ctx :scope :sb indent: 1 returnType: entry resultType
@@ -448,7 +651,7 @@ constructor ZigBackend [
     | null => ()
     |=> [
       entryResult token printGoLine-intoSb: sb
-      entryResult zigEmitAsUnusedValue: ctx :scope :sb indent: 1 returnType: entry resultType
+      entryResult zigEmitAsStmt: ctx :scope :sb indent: 1 returnType: entryResultType
     ]
     sb appendLine: "}"
     sb appendLine: ""
@@ -465,6 +668,10 @@ constructor ZigBackend [
     constructorFieldNames::mut Map(String, List(String)) = #{}!
     fieldTypesByName::mut Map(String, Map(String, IrTypeRef)) = #{}!
     unionDefs::mut Map(String, IrUnionDef) = #{}!
+    branchOwners::mut Map(String, String) = #{}!
+    genericTypeParams::mut Map(String, List(String)) = #{}!
+    genericFuncParams::mut Map(String, List(String)) = #{}!
+    genericFuncArgTypes::mut Map(String, List(IrTypeRef)) = #{}!
     usedTypeNames::mut Set(String) = #()!
     usedFuncNames::mut Set(String) = #()!
 
@@ -495,6 +702,8 @@ constructor ZigBackend [
     ir packages forEach: [pkg ->
       pkg types forEach: [def ->
         collectedTypeIds add: def id
+        (def typeParams isNotEmpty) ifTrue:
+          [genericTypeParams at: (def id zigNormalizeTypeId) put: def typeParams]
         fieldNames at: (def id zigNormalizeTypeId) put: ((def fields map: [it name]) toSet)
         constructorFieldTypes at: (def id zigNormalizeTypeId) put: (def fields map: [it typeRef])
         constructorFieldNames at: (def id zigNormalizeTypeId) put: (def fields map: [it name])
@@ -509,6 +718,9 @@ constructor ZigBackend [
         byName::mut Map(String, IrTypeRef) = #{}!
         def commonFields forEach: [f -> byName at: f name put: f typeRef]
         fieldTypesByName at: (def id zigNormalizeTypeId) put: byName
+        unionParams = def zigUnionTypeParams
+        (unionParams isNotEmpty) ifTrue:
+          [genericTypeParams at: (def id zigNormalizeTypeId) put: unionParams]
         def branches forEach: [branch ->
           branchTypeId = branch typeIdFor: (def pkgId)
           branchFields::List(IrField) = def commonFields + branch fields
@@ -519,6 +731,10 @@ constructor ZigBackend [
           fieldTypesByName at: (branchTypeId zigNormalizeTypeId) put: branchByName
           fieldNames at: (branchTypeId zigNormalizeTypeId) put: ((branchFields map: [it name]) toSet)
           collectedTypeIds add: branchTypeId
+          branchOwners at: (branchTypeId zigNormalizeTypeId) put: (def id zigNormalizeTypeId)
+          branchParams = branchFields zigTypeParamsFromFields
+          (branchParams isNotEmpty) ifTrue:
+            [genericTypeParams at: (branchTypeId zigNormalizeTypeId) put: branchParams]
         ]
       ]
       pkg enums forEach: [collectedTypeIds add: it id]
@@ -530,10 +746,17 @@ constructor ZigBackend [
     functionsUnsorted::mut List::IrFunction = {}!
     ir packages forEach: [pkg -> functionsUnsorted addAll: pkg functions]
     functions = (functionsUnsorted toList) sortedBy: [it id]
-    functions forEach: [registerFuncName fn: it]
+    functions forEach: [
+      registerFuncName fn: it
+      (it generics isNotEmpty) ifTrue: [
+        genericFuncParams at: it id put: it generics
+        genericFuncArgTypes at: it id put: (it args map: [a -> a typeRef])
+      ]
+    ]
 
     ^ ZigSymbolTable :typeNames :funcNames :fieldNames
       :constructorFieldTypes :constructorFieldNames :fieldTypesByName :unionDefs
+      :branchOwners :genericTypeParams :genericFuncParams :genericFuncArgTypes
   ]
 
   // ---------- validation ----------
@@ -545,9 +768,6 @@ constructor ZigBackend [
     ]
     ir packages forEach: [pkg ->
       pkg unions forEach: [def ->
-        (def typeParams isNotEmpty) ifTrue: [
-          errors add: "zig backend does not support generic unions yet"
-        ]
         def branches forEach: [br ->
           (br isInclude) ifTrue: [
             errors add: "zig backend does not support nested unions yet"
@@ -578,7 +798,7 @@ constructor ZigBackend [
     ]
 
     symbols = ZigBackend planZigSymbols: ir
-    ctx = ZigContext :symbols
+    ctx = ZigContext :symbols typeParams: #{}! typeParamStack: {}!
 
     sb = StringBuilder new
     sb appendLine: "// code generated by niva do not edit"
