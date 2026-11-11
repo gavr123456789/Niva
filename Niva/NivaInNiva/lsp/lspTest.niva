@@ -102,7 +102,7 @@ Test lspUriBecomesPath = [
 ]
 
 Test lspDocumentOpensFromParams = [
-  params = """{"textDocument": {"uri": "file:///tmp/doc.niva", "version": 3}, "text": "1 + 1"}""" toJson
+  params = """{"textDocument": {"uri": "file:///tmp/doc.niva", "version": 3, "text": "1 + 1"}}""" toJson
   docMaybe = LspDocument open: params
   doc = docMaybe expect: "document must open"
   Assert that: doc path equals: "/tmp/doc.niva"
@@ -111,7 +111,7 @@ Test lspDocumentOpensFromParams = [
 ]
 
 Test lspDocumentChangesContent = [
-  openParams = """{"textDocument": {"uri": "file:///tmp/doc.niva", "version": 1}, "text": "old"}""" toJson
+  openParams = """{"textDocument": {"uri": "file:///tmp/doc.niva", "version": 1, "text": "old"}}""" toJson
   previousMaybe = LspDocument open: openParams
   previous = previousMaybe expect: "document must open"
   changeParams = """{"textDocument": {"uri": "file:///tmp/doc.niva", "version": 2}, "contentChanges": [{"text": "new"}]}""" toJson
