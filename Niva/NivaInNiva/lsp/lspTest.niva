@@ -135,8 +135,8 @@ Test lspCompilerDiagnosticCarriesTokenPositions = [
   error::ResolveErrors = LazyError :tok msg: "bad code"
   diagnostic = CompilerDiagnostic fromError: error requestVersion: 5
   Assert that: diagnostic line equals: 2
-  Assert that: diagnostic start equals: 5
-  Assert that: diagnostic end equals: 9
+  Assert that: diagnostic start equals: 4
+  Assert that: diagnostic end equals: 8
 ]
 
 Test lspDiagnosticJsonUsesZeroBasedCharacters = [
@@ -148,8 +148,8 @@ Test lspDiagnosticJsonUsesZeroBasedCharacters = [
     compilerDiagnostics: {diagnostic} workspace: (LspWorkspace fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false)
   text = (notice publishParams) toJsonStr
   Assert that: (text contains: "\"line\": 0.0") equals: true
-  Assert that: (text contains: "\"character\": 1.0") equals: true
-  Assert that: (text contains: "\"character\": 5.0") equals: true
+  Assert that: (text contains: "\"character\": 0.0") equals: true
+  Assert that: (text contains: "\"character\": 4.0") equals: true
 ]
 
 Test lspDiagnosticItemBuildsJson = [
