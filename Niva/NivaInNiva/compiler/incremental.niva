@@ -434,12 +434,13 @@ constructor CompilerDiagnostic plain(path): String requestVersion: Int message: 
     -> CompilerDiagnostic =
   CompilerDiagnostic :requestVersion :path :message line: 0 start: 0 end: 0
 
-// token lines are one based and lsp wants zero based lines
-// token start and end are already zero based and end is exclusive
+// token lines and columns are one based
+// lsp wants zero based lines and columns with an exclusive end
 constructor CompilerDiagnostic fromError(error): ResolveErrors requestVersion: Int -> CompilerDiagnostic = [
   tok = error tok
   ^ CompilerDiagnostic :requestVersion path: tok file path
-    message: error msg line: (tok line - 1) start: (tok start) end: (tok end)
+    message: error msg line: (tok line - 1)
+      start: (tok start - 1) end: (tok end - 1)
 ]
 
 type CompilerCompilationResult
