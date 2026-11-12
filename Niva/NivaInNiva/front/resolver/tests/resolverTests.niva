@@ -207,6 +207,16 @@ Test inlineBindWithoutDeclaredErrorEffectDoesNotInferOne = [
   Assert that: result db listOfErrors count equals: 0
 ]
 
+Test bindFileTopLevelExpressionIsRecorded = [
+  bindFile = "1"
+  fileMain = "x = 1"
+
+  result = ResolverHelper resolve: #{"main" fileMain "main.bind" bindFile} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "no top level expressions", assertTrue
+]
+
 Test tryRethrowsIntoEnclosingFunctionAndUnwrapsVariable = [
   fileMain = """
     Int sas -> Int! = [
@@ -587,6 +597,48 @@ Test genericReceiverMissingParams = [
   Assert that: db listOfErrors count equals: 1
 ]
 
+
+Test emptyMapWithoutExpectedTypeIsRecorded = [
+  source = "m = #{}"
+
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "Cant infer type of an empty map", assertTrue
+]
+
+Test wrongGenericParamCountIsRecorded = [
+  source = "type Box\nx::Box(Int) = 1"
+
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  errors = result db listOfErrors
+  wrongCount = errors filter: [it msg contains: "expects 0 generic params got 1"]
+  Assert that: wrongCount count equals: 1
+  wrongCount first msg contains: "Type Box expects 0 generic params got 1", assertTrue
+]
+
+Test genericsOnNonTypeAreRecorded = [
+  source = "x::Unit(Int) = ()"
+
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  errors = result db listOfErrors
+  matches = errors filter: [it msg contains: "only TypeT/ListT/SetT/MapT can have generics"]
+  Assert that: matches count equals: 1
+]
+
+Test unresolvedGenericReceiverIsRecorded = [
+  fileMain = """
+    type Box(T) value: T
+    Box get -> T = value
+    x = Box get
+  """
+
+  result = fileMain testResolveMain
+  errors = result db listOfErrors
+  matches = errors filter: [it msg contains: "Receiver has generic param"]
+  Assert that: matches count equals: 1
+  matches first msg contains: "but I can't infer it via message arguments", assertTrue
+]
 
 Test collectionsTestingMapTry = [
   fileMain = """
@@ -1713,6 +1765,27 @@ Test unknownTypeSuggestsClosestName = [
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "did you mean Person", assertTrue
+]
+
+Test unknownErrorDomainIsRecorded = [
+  source = "Unit f -> Unit!Nope = ()"
+
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  errors = result db listOfErrors
+  unknowns = errors filter: [it msg contains: "Unknown type"]
+  Assert that: unknowns count equals: 1
+  unknowns first msg contains: "Unknown type Nope", assertTrue
+]
+
+Test unknownErrorDomainInListIsRecorded = [
+  source = "Unit f -> Unit!{Nope, Missing} = ()"
+
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  errors = result db listOfErrors
+  unknowns = errors filter: [it msg contains: "Unknown type"]
+  Assert that: unknowns count equals: 2
+  unknowns first msg contains: "Unknown type Nope", assertTrue
+  unknowns at: 1, msg contains: "Unknown type Missing", assertTrue
 ]
 
 Test unknownLocalNameSuggestsClosestName = [

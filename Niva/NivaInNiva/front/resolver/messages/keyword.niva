@@ -383,7 +383,7 @@ KeywordMsg resolveKeywordFromDb2(db): TyperDB withContext(c): Context receiverTy
       | unresolvedGenericMaybe
       | null => ()
       |=> [
-        db addFatalErrorFromTok: receiver token
+        db addErrorFromTok: receiver token
            withMsg: "Receiver has generic param " + unresolvedGenericMaybe toString + " but I can't infer it via message arguments"
       ]
     ] |=> []

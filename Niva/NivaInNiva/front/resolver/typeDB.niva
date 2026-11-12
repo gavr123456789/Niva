@@ -850,12 +850,6 @@ extend TyperDB [
       isInline: false
   ]
 
-  on addFatalErrorFromTok(tok): Token withMsg(msg): String = [
-    resolveError::ResolveErrors = LazyError :tok :msg
-    listOfErrors add: resolveError
-    TO DO: "FATAL"
-  ]
-
   on addNewConstructor(m): NivaMethod forType::NivaType = [
     Assert that: m kind equals: MessageSendKind.DefaultConstructor andSay: "add New DefaultConstructor, but its kind is " + m kind toString
 
@@ -2113,7 +2107,10 @@ constructor ResolverInterfaceSnapshot collectSources(sources): List(NivaSourceIn
       list::mut List::Statement = getStatementsList :pkgName
       statements forEach: [
         | it
-        | Expr => [TO DO: "no top level expressions allowed in a .bind.niva file"]
+        | Expr => [
+            db addErrorFromTok: it token
+              withMsg: "no top level expressions allowed in a bind file"
+          ]
         |=> [
           list add: it
           db markBindStatement: it

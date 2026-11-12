@@ -835,9 +835,19 @@ Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: N
       db addErrorMessage: (ErrorWrongArgCount tok: this token msg: "Number of arguments for Map should be even")
     ]
     this elements unTypedBody isEmpty ifTrue: [
-      mapType = expectedMap expect: "Can't infer type of the Map collection without elements at " + token file path + ":" + token line toString
+      // an empty map can be typed later so keep a poison map and continue
+      expectedMapMaybe = expectedMap
+      expectedMapMaybe == null ifTrue: [
+        db addErrorFromTok: token
+          withMsg: "Cant infer type of an empty map at " + (token file path) + ":" + (token line toString)
+      ]
+      mapType = | expectedMapMaybe
+        | null => [
+            itemType = db dtc nothing
+            db addCollectionInstantiationIfAbsent: (MapT k: itemType v: itemType)
+          ]
+        |=> expectedMapMaybe
       typedBody = TypedBody v: {} t: db dtc unit listOfErrors: {}
-      db addCollectionInstantiationIfAbsent: mapType
       ^ MapLiteralT
         :token
         elements: typedBody
