@@ -663,36 +663,17 @@ constructor NivaCompiler [
           compileRepl = [code: String ->
             requestVersion <- requestVersion + 1
             sources = NivaBuildSystem findAllFilesFrom: watchPathMaybe withIO: io backend: "clj"
-            entrySourceMaybe = sources find: [it moduleId == entryPoint]
-            entrySource = entrySourceMaybe expect: "REPL entry source is missing"
-            prefix = entrySource content + "\n" + replHistory
-            startLine = (prefix split: "\n") count
-            combined = prefix + code + "\n"
-            replSources = sources map: [source ->
-              source moduleId == entryPoint
-                ifTrue: [NivaSourceInput moduleId: source moduleId relativePath: source relativePath
-                                             path: source path          content: combined]
-                ifFalse: [source]
-            ]
-            snapshot = WorkspaceSnapshot fromSources: replSources revision: requestVersion
-                                         :entryPoint              documentVersions: #{}
-            result = replSession compileSnapshot: snapshot :config
-                                 :requestVersion cancelled: false incremental: true
-            result commitReady
-              ifFalse: ["error\n" + (result diagnostics joinWith: "\n" transform: [it message])]
+            snippet = ReplSnippet compile: code :sources :entryPoint history: replHistory
+              session: replSession :config requestVersion: requestVersion
+            snippet ok
+              ifFalse: ["error\n" + (snippet diagnostics)]
               ifTrue: [
-                candidate = result candidate expect: "REPL compilation has no candidate"
-                ir = candidate irModule fromEntryLine: startLine
+                candidate = ((snippet result) expect: "REPL compilation has no result") candidate expect: "REPL compilation has no candidate"
+                ir = candidate irModule fromEntryLine: (snippet startLine)
                 clj = CljBackend fullFromIrModule: ir :debug mode: CljEmitMode.Repl
-                tokens = Lexer get-tokens: code file: (SourceFile path: rootFile)
-                parsed = Parser newParseTokens: tokens
-                keepsContext = parsed statements any: [statement ->
-                  | statement
-                  | VarDeclaration | DestructingAssign | TypeDecl | EnumDecl | UnionDecl | ExtendDecl | MessageDecl => true
-                  |=> false
-                ]
-                pendingHistory <- keepsContext ifTrue: [replHistory + code + "\n"] ifFalse: [replHistory]
-                pendingResult <- result
+                pendingHistory <- (snippet keepsContext)
+                  ifTrue: [replHistory + code + "\n"] ifFalse: [replHistory]
+                pendingResult <- snippet result
                 "ok\n" + clj
               ]
           ]

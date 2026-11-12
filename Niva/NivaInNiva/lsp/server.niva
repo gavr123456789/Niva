@@ -38,6 +38,18 @@ LspServerState withReport(report): LspCompileReport -> LspHandleResult =
     frame: ((report notice) frame)
 
 
+LspServerState withEval(outcomeMaybe): LspEvalOutcome? id: JsonValue? -> LspHandleResult = [
+  | outcomeMaybe
+  | null => this response: null id: id
+  |=> [
+      frame = LspTransport formatFrame: ((JsonRpcResponse success: id
+        result: (outcomeMaybe result)) toJsonStr)
+      LspHandleResult state: (LspServerState isInitialized: isInitialized isShutdown: isShutdown
+        isExited: isExited :verbose workspace: (outcomeMaybe workspace)) :frame
+    ]
+]
+
+
 LspServerState handleDocument(doc): LspDocument -> LspHandleResult = [
   workspaceMaybe = workspace
   | workspaceMaybe
@@ -197,6 +209,13 @@ LspServerState handleMessage(msg): LspParsedMessage -> LspHandleResult = [
         | null => JArray list: {}
         |=> LspSymbols workspaceSymbols: query workspace: workspaceMaybe
       ^ this response: resultMaybe id: (msg id)
+    ]
+  | "workspace/executeCommand" => [
+      workspaceMaybe = workspace
+      outcomeMaybe = | workspaceMaybe
+        | null => null
+        |=> LspEvaluate execute: (msg params) workspace: workspaceMaybe
+      ^ this withEval: outcomeMaybe id: (msg id)
     ]
   |=> [
       // unknown notifications stay silent and cancel request is one of them

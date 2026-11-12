@@ -945,3 +945,126 @@ Person greet -> String = "hi"
   text = symbolsMaybe toJsonStr
   Assert that: (text contains: "\"name\": \"greet\"") equals: true
 ]
+
+Test lspCapabilitiesAdvertiseExecuteCommand = [
+  text = (LspCapabilities serverCapabilities) toJsonStr
+  Assert that: (text contains: "executeCommandProvider") equals: true
+  Assert that: (text contains: "niva.doIt") equals: true
+  Assert that: (text contains: "niva.printIt") equals: true
+]
+
+Test lspExecuteCommandAnswersWithoutProject = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  handled = state processRawMessage: """{"jsonrpc": "2.0", "id": 9, "method": "workspace/executeCommand", "params": {"command": "niva.doIt", "arguments": ["file:///tmp/doc.niva", "3 + 4"]}}"""
+  rawFrame = (handled frame) expect: "execute command must answer"
+  Assert that: (rawFrame contains: "method not found") equals: false
+  Assert that: (rawFrame contains: "project root file is missing") equals: true
+]
+
+Test lspExecuteCommandUnknownCommandIsStructuredError = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  handled = state processRawMessage: """{"jsonrpc": "2.0", "id": 10, "method": "workspace/executeCommand", "params": {"command": "niva.zzz", "arguments": ["file:///tmp/doc.niva", "3 + 4"]}}"""
+  rawFrame = (handled frame) expect: "unknown command must answer"
+  Assert that: (rawFrame contains: "unsupported command: niva.zzz") equals: true
+]
+
+Test lspExecuteCommandMalformedArgumentsAreStructuredError = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  handled = state processRawMessage: """{"jsonrpc": "2.0", "id": 11, "method": "workspace/executeCommand", "params": {"command": "niva.doIt", "arguments": ["file:///tmp/doc.niva"]}}"""
+  rawFrame = (handled frame) expect: "malformed arguments must answer"
+  Assert that: (rawFrame contains: "arguments must be [uri, code]") equals: true
+]
+
+Test lspEvalCommandParseReadsArguments = [
+  params = """{"command": "niva.doIt", "arguments": ["file:///tmp/x.niva", "3 + 4"]}""" toJson
+  requestMaybe = LspEvalCommand parse: "niva.doIt" params: params
+  request = requestMaybe expect: "arguments must parse"
+  Assert that: request path equals: "/tmp/x.niva"
+  Assert that: request code equals: "3 + 4"
+]
+
+Test lspEvalCommandParseRejectsBadArguments = [
+  short = """{"arguments": ["file:///tmp/x.niva"]}""" toJson
+  Assert that: (LspEvalCommand parse: "niva.doIt" params: short) equals: null
+  emptyCode = """{"arguments": ["file:///tmp/x.niva", ""]}""" toJson
+  Assert that: (LspEvalCommand parse: "niva.doIt" params: emptyCode) equals: null
+]
+
+Test lspEvalDoItOnExpression = [
+  workspaceMaybe = LspEvaluate evalTestWorkspace
+  workspace = workspaceMaybe expect: "eval test workspace must build"
+  request = LspEvalCommand command: "niva.doIt" path: (workspace rootFile) code: "3 + 4"
+  canned = LspEvalRun ok: true value: "" output: "" error: ""
+  outcome = LspEvaluate evaluate: request workspace: workspace cannedRun: canned
+  text = (outcome result) toJsonStr
+  Assert that: (text contains: "\"ok\": true") equals: true
+  Assert that: (text contains: "\"value\": \"\"") equals: true
+  Assert that: (text contains: "durationMs") equals: true
+  Assert that: (outcome workspace evalVersion) equals: 1
+  // a plain expression leaves no history behind
+  Assert that: (outcome workspace evalHistory) equals: ""
+]
+
+Test lspEvalPrintItReturnsValue = [
+  workspaceMaybe = LspEvaluate evalTestWorkspace
+  workspace = workspaceMaybe expect: "eval test workspace must build"
+  request = LspEvalCommand command: "niva.printIt" path: (workspace rootFile) code: "3 + 4"
+  canned = LspEvalRun ok: true value: "7" output: "" error: ""
+  outcome = LspEvaluate evaluate: request workspace: workspace cannedRun: canned
+  text = (outcome result) toJsonStr
+  Assert that: (text contains: "\"ok\": true") equals: true
+  Assert that: (text contains: "\"value\": \"7\"") equals: true
+]
+
+Test lspEvalKeepsContextBetweenCalls = [
+  workspaceMaybe = LspEvaluate evalTestWorkspace
+  workspace = workspaceMaybe expect: "eval test workspace must build"
+  declare = LspEvalCommand command: "niva.doIt" path: (workspace rootFile) code: "mut x = 3"
+  first = LspEvaluate evaluate: declare workspace: workspace
+    cannedRun: (LspEvalRun ok: true value: "" output: "" error: "")
+  // a declaration stays in the session history
+  Assert that: (first workspace evalHistory) equals: "mut x = 3\n"
+  use = LspEvalCommand command: "niva.printIt" path: (first workspace rootFile) code: "x + 4"
+  second = LspEvaluate evaluate: use workspace: (first workspace)
+    cannedRun: (LspEvalRun ok: true value: "7" output: "" error: "")
+  text = (second result) toJsonStr
+  Assert that: (text contains: "\"ok\": true") equals: true
+  Assert that: (second workspace evalVersion) equals: 2
+]
+
+Test lspEvalCompileErrorIsStructuredError = [
+  workspaceMaybe = LspEvaluate evalTestWorkspace
+  workspace = workspaceMaybe expect: "eval test workspace must build"
+  request = LspEvalCommand command: "niva.doIt" path: (workspace rootFile) code: "3 +"
+  outcome = LspEvaluate evaluate: request workspace: workspace cannedRun: null
+  text = (outcome result) toJsonStr
+  Assert that: (text contains: "\"ok\": false") equals: true
+  Assert that: (text contains: "\"error\": \"\"") equals: false
+  // a failed snippet advances neither the version nor the history
+  Assert that: (outcome workspace evalVersion) equals: 0
+  Assert that: (outcome workspace evalHistory) equals: ""
+]
+
+Test lspEvalUsesOpenDocumentContext = [
+  workspaceMaybe = LspEvaluate evalTestWorkspace
+  workspace = workspaceMaybe expect: "eval test workspace must build"
+  docSource = """
+type Person
+  name: String
+
+constructor Person name: String -> Person = [
+  this name: name
+]
+
+p = Person name: "x"
+""" trimIndent
+  doc = LspDocument uri: ("file://" + workspace rootFile) path: workspace rootFile
+    version: 1.0 content: docSource
+  opened = workspace withDocument: doc
+  request = LspEvalCommand command: "niva.printIt" path: (opened rootFile) code: "p name"
+  outcome = LspEvaluate evaluate: request workspace: opened
+    cannedRun: (LspEvalRun ok: true value: "x" output: "" error: "")
+  text = (outcome result) toJsonStr
+  Assert that: (text contains: "\"ok\": true") equals: true
+  Assert that: (text contains: "\"value\": \"x\"") equals: true
+]

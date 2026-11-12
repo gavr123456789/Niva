@@ -1,0 +1,222 @@
+// workspace/executeCommand: niva.doIt and niva.printIt
+// a snippet compiles against the entry module extended with the accepted eval
+// history (same mechanics as the watch repl) and runs in a fresh bb or clojure
+// process over the self contained emitted clj; the answer is a json object
+
+type LspEvalCommand
+  command: String
+  path: String
+  code: String
+
+type LspEvalOutcome
+  workspace: LspWorkspace
+  result: JsonValue
+
+type LspEvalRun
+  ok: Bool
+  value: String
+  output: String
+  error: String
+
+type LspEvaluate
+
+static LspEvalCommand supported(command): String -> Bool =
+  (command == "niva.doIt") || (command == "niva.printIt")
+
+static LspEvalCommand parse(command): String params: JsonValue? -> LspEvalCommand? = [
+  argsMaybe = LspJson member: params key: "arguments"
+  mut uriMaybe::String? = null
+  mut codeMaybe::String? = null
+  | argsMaybe
+  | JArray => [
+      list = argsMaybe list
+      (list count >= 2) ifTrue: [
+        uriMaybe <- LspJson stringOf: (list at: 0)
+        codeMaybe <- LspJson stringOf: (list at: 1)
+        ()
+      ] ifFalse: [()]
+    ]
+  |=> ()
+  pathMaybe = | uriMaybe
+    | null => null
+    |=> LspDocument pathFromUri: uriMaybe
+  code = | codeMaybe
+    | null => ""
+    |=> codeMaybe
+  | pathMaybe
+  | null => null
+  |=> (code isNotEmpty)
+    ifTrue: [LspEvalCommand command: command path: pathMaybe code: code]
+    ifFalse: [null]
+]
+
+static LspEvaluate execute(params): JsonValue? workspace: LspWorkspace -> LspEvalOutcome = [
+  commandMaybe = LspJson stringOf: (LspJson member: params key: "command")
+  | commandMaybe
+  | null => LspEvaluate failure: workspace text: "executeCommand requires a command name"
+  |=> [
+      (LspEvalCommand supported: commandMaybe) ifTrue: [
+        requestMaybe = LspEvalCommand parse: commandMaybe params: params
+        | requestMaybe
+        | null => LspEvaluate failure: workspace
+            text: "executeCommand arguments must be [uri, code]"
+        |=> LspEvaluate evaluate: requestMaybe workspace: workspace cannedRun: null
+      ] ifFalse: [
+        LspEvaluate failure: workspace text: ("unsupported command: " + commandMaybe)
+      ]
+    ]
+]
+
+// cannedRun replaces the real bb/clojure run so tests can drive the
+// compilation and the state handling without a runtime
+static LspEvaluate evaluate(request): LspEvalCommand workspace: LspWorkspace
+    cannedRun: LspEvalRun? -> LspEvalOutcome = [
+  (workspace io exists path: workspace rootFile) ifFalse: [
+    ^ LspEvaluate failure: workspace text: ("project root file is missing: " + (workspace rootFile))
+  ]
+  sourcesMaybe = LspEvaluate evalSources: workspace
+  | sourcesMaybe
+  | null => LspEvaluate failure: workspace text: "the project has no niva sources"
+  |=> [
+      started = System currentTimeMillis
+      baseSession = ((workspace evalSession revision) == 0) && ((workspace session revision) > 0)
+        ifTrue: [workspace session] ifFalse: [workspace evalSession]
+      requestVersion = (workspace evalVersion) + 1
+      snippet = ReplSnippet compile: (request code) sources: sourcesMaybe
+        entryPoint: (workspace entryPoint) history: (workspace evalHistory)
+        session: baseSession config: (LspEvaluate evalConfig) requestVersion: requestVersion
+      snippet ok
+        ifFalse: [
+          finished = System currentTimeMillis
+          result = LspEvaluate json: false value: "" output: "" error: (snippet diagnostics)
+            duration: (finished - started)
+          LspEvalOutcome workspace: workspace result: result
+        ]
+        ifTrue: [
+          candidate = ((snippet result) expect: "eval compilation has no result") candidate expect: "eval compilation has no candidate"
+          clj = CljBackend fullFromIrModule: (candidate irModule) debug: false mode: CljEmitMode.Repl
+          run = | cannedRun
+            | null => LspEvaluate runClj: clj printIt: (request command == "niva.printIt")
+              workspace: workspace
+            |=> cannedRun
+          finished = System currentTimeMillis
+          nextWorkspace = run ok
+            ifTrue: [
+              LspWorkspace rootFile: (workspace rootFile) io: (workspace io)
+                entryPoint: (workspace entryPoint) config: (workspace config)
+                docs: (workspace docs) session: (workspace session)
+                requestVersion: (workspace requestVersion) verbose: (workspace verbose)
+                evalSession: (baseSession commitResult: ((snippet result) expect: "eval compilation has no result") incremental: true)
+                evalHistory: ((snippet keepsContext)
+                  ifTrue: [(workspace evalHistory) + (request code) + "\n"]
+                  ifFalse: [workspace evalHistory])
+                evalVersion: requestVersion
+            ]
+            ifFalse: [workspace]
+          result = LspEvaluate json: (run ok) value: (run value) output: (run output)
+            error: (run error) duration: (finished - started)
+          LspEvalOutcome workspace: nextWorkspace result: result
+        ]
+    ]
+]
+
+// sources of the project with the open documents overlaid on top
+static LspEvaluate evalSources(workspace): LspWorkspace -> List(NivaSourceInput)? = [
+  sources = NivaBuildSystem findAllFilesFrom: workspace rootFile
+    withIO: workspace io backend: "clj"
+  sources isEmpty ifTrue: [^ null]
+  ^ sources map: [source ->
+      docMaybe = workspace docs at: (workspace absolutePath: source path)
+      | docMaybe
+      | null => source
+      |=> NivaSourceInput moduleId: source moduleId relativePath: source relativePath
+        path: source path content: docMaybe content
+    ]
+]
+
+// the eval session always compiles for the clj backend
+static LspEvaluate evalConfig -> CompilerConfigFingerprint =
+  CompilerConfigFingerprint compilerVersion: "nin-lsp-eval" irSchema: "nir/v0" backend: "clj"
+    target: "jvm" abiOptions: "" hotReload: false coreAbiHash: ""
+
+static LspEvaluate failure(workspace): LspWorkspace text: String -> LspEvalOutcome = [
+  result = LspEvaluate json: false value: "" output: "" error: text duration: (0 toLong)
+  LspEvalOutcome workspace: workspace result: result
+]
+
+static LspEvaluate json(ok): Bool value: String output: String error: String
+    duration: Long -> JsonValue = [
+  map::mut Map(String, JsonValue) = #{}
+  map at: "ok" put: (JBool value: ok)
+  map at: "value" put: (JString value: (value lspSafeText))
+  map at: "output" put: (JString value: (output lspSafeText))
+  map at: "error" put: (JString value: (error lspSafeText))
+  map at: "durationMs" put: (JNumber value: ((duration toString) toDouble))
+  ^ JObject map: map
+]
+
+// writes the emitted clj next to the project clj runtime and runs it once;
+// printIt captures the value of the last form into its own file so program
+// output stays clean in the output field
+static LspEvaluate runClj(clj): String printIt: Bool workspace: LspWorkspace -> LspEvalRun = [
+  io = workspace io
+  projectRoot = io getParent path: workspace rootFile
+  cljDir = projectRoot + "/.niva_clj"
+  io ensureCljProjectAt: cljDir hotReload: true
+  io writeFile file: cljDir + "/repl-eval.clj" content: clj
+  runtimeMaybe = LspEvaluate runtimeFor: io
+  | runtimeMaybe
+  | null => [
+      io delete path: cljDir + "/repl-eval.clj"
+      LspEvalRun ok: false value: "" output: ""
+        error: "no clojure runtime found: install babashka (bb) or the clojure cli"
+    ]
+  |=> [
+      script = printIt
+        ifTrue: ["(spit \"repl-eval.value\" (pr-str (load-string (slurp \"repl-eval.clj\"))))"]
+        ifFalse: ["(load-string (slurp \"repl-eval.clj\"))"]
+      shell = runtimeMaybe + " -e '" + script + "' > repl-eval.out 2> repl-eval.err"
+      exitCode = io runProgramFromPath path: cljDir args: {"sh" "-c" shell}
+      outputMaybe = LspEvaluate readCapped: cljDir + "/repl-eval.out" io: io
+      errorMaybe = LspEvaluate readCapped: cljDir + "/repl-eval.err" io: io
+      mut valueMaybe::String? = (printIt && (exitCode == 0))
+        ifTrue: [LspEvaluate readCapped: cljDir + "/repl-eval.value" io: io]
+        ifFalse: [null]
+      (io exists path: cljDir + "/repl-eval.clj") ifTrue: [
+        io delete path: cljDir + "/repl-eval.clj"
+      ] ifFalse: [()]
+      (io exists path: cljDir + "/repl-eval.value") ifTrue: [
+        io delete path: cljDir + "/repl-eval.value"
+      ] ifFalse: [()]
+      ^ LspEvalRun ok: (exitCode == 0)
+        value: (valueMaybe orElse: "")
+        output: (outputMaybe orElse: "")
+        error: ((exitCode == 0) ifTrue: [""] ifFalse: [(errorMaybe orElse: "evaluation failed")])
+    ]
+]
+
+// first available clj runtime: babashka starts much faster than the jvm
+static LspEvaluate runtimeFor(io): IO_Container -> String? = [
+  bbFound = (io runProgram args: {"sh" "-c" "command -v bb >/dev/null 2>&1"}) == 0
+  bbFound ifTrue: [^ "bb"]
+  clojureFound = (io runProgram args: {"sh" "-c" "command -v clojure >/dev/null 2>&1"}) == 0
+  clojureFound ifTrue: [^ "clojure"]
+  ^ null
+]
+
+// a tiny throwaway project for eval tests
+static LspEvaluate evalTestWorkspace -> LspWorkspace? = [
+  io = IO_Container new
+  root = ".niva_go/lsp-eval-tests"
+  io deleteRecursively path: root
+  io createDirectories path: root
+  io writeFile file: root + "/main.niva" content: "1 echo"
+  ^ LspWorkspace fresh: (root + "/main.niva") withIO: io verbose: false
+]
+
+static LspEvaluate readCapped(path): String io: IO_Container -> String? = [
+  (io exists path: path) ifFalse: [^ null]
+  text = io readFile path: path
+  (text count > 8000) ifTrue: [^ (text slice: 0..7999) + " ..."]
+  ^ text
+]

@@ -137,6 +137,10 @@ constructor LspCapabilities serverCapabilities -> JsonValue = [
   completionOptions::mut Map(String, JsonValue) = #{}
   completionOptions at: "triggerCharacters" put: (JArray list: {(JString value: ".")})
   caps at: "completionProvider" put: (JObject map: completionOptions)
+  executeOptions::mut Map(String, JsonValue) = #{}
+  executeOptions at: "commands" put: (JArray list: {
+    (JString value: "niva.doIt") (JString value: "niva.printIt")})
+  caps at: "executeCommandProvider" put: (JObject map: executeOptions)
 
   serverInfo::mut Map(String, JsonValue) = #{}
   serverInfo at: "name" put: (JString value: "niva-lsp")

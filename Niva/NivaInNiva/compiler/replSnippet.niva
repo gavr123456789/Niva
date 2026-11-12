@@ -1,0 +1,66 @@
+// repl-style snippet compilation shared by watch and the lsp eval bridge
+// a snippet is compiled against the entry source extended with the accepted history
+// a malformed snippet throws inside the compiler so the compilation is protected
+// and reported as diagnostics instead
+
+type ReplSnippet
+  ok: Bool
+  diagnostics: String
+  result: CompilerCompilationResult?
+  startLine: Int
+  keepsContext: Bool
+
+static ReplSnippet compile(code): String sources: List(NivaSourceInput)
+    entryPoint: String history: String session: CompilerSession
+    config: CompilerConfigFingerprint requestVersion: Int -> ReplSnippet = [
+  entrySourceMaybe = sources find: [source -> source moduleId == entryPoint]
+  entrySource = entrySourceMaybe expect: "REPL entry source is missing"
+  prefix = (entrySource content) + "\n" + history
+  startLine = (prefix split: "\n") count
+  combined = prefix + code + "\n"
+  replSources = sources map: [source ->
+    (source moduleId == entryPoint)
+      ifTrue: [NivaSourceInput moduleId: source moduleId relativePath: source relativePath
+                                             path: source path          content: combined]
+      ifFalse: [source]
+  ]
+  mut snippetMaybe::ReplSnippet? = null
+  caught = JvmReloadHost captureError: [
+    snapshot = WorkspaceSnapshot fromSources: replSources revision: requestVersion
+                                           :entryPoint              documentVersions: #{}
+    result = session compileSnapshot: snapshot :config
+                                   :requestVersion cancelled: false incremental: true
+    snippetMaybe <- (result commitReady
+      ifFalse: [
+        ReplSnippet ok: false
+          diagnostics: (result diagnostics joinWith: "\n" transform: [it message])
+          result: result startLine: startLine keepsContext: false
+      ]
+      ifTrue: [
+        ReplSnippet ok: true diagnostics: "" result: result startLine: startLine
+          keepsContext: (ReplSnippet keepsContextOf: code path: entrySource path)
+      ])
+    ""
+  ]
+  caught isEmpty
+    ifTrue: [snippetMaybe expect: "REPL snippet compilation must produce a result"]
+    ifFalse: [
+      ReplSnippet ok: false diagnostics: (ReplSnippet panicText: caught)
+        result: null startLine: startLine keepsContext: false
+    ]
+]
+
+// compiler panics arrive from captureError with an error marker in front
+static ReplSnippet panicText(text): String -> String =
+  (text startsWith: "error\n") ifTrue: [text drop: 6] ifFalse: [text]
+
+// declarations keep the snippet in the session history so later snippets see them
+static ReplSnippet keepsContextOf(code): String path: String -> Bool = [
+  tokens = Lexer get-tokens: code file: (SourceFile path: path)
+  parsed = Parser newParseTokens: tokens
+  parsed statements any: [statement ->
+    | statement
+    | VarDeclaration | DestructingAssign | TypeDecl | EnumDecl | UnionDecl | ExtendDecl | MessageDecl => true
+    |=> false
+  ]
+]
