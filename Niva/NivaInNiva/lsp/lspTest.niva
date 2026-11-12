@@ -787,3 +787,161 @@ v
   Assert that: (labels contains: "name") equals: false
   Assert that: (labels contains: "sas") equals: false
 ]
+
+Test lspCapabilitiesAdvertiseSymbols = [
+  text = (LspCapabilities serverCapabilities) toJsonStr
+  Assert that: (text contains: "documentSymbolProvider") equals: true
+  Assert that: (text contains: "workspaceSymbolProvider") equals: true
+]
+
+Test lspDocumentSymbolsWithoutWorkspaceAnswersNull = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  handled = state processRawMessage: """{"jsonrpc": "2.0", "id": 7, "method": "textDocument/documentSymbol", "params": {"textDocument": {"uri": "file:///tmp/doc.niva"}}}"""
+  rawFrame = (handled frame) expect: "document symbol must answer"
+  Assert that: (rawFrame contains: "method not found") equals: false
+]
+
+Test lspWorkspaceSymbolWithoutWorkspaceAnswersEmpty = [
+  state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
+  handled = state processRawMessage: """{"jsonrpc": "2.0", "id": 8, "method": "workspace/symbol", "params": {"query": ""}}"""
+  rawFrame = (handled frame) expect: "workspace symbol must answer"
+  Assert that: (rawFrame contains: "method not found") equals: false
+]
+
+Test lspDocumentSymbolsListTypeAndMethods = [
+  source = """
+type Person
+  name: String
+  age: Int
+
+Person greet -> String = "hi"
+
+Person describe: String sep: String -> String = "x"
+
+constructor Person name: String -> Person = [
+  this name: name
+]
+""" trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: (resolver db listOfErrors count) equals: 0
+  symbolsMaybe = LspSymbols documentSymbolsFor: resolver moduleId: "main"
+  entries = symbolsMaybe expect: "document symbols must exist"
+  text = entries toJsonStr
+  Assert that: (text contains: "\"name\": \"Person\"") equals: true
+  Assert that: (text contains: "\"kind\": 5.0") equals: true
+  Assert that: (text contains: "\"children\"") equals: true
+  Assert that: (text contains: "\"name\": \"greet\"") equals: true
+  Assert that: (text contains: "\"name\": \"describe:sep:\"") equals: true
+  Assert that: (text contains: "\"kind\": 6.0") equals: true
+  Assert that: (text contains: "\"kind\": 9.0") equals: true
+  Assert that: (text contains: "\"detail\": \"name: String age: Int\"") equals: true
+  Assert that: (text contains: "\"detail\": \"Person greet -> String\"") equals: true
+]
+
+Test lspDocumentSymbolsMethodSelectionPointsAtName = [
+  source = """
+type Person
+  name: String
+
+Person greet -> String = "hi"
+""" trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  symbolsMaybe = LspSymbols documentSymbolsFor: resolver moduleId: "main"
+  entries = symbolsMaybe expect: "document symbols must exist"
+  text = entries toJsonStr
+  // the selection range of greet sits on line 4 zero based
+  Assert that: (text contains: "\"line\": 3.0") equals: true
+]
+
+Test lspDocumentSymbolsTopLevelMethodStaysTopLevel = [
+  source = """
+Int double -> Int = this * 2
+""" trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: (resolver db listOfErrors count) equals: 0
+  symbolsMaybe = LspSymbols documentSymbolsFor: resolver moduleId: "main"
+  entries = symbolsMaybe expect: "document symbols must exist"
+  text = entries toJsonStr
+  Assert that: (text contains: "\"name\": \"double\"") equals: true
+  Assert that: (text contains: "\"kind\": 6.0") equals: true
+  Assert that: (text contains: "\"children\"") equals: false
+]
+
+Test lspDocumentSymbolsExtendMethodsJoinDeclaredType = [
+  source = """
+type Person
+  name: String
+
+extend Person [
+  on shout -> String = "ah"
+]
+""" trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: (resolver db listOfErrors count) equals: 0
+  symbolsMaybe = LspSymbols documentSymbolsFor: resolver moduleId: "main"
+  entries = symbolsMaybe expect: "document symbols must exist"
+  text = entries toJsonStr
+  Assert that: (text contains: "\"name\": \"shout\"") equals: true
+  Assert that: (text contains: "\"children\"") equals: true
+]
+
+Test lspDocumentSymbolsEnumSymbol = [
+  source = """
+enum Color = Red | Green
+""" trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: (resolver db listOfErrors count) equals: 0
+  symbolsMaybe = LspSymbols documentSymbolsFor: resolver moduleId: "main"
+  entries = symbolsMaybe expect: "document symbols must exist"
+  text = entries toJsonStr
+  Assert that: (text contains: "\"name\": \"Color\"") equals: true
+  Assert that: (text contains: "\"kind\": 10.0") equals: true
+  Assert that: (text contains: "Red, Green") equals: true
+]
+
+Test lspSelectorOfUnmanglesKeyword = [
+  Assert that: (LspSymbols selectorOf: "foo__bar" argCount: 2) equals: "foo:bar:"
+  Assert that: (LspSymbols selectorOf: "greet" argCount: 0) equals: "greet"
+  Assert that: (LspSymbols selectorOf: "+" argCount: 1) equals: "+"
+]
+
+Test lspWorkspaceSymbolsFindTypesAndMethods = [
+  source = """
+type Person
+  name: String
+
+Person greet -> String = "hi"
+
+Int double -> Int = this * 2
+""" trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: (resolver db listOfErrors count) equals: 0
+  symbolsMaybe = LspSymbols workspaceSymbolsFor: "greet" resolver: resolver
+  text = symbolsMaybe toJsonStr
+  Assert that: (text contains: "\"name\": \"greet\"") equals: true
+  Assert that: (text contains: "\"kind\": 6.0") equals: true
+  Assert that: (text contains: "\"containerName\"") equals: true
+  Assert that: (text contains: "file://") equals: true
+  // empty query lists everything
+  allSymbols = LspSymbols workspaceSymbolsFor: "" resolver: resolver
+  allText = allSymbols toJsonStr
+  Assert that: (allText contains: "\"name\": \"Person\"") equals: true
+  Assert that: (allText contains: "\"name\": \"greet\"") equals: true
+  Assert that: (allText contains: "\"name\": \"double\"") equals: true
+  // nothing matches a random query
+  none = LspSymbols workspaceSymbolsFor: "zzzz" resolver: resolver
+  Assert that: ((none toJsonStr) contains: "\"name\"") equals: false
+]
+
+Test lspWorkspaceSymbolsQueryIsCaseInsensitive = [
+  source = """
+type Person
+  name: String
+
+Person greet -> String = "hi"
+""" trimIndent
+  resolver = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  symbolsMaybe = LspSymbols workspaceSymbolsFor: "GRE" resolver: resolver
+  text = symbolsMaybe toJsonStr
+  Assert that: (text contains: "\"name\": \"greet\"") equals: true
+]

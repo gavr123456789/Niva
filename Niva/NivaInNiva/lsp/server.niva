@@ -177,6 +177,27 @@ LspServerState handleMessage(msg): LspParsedMessage -> LspHandleResult = [
       | null => [^ LspHandleResult state: this frame: null]
       |=> handledMaybe
     ]
+  | "textDocument/documentSymbol" => [
+      pathMaybe = LspDocument pathFromParams: (msg params)
+      workspaceMaybe = workspace
+      resultMaybe = | workspaceMaybe
+        | null => null
+        |=> | pathMaybe
+            | null => null
+            |=> LspSymbols documentSymbols: pathMaybe workspace: workspaceMaybe
+      ^ this response: resultMaybe id: (msg id)
+    ]
+  | "workspace/symbol" => [
+      queryMaybe = LspJson stringOf: (LspJson member: (msg params) key: "query")
+      query = | queryMaybe
+        | null => ""
+        |=> queryMaybe
+      workspaceMaybe = workspace
+      resultMaybe = | workspaceMaybe
+        | null => JArray list: {}
+        |=> LspSymbols workspaceSymbols: query workspace: workspaceMaybe
+      ^ this response: resultMaybe id: (msg id)
+    ]
   |=> [
       // unknown notifications stay silent and cancel request is one of them
       frame = msg isRequest

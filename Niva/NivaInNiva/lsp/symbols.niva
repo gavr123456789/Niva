@@ -1,0 +1,369 @@
+// document and workspace symbols built from the resolver lookup tables
+
+type LspSymbols
+
+// one workspace symbol match before it becomes json
+type LspSymbolMatch
+  name: String
+  kind: Double
+  container: String
+  token: Token
+
+// keyword methods keep their selector as parts joined by __
+static LspSymbols selectorOf(name): String argCount: Int -> String =
+  (name contains: "__") not
+    ifTrue: [name]
+    ifFalse: [
+      parts = name split: "__"
+      (parts count == argCount)
+        ifTrue: [(parts joinWith: "" transform: [it + ":"])]
+        ifFalse: [name]
+    ]
+
+static LspSymbols tokenStart(token): Token -> JsonValue =
+  LspJson position: (token line - 1) character: (token start - 1)
+
+static LspSymbols tokenEnd(token): Token -> JsonValue =
+  LspJson position: (token line - 1) character: (token end - 1)
+
+// range of one token
+static LspSymbols tokenRange(token): Token -> JObject = [
+  range::mut Map(String, JsonValue) = #{}
+  range at: "start" put: (LspSymbols tokenStart: token)
+  range at: "end" put: (LspSymbols tokenEnd: token)
+  ^ JObject map: range
+]
+
+// span from the first token up to the boundary token of the next statement
+// the boundary start position is the exclusive end of the span
+static LspSymbols spanRange(first): Token boundary: Token -> JObject = [
+  sameSpot = (first line == boundary line) && (first start == boundary start)
+  endValue = sameSpot
+    ifTrue: [LspSymbols tokenEnd: first]
+    ifFalse: [LspJson position: (boundary line - 1) character: (boundary start - 1)]
+  range::mut Map(String, JsonValue) = #{}
+  range at: "start" put: (LspSymbols tokenStart: first)
+  range at: "end" put: endValue
+  ^ JObject map: range
+]
+
+// one document symbol entry with optional children
+static LspSymbols symbolJson(name): String kind: Double detail: String
+    range: JObject selection: Token children: List(JsonValue)? -> JObject = [
+  selectionRange = LspSymbols tokenRange: selection
+  map::mut Map(String, JsonValue) = #{}
+  map at: "name" put: (JString value: name)
+  map at: "kind" put: (JNumber value: kind)
+  map at: "range" put: range
+  map at: "selectionRange" put: selectionRange
+  (detail isNotEmpty) ifTrue: [map at: "detail" put: (JString value: detail)] ifFalse: [()]
+  childrenMaybe = children
+  | childrenMaybe
+  | null => ()
+  |=> map at: "children" put: (JArray list: childrenMaybe)
+  ^ JObject map: map
+]
+
+// selection token of a type declaration falls back to the statement token
+static LspSymbols typeSelectionToken(db): TyperDB name: String fallback: Token -> Token = [
+  typeMaybe = db tryFindTypeByName: name
+  tokenMaybe = | typeMaybe
+    | null => null
+    |=> LspNavigation typeDeclarationToken: db forType: typeMaybe
+  | tokenMaybe
+  | null => fallback
+  |=> tokenMaybe
+]
+
+// selection token of a method declaration falls back to the statement token
+static LspSymbols methodSelectionToken(db): TyperDB receiver: NivaType name: String
+    fallback: Token -> Token = [
+  key = (receiver pkgName) + "." + (receiver name) + "." + name
+  (db methodDeclarationNameTokens containsKey: key) ifTrue: [
+    found = db methodDeclarationNameTokens at: key
+    ^ found expect: "method name token must exist"
+  ]
+  (db methodDeclarationTokens containsKey: key) ifTrue: [
+    found = db methodDeclarationTokens at: key
+    ^ found expect: "method token must exist"
+  ]
+  ^ fallback
+]
+
+// method signature shown as the symbol detail
+static LspSymbols methodDetail(receiver): NivaType name: String args: List::NameAndTypeInfo
+    returnType: TypeInfo -> String = [
+  selector = LspSymbols selectorOf: name argCount: (args count)
+  argsText = args isEmpty
+    ifTrue: [""]
+    ifFalse: [" " + (args joinWith: " " transform: [arg ->
+      (arg name) + ": " + ((arg typeInfo t) nameForInfo)])]
+  ^ (receiver nameForInfo) + " " + selector + argsText + " -> " + ((returnType t) nameForInfo)
+]
+
+// token that opens the next top level statement or the statement itself at the end
+static LspSymbols boundaryToken(index): Int statements: List(TypedStatement) -> Token =
+  index + 1 < (statements count)
+    ifTrue: [(statements at: index + 1) token]
+    ifFalse: [(statements at: index) token]
+
+// inside an extend the next message closes the span and the last one
+// is closed by the next top level statement
+static LspSymbols extendBoundaryToken(ext): ExtendDeclT msgIndex: Int index: Int
+    statements: List(TypedStatement) -> Token =
+  msgIndex + 1 < (ext messages count)
+    ifTrue: [((ext messages) at: msgIndex + 1) token]
+    ifFalse: [LspSymbols boundaryToken: index statements: statements]
+
+// hierarchical symbols of one file: types carry their methods as children
+
+// method symbol shared by the top level and the type children
+static LspSymbols methodSymbol(resolver): ResolverHelper decl: MessageDeclT boundary: Token -> JsonValue = [
+  selection = LspSymbols methodSelectionToken: resolver db receiver: decl receiver
+    name: decl name fallback: decl token
+  kind = decl isConstructor ifTrue: [9.0] ifFalse: [6.0]
+  detail = LspSymbols methodDetail: decl receiver name: decl name args: decl args
+    returnType: decl returnType
+  ^ LspSymbols symbolJson: (LspSymbols selectorOf: decl name argCount: (decl args count))
+    kind: kind detail: detail
+    range: (LspSymbols spanRange: decl token boundary: boundary)
+    selection: selection children: null
+]
+
+// appends one child rebuilding the stored list so mutability survives
+static LspSymbols addChild(lists): mut Map(String, mut List(JsonValue)) typeName: String
+    entry: JsonValue -> Unit = [
+  listMaybe = lists at: typeName
+  next::mut List(JsonValue) = {}!
+  | listMaybe
+  | null => ()
+  |=> listMaybe forEach: [it -> next add: it]
+  next add: entry
+  lists at: typeName put: next
+  ()
+]
+
+static LspSymbols documentSymbolsFor(resolver): ResolverHelper moduleId: String -> JsonValue? = [
+  statementsMaybe = resolver fileToStatements at: moduleId
+  | statementsMaybe
+  | null => null
+  |=> [
+      statements = statementsMaybe
+      childrenByType::mut Map(String, mut List(JsonValue)) = #{}!
+      entries::mut List(JsonValue) = {}!
+
+      // types declared in this file collect the methods of their receiver
+      declaredTypes::mut Set(String) = #()!
+      statements forEach: [stmt ->
+        | stmt
+        | TypeDeclT => declaredTypes add: stmt name
+        | EnumDeclT => declaredTypes add: stmt name
+        | UnionDeclT => declaredTypes add: stmt name
+        | HostTypeDeclT => declaredTypes add: stmt name
+        |=> ()
+      ]
+
+      // methods of types declared in this file become children of the type
+      statements forEachIndexed: [index, stmt ->
+        | stmt
+        | MessageDeclT => [
+            (declaredTypes contains: (stmt receiver name)) ifTrue: [
+              LspSymbols addChild: childrenByType typeName: (stmt receiver name)
+                entry: (LspSymbols methodSymbol: resolver decl: stmt
+                  boundary: (LspSymbols boundaryToken: index statements: statements))
+            ] ifFalse: [()]
+          ]
+        | ExtendDeclT => [
+            stmt messages forEachIndexed: [msgIndex, msg ->
+              (declaredTypes contains: (stmt receiver name)) ifTrue: [
+                boundary = LspSymbols extendBoundaryToken: stmt msgIndex: msgIndex
+                  index: index statements: statements
+                LspSymbols addChild: childrenByType typeName: (stmt receiver name)
+                  entry: (LspSymbols methodSymbol: resolver decl: msg boundary: boundary)
+              ] ifFalse: [()]
+            ]
+          ]
+        |=> []
+      ]
+
+      statements forEachIndexed: [index, stmt ->
+        boundary = LspSymbols boundaryToken: index statements: statements
+        | stmt
+        | TypeDeclT => [
+            fields = stmt fields map: [field -> (field name) + ": " + ((field typeInfo t) nameForInfo)]
+            entry = LspSymbols symbolJson: stmt name kind: 5.0 detail: (fields joinWith: " " transform: [it])
+              range: (LspSymbols spanRange: stmt token boundary: boundary)
+              selection: (LspSymbols typeSelectionToken: resolver db name: stmt name fallback: stmt token)
+              children: (childrenByType at: stmt name)
+            entries add: entry
+            ()
+          ]
+        | EnumDeclT => [
+            entry = LspSymbols symbolJson: stmt name kind: 10.0
+              detail: (stmt values joinWith: ", " transform: [it])
+              range: (LspSymbols spanRange: stmt token boundary: boundary)
+              selection: (LspSymbols typeSelectionToken: resolver db name: stmt name fallback: stmt token)
+              children: null
+            entries add: entry
+            ()
+          ]
+        | UnionDeclT => [
+            branches::mut List(JsonValue) = {}!
+            stmt branches forEach: [branch ->
+              branches add: (LspSymbols symbolJson: branch name kind: 22.0 detail: ""
+                range: (LspSymbols tokenRange: branch token)
+                selection: branch token children: null)
+            ]
+            fields = stmt commonUnionFields map: [field -> (field name) + ": " + ((field typeInfo t) nameForInfo)]
+            entry = LspSymbols symbolJson: stmt name kind: 5.0 detail: (fields joinWith: " " transform: [it])
+              range: (LspSymbols spanRange: stmt token boundary: boundary)
+              selection: (LspSymbols typeSelectionToken: resolver db name: stmt name fallback: stmt token)
+              children: (branches isEmpty ifTrue: [null] ifFalse: [branches toList])
+            entries add: entry
+            ()
+          ]
+        | HostTypeDeclT => [
+            entry = LspSymbols symbolJson: stmt name kind: 5.0 detail: stmt hostPath
+              range: (LspSymbols spanRange: stmt token boundary: boundary)
+              selection: (LspSymbols typeSelectionToken: resolver db name: stmt name fallback: stmt token)
+              children: null
+            entries add: entry
+            ()
+          ]
+        | MessageDeclT => [
+            // methods of types from other files stay top level
+            (declaredTypes contains: (stmt receiver name)) ifFalse: [
+              entries add: (LspSymbols methodSymbol: resolver decl: stmt boundary: boundary)
+              ()
+            ] ifTrue: [()]
+          ]
+        | ExtendDeclT => [
+            // extends of types from other files stay top level too
+            stmt messages forEachIndexed: [msgIndex, msg ->
+              (declaredTypes contains: (stmt receiver name)) ifFalse: [
+                msgBoundary = LspSymbols extendBoundaryToken: stmt msgIndex: msgIndex
+                  index: index statements: statements
+                entries add: (LspSymbols methodSymbol: resolver decl: msg boundary: msgBoundary)
+                ()
+              ] ifTrue: [()]
+            ]
+          ]
+        |=> []
+      ]
+      ^ JArray list: (entries toList)
+    ]
+]
+
+// flat workspace symbol matches filtered by a case insensitive substring
+// adds one match when the name matches the query and was not seen yet
+static LspSymbols addMatch(match): LspSymbolMatch queryLower: String
+    seen: mut Set(String) found: mut List(LspSymbolMatch) -> Bool = [
+  ((match name) lowercase contains: queryLower) ifFalse: [^ false]
+  id = (match container) + "." + (match name)
+  (seen contains: id) ifTrue: [^ false]
+  seen add: id
+  found add: match
+  ^ true
+]
+
+// adds one method match when the name matches the query and was not seen yet
+// methods without a declaration have no source location and are skipped
+static LspSymbols addMethodMatch(method): NivaMethod kind: Double resolver: ResolverHelper
+    queryLower: String seen: mut Set(String) found: mut List(LspSymbolMatch) -> Unit = [
+  declMaybe = method decl
+  | declMaybe
+  | null => ()
+  |=> [
+      receiver = method receiverType
+      tokenMaybe = LspSymbols methodSelectionToken: resolver db receiver: receiver
+        name: method name fallback: declMaybe declNameToken
+      LspSymbols addMatch: (LspSymbolMatch
+          name: (LspSymbols selectorOf: method name argCount: (method args count))
+          kind: kind container: (receiver nameForInfo) token: tokenMaybe)
+        queryLower: queryLower seen: seen found: found
+      ()
+    ]
+]
+
+static LspSymbols matchesFor(query): String resolver: ResolverHelper -> List(LspSymbolMatch) = [
+  queryLower = query lowercase
+  found::mut List(LspSymbolMatch) = {}!
+  seen::mut Set(String) = #()!
+
+  resolver db packages forEach: [pkgName, pkg ->
+    pkg types forEach: [typeName, t ->
+      tokenMaybe = LspNavigation typeDeclarationToken: resolver db forType: t
+      | tokenMaybe
+      | null => ()
+      |=> [
+          LspSymbols addMatch: (LspSymbolMatch name: typeName kind: 5.0 container: pkgName token: tokenMaybe)
+            queryLower: queryLower seen: seen found: found
+          ()
+        ]
+    ]
+  ]
+
+  resolver db typeToMethodBuckets forEach: [ignored, buckets ->
+    buckets allMethods forEach: [method ->
+      LspSymbols addMethodMatch: method kind: 6.0 resolver: resolver
+        queryLower: queryLower seen: seen found: found
+    ]
+  ]
+  resolver db constructorsTypeToMethodNameToMethod forEach: [ignored, constructors ->
+    constructors values forEach: [method ->
+      LspSymbols addMethodMatch: method kind: 9.0 resolver: resolver
+        queryLower: queryLower seen: seen found: found
+    ]
+  ]
+
+  ^ (found sortedBy: [it name]) toList
+]
+
+// flat SymbolInformation list for the whole project
+static LspSymbols workspaceSymbolsFor(query): String resolver: ResolverHelper -> JsonValue = [
+  matches = LspSymbols matchesFor: query resolver: resolver
+  limited = (matches count) > 200 ifTrue: [matches take: 200] ifFalse: [matches]
+  items::mut List(JsonValue) = {}!
+  limited forEach: [match ->
+    map::mut Map(String, JsonValue) = #{}
+    map at: "name" put: (JString value: match name)
+    map at: "kind" put: (JNumber value: match kind)
+    map at: "location" put: (LspNavigation location: match token)
+    (match container isNotEmpty) ifTrue: [map at: "containerName" put: (JString value: match container)] ifFalse: [()]
+    items add: (JObject map: map)
+  ]
+  ^ JArray list: items
+]
+
+// workspace level wrappers resolve the project and the file module id
+// a missing root project answers empty instead of touching the file system
+static LspSymbols workspaceSymbols(query): String workspace: LspWorkspace -> JsonValue = [
+  (workspace io exists path: workspace rootFile) ifFalse: [^ JArray list: {}]
+  resolverMaybe = workspace navigationResolver
+  | resolverMaybe
+  | null => JArray list: {}
+  |=> LspSymbols workspaceSymbolsFor: query resolver: resolverMaybe
+]
+
+static LspSymbols moduleIdFor(path): String workspace: LspWorkspace -> String? = [
+  (workspace io exists path: workspace rootFile) ifFalse: [^ null]
+  sources = NivaBuildSystem findAllFilesFrom: (workspace rootFile) withIO: (workspace io)
+    backend: ((workspace config) backend)
+  target = workspace absolutePath: path
+  sourceMaybe = sources find: [(workspace absolutePath: it path) == target]
+  | sourceMaybe
+  | null => null
+  |=> sourceMaybe moduleId
+]
+
+static LspSymbols documentSymbols(path): String workspace: LspWorkspace -> JsonValue? = [
+  moduleIdMaybe = LspSymbols moduleIdFor: path workspace: workspace
+  | moduleIdMaybe
+  | null => null
+  |=> [
+      resolverMaybe = workspace navigationResolver
+      | resolverMaybe
+      | null => null
+      |=> LspSymbols documentSymbolsFor: resolverMaybe moduleId: moduleIdMaybe
+    ]
+]
