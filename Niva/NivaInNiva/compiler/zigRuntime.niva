@@ -59,10 +59,13 @@ constructor ZigRuntimeSources coreSource -> String = """
 
   var out_buf: [8192]u8 = undefined;
   var stdout_writer: std.Io.File.Writer = undefined;
+  // the io instance from the process init, used by host bind helpers
+  pub var app_io: std.Io = undefined;
 
   // attach the buffered stdout writer at startup
-  pub fn initOut(io: std.Io) void {
-      stdout_writer = std.Io.File.stdout().writer(io, &out_buf);
+  pub fn initOut(process_io: std.Io) void {
+      app_io = process_io;
+      stdout_writer = std.Io.File.stdout().writer(process_io, &out_buf);
   }
 
   // push buffered text to the real stdout
@@ -885,5 +888,29 @@ constructor ZigRuntimeSources coreSource -> String = """
       const p = alloc.create(T) catch @panic("out of memory");
       p.* = v;
       return p;
+  }
+
+  // host bind helpers for bind by name calls
+  // the emitted call name is bind_pkg_name with the niva method name
+
+  pub fn bind_time_nanoTime() i64 {
+      const ts = std.Io.Timestamp.now(app_io, .real);
+      return @intCast(ts.toNanoseconds());
+  }
+
+  pub fn bind_time_milliTime() i64 {
+      return std.Io.Timestamp.now(app_io, .real).toMilliseconds();
+  }
+
+  pub fn bind_fs_readFile(path: []const u8) []const u8 {
+      return std.Io.Dir.cwd().readFileAlloc(app_io, path, alloc, .limited(1 << 26)) catch @panic("read file failed");
+  }
+
+  pub fn bind_fs_writeFile(path: []const u8, data: []const u8) void {
+      std.Io.Dir.cwd().writeFile(app_io, .{ .sub_path = path, .data = data }) catch @panic("write file failed");
+  }
+
+  pub fn bind_fs_exists(path: []const u8) bool {
+      if (std.Io.Dir.cwd().access(app_io, path, .{})) |_| return true else |_| return false;
   }
 """

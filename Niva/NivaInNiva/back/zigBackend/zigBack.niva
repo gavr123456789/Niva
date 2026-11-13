@@ -863,9 +863,6 @@ constructor ZigBackend [
 
   on validateZigIr(ir): IrModule -> List(String) = [
     errors::mut List(String) = {}!
-    ir hostDeps isNotEmpty ifTrue: [
-      errors add: "zig backend does not support bind files yet"
-    ]
     ir packages forEach: [pkg ->
       pkg unions forEach: [def ->
         def branches forEach: [br ->
@@ -875,6 +872,19 @@ constructor ZigBackend [
         ]
       ]
     ]
+    bindErrors = ZigBackend validateZigBinds: ir
+    errors addAll: bindErrors
+    ^ errors toList
+  ]
+
+  // every bind call must map to a zig emit template or a runtime host helper
+  on validateZigBinds(ir): IrModule -> List(String) = [
+    errors::mut List(String) = {}!
+    ir packages forEach: [pkg ->
+      pkg functions forEach: [fn -> fn body zigValidateBindBlock: errors]
+      ()
+    ]
+    ir entries forEach: [entry -> entry zigValidateBindBlock: errors]
     ^ errors toList
   ]
 
@@ -931,3 +941,112 @@ constructor ZigBackend [
     ^ sb toString
   ]
 ]
+
+// ---------- bind support checks ----------
+
+// the zig runtime helper name for one by name bind
+String zigBindCoreNameFor(name): String -> String =
+  "bind_" + (this toSafeZigIdent) + "_" + ((name goSanitizeIdent) toSafeZigIdent)
+
+// empty text when the backend can emit this bind and an error text when not
+IrBind zigBindSupportError -> String = [
+  declaredMaybe = declaredTypeRef
+  hasErrors = | declaredMaybe
+    | null => false
+    |=> declaredMaybe errors isNotEmpty
+  | this
+  | IrBindEmit => [
+      asExitCode ifTrue: [^ "zig backend does not support asExitCode on bind emit templates yet"]
+      hasErrors ifTrue: [
+        ^ "zig backend does not support error results on bind emit templates yet"
+      ]
+      ^ ""
+    ]
+  | IrBindByName => [
+      asString ifTrue: [^ "zig backend does not support asString on bind calls yet"]
+      hasErrors ifTrue: [
+        ^ "zig backend does not support error results on bind calls yet"
+      ]
+      bindFn = pkg zigBindCoreNameFor: name
+      supported = (ZigRuntimeSources coreSource) contains: ("pub fn " + bindFn + "(")
+      supported ifTrue: [^ ""]
+      ^ "zig backend has no runtime host function for " + pkg + "." + name +
+        " add " + bindFn + " to the zig runtime"
+    ]
+]
+
+// collect one support error per unsupported bind call in the ir
+IrBlock zigValidateBindBlock(errors): mut List(String) -> Unit = [
+  stmts forEach: [it zigValidateBindStmt: errors]
+  resultMaybe = result
+  | resultMaybe
+  | null => ()
+  |=> resultMaybe zigValidateBindExpr: errors
+]
+
+IrStmt zigValidateBindStmt(errors): mut List(String) -> Unit =
+  | this
+  | IrLet => [
+      valueMaybe = value
+      | valueMaybe
+      | null => ()
+      |=> valueMaybe zigValidateBindExpr: errors
+    ]
+  | IrSetLocal => value zigValidateBindExpr: errors
+  | IrSetField => [
+      receiver zigValidateBindExpr: errors
+      value zigValidateBindExpr: errors
+    ]
+  | IrExprStmt => expr zigValidateBindExpr: errors
+  | IrReturn => [
+      exprMaybe = expr
+      | exprMaybe
+      | null => ()
+      |=> exprMaybe zigValidateBindExpr: errors
+    ]
+  | IrWhile => [
+      cond zigValidateBindExpr: errors
+      body zigValidateBindExpr: errors
+    ]
+  | IrThrow => errExpr zigValidateBindExpr: errors
+  |=> ()
+
+IrExpr zigValidateBindExpr(errors): mut List(String) -> Unit =
+  | this
+  | IrCall => [
+      bindMaybe = bind
+      | bindMaybe
+      | null => ()
+      |=> [
+          supportError = bindMaybe zigBindSupportError
+          (supportError isEmpty) ifFalse: [errors add: supportError]
+          ()
+        ]
+      args forEach: [it zigValidateBindExpr: errors]
+      calleeMaybe = callee
+      | calleeMaybe
+      | null => ()
+      |=> calleeMaybe zigValidateBindExpr: errors
+    ]
+  | IrFieldGet => receiver zigValidateBindExpr: errors
+  | IrLambda => body zigValidateBindBlock: errors
+  | IrBlockExpr => block zigValidateBindBlock: errors
+  | IrMatchExpr => [
+      subject zigValidateBindExpr: errors
+      cases forEach: [c ->
+        c condition zigValidateBindExpr: errors
+        c additionalConditions forEach: [it zigValidateBindExpr: errors]
+        c body zigValidateBindBlock: errors
+      ]
+      elseBranchMaybe = elseBranch
+      | elseBranchMaybe
+      | null => ()
+      |=> elseBranchMaybe zigValidateBindBlock: errors
+    ]
+  | IrNewExpr => args forEach: [it zigValidateBindExpr: errors]
+  | IrOpBin => [
+      left zigValidateBindExpr: errors
+      right zigValidateBindExpr: errors
+    ]
+  | IrCollectionLiteral => items forEach: [it zigValidateBindExpr: errors]
+  |=> ()

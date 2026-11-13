@@ -1084,6 +1084,97 @@ counter echo
 () main
 EOF
 
+check_bind_case() {
+  name=$1
+  expected_file=$2
+  provider_name=$3
+  manifest=$4
+  shift 4
+  dir="$tmp_dir/$name"
+  mkdir -p "$dir"
+  cat > "$dir/main.niva"
+  cp "$tmp_dir/$provider_name" "$dir/$provider_name"
+  printf '%s\n' "$manifest" > "$dir/niva.bindings"
+  printf '%s\n' "case $name"
+  if ! (cd "$dir" && java -jar "$main_jar" run main.niva --backend=zig "$@" > out.txt 2> err.txt); then
+    printf '%s\n' "build or run failed for $name"
+    cat "$dir/err.txt"
+    failures=$((failures + 1))
+    return
+  fi
+  if ! diff -u "$expected_file" "$dir/out.txt"; then
+    failures=$((failures + 1))
+    cleanup_case "$dir"
+    return
+  fi
+  cleanup_case "$dir"
+  printf '%s\n' "ok"
+}
+
+cat > "$tmp_dir/provider-bindEmit.niva" <<'EOF'
+type Files
+
+constructor Files write(path): String content: String -> Unit =
+  Bind imports: #("std") emit: "std.Io.Dir.cwd().writeFile(core.app_io, .{ .sub_path = $0, .data = $1 }) catch @panic(\"write failed\")"
+
+constructor Files read(path): String -> String =
+  Bind imports: #("std") emit: "std.Io.Dir.cwd().readFileAlloc(core.app_io, $0, core.alloc, .limited(1 << 26)) catch @panic(\"read failed\")"
+EOF
+
+cat > "$tmp_dir/provider-bindByName.niva" <<'EOF'
+type Files
+type Clock
+
+constructor Files write(path): String content: String -> Unit =
+  Bind pkg: "fs" name: "writeFile"
+
+constructor Files read(path): String -> String =
+  Bind pkg: "fs" name: "readFile"
+
+constructor Files exists(path): String -> Bool =
+  Bind pkg: "fs" name: "exists"
+
+constructor Clock nanoTime -> Long =
+  Bind pkg: "time" name: "nanoTime"
+EOF
+
+cat > "$tmp_dir/expected.bindEmit" <<'EOF'
+hello emit
+EOF
+check_bind_case bindEmit "$tmp_dir/expected.bindEmit" provider-bindEmit.niva "zig|binds.bind|provider-bindEmit.niva" <<'EOF'
+Unit main -> Unit = [
+  Files write: "out.txt" content: "hello emit"
+  text = Files read: "out.txt"
+  text echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.bindByName" <<'EOF'
+data by name
+true
+false
+true
+EOF
+check_bind_case bindByName "$tmp_dir/expected.bindByName" provider-bindByName.niva "zig|binds.bind|provider-bindByName.niva" <<'EOF'
+Unit main -> Unit = [
+  Files write: "b.txt" content: "data by name"
+  text = Files read: "b.txt"
+  text echo
+  (Files exists: "b.txt") echo
+  (Files exists: "nope.txt") echo
+  t1 = Clock nanoTime
+  t2 = Clock nanoTime
+  (t2 >= t1) echo
+  ()
+]
+
+() main
+EOF
+
+
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "$failures smoke cases failed"
   exit 1
