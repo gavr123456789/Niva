@@ -314,6 +314,10 @@ IrTypeRef cljTypeName -> String = [
 
 // declared in another package, so named with its namespace
 IrTypeRef cljCanQualify(ctx): CljContext -> Bool = [
+  // a repl module (session or the repl watch file) is one namespace holding
+  // every package's records, so a qualified name would point at a niva.generated.*
+  // namespace that is never generated
+  (ctx repl) ifTrue: [^ false]
   owner = this ownerPkg
   ^ (ctx currentPackage != "") && (owner != "") &&
     (owner != "core") && (owner != ctx currentPackage)
@@ -370,10 +374,17 @@ IrTypeRef cljClassHint(ctx): CljContext -> String = [
         ((owner == "") || (owner == "core") || (ctx classlessTypes contains: baseId))
           ifTrue: [""]
           ifFalse: [
-            classNamespace = ctx currentPackage == ""
-              ifTrue: [ctx currentNamespace]
-              ifFalse: [owner cljGeneratedClassPackage]
-            classNamespace + "." + (this cljTypeName)
+            // a repl module defines its records in its own (session)
+            // namespace via recordDef, so the class hint names the session's
+            // class, not a niva.generated.* one
+            ctx repl
+              ifTrue: [(ctx currentNamespace) + "." + (this cljTypeName)]
+              ifFalse: [
+                classNamespace = ctx currentPackage == ""
+                  ifTrue: [ctx currentNamespace]
+                  ifFalse: [owner cljGeneratedClassPackage]
+                classNamespace + "." + (this cljTypeName)
+              ]
           ]
       ]
     |=> ""
