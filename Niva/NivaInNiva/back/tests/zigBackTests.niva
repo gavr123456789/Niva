@@ -1239,7 +1239,7 @@ Test zigFunctionTypeAndLocalLambda = [
 
     () main
   """ containsAll: {
-    "const f: __NivaFn_fn_i64__i64 = __NivaFn_fn_i64__i64{ .ctx = null, .run = &struct { fn run(__ctx: ?*anyopaque, a: i64) i64 {"
+    "const f: __NivaFn_fn_i64__i64 = __NivaFn_fn_i64__i64{ .ctx = null, .run = &struct { fn run(ctx: ?*anyopaque, a: i64) i64 {"
     "break :__lambdaRet (a + 1);"
     "const r: i64 = (f.run)(f.ctx, 2);"
   }
@@ -1317,6 +1317,8 @@ Test zigImmediateLambdaCallCaptures = [
     "break :__lambdaCall (a + offset);"
   }
 ]
+
+    "const f: __NivaFn_fn_i64__i64 = __NivaFn_fn_i64__i64{ .ctx = null, .run = &struct { fn run(__ctx: ?*anyopaque, a: i64) i64 {"
 
 Test zigLambdaAssignsCapturedScalar = [
   Assert nivaToZig: """
@@ -1593,6 +1595,17 @@ Test zigDestructureMutBoxField = [
   """ containsAll: {
     "const n: i64 = ((__destructTmp).v).*;"
   }
+]
+
+constructor Assert nivaZigFiles: Map(String, String) containsAll: List(String) -> Unit = [
+  Assert nivaZigFiles: nivaZigFiles containsAll: containsAll containsNone: {}
+]
+
+constructor Assert nivaZigFiles: Map(String, String) containsAll: List(String) containsNone: List(String) -> Unit = [
+  result = ResolverHelper resolve: nivaZigFiles entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  zig = ZigBackend fullFromIrModule: (result toIrModuleForZig)
+  zig assertZigContents: containsAll excludes: containsNone
 ]
 
 Test zigBindEmitTemplateUnary = [
