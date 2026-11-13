@@ -138,7 +138,30 @@ extend IrTypeRef [
           ]
         |=> paramMaybe
       ]
-    |=> TO DO: "zig backend does not support function types yet"
+    | IrTypeRefKind.Function => this toZigFunctionPointerType: ctx
+    |=> TO DO: "zig backend does not support this type kind"
+  ]
+
+  // every function value is a closure pair: a context pointer plus a run fn
+  on toZigFunctionPointerType(ctx): ZigContext -> String = [
+    ^ ctx zigLambdaPairNameFor: (this zigFunctionSignature: ctx)
+  ]
+
+  // the zig signature parts of one function type
+  on zigFunctionSignature(ctx): ZigContext -> ZigFnSignature = [
+    argsStr = args joinWith: ", " transform: [it toZigParamType: ctx]
+    retTypeMaybe = returnType
+    retType = retTypeMaybe orElse: (this zigUnitTypeRef)
+    retStr = (retType isZigUnitType) && (retType errors isEmpty)
+      ifTrue: ["void"] ifFalse: [retType toZigResultType: ctx]
+    params = argsStr isEmpty ifTrue: [""] ifFalse: [", " + argsStr]
+    ^ ZigFnSignature key: ("fn(" + argsStr + ") " + retStr) params: params ret: retStr
+  ]
+
+  // a plain unit type reference for the missing function return
+  on zigUnitTypeRef -> IrTypeRef = [
+    ^ IrTypeRef kind: IrTypeRefKind.Builtin typeId: "core_Unit" ownerPkg: "core"
+      args: {} returnType: null isMut: false nullable: false errors: {}
   ]
 
   // nullable custom values and collections share one object through a pointer
@@ -383,12 +406,22 @@ extend IrExpr [
       |=> ptrValueMaybe
   ]
 
+  // dispatch a lambda value to the function pointer emitter
+  on zigLambdaFunctionPointerExpr(ctx): ZigContext scope: ZigScope expectedType: IrTypeRef -> String =
+    | this
+    | IrLambda => this zigLambdaFunctionPointerText: ctx :scope expectedType: expectedType
+    |=> TO DO: "zig backend lambda value needs a lambda literal"
+
   // argument for one call parameter
   on toZigArgExpr(ctx): ZigContext scope: ZigScope paramType: IrTypeRef -> String = [
     isLambdaArg = | this
       | IrLambda => true
       |=> false
-    isLambdaArg ifTrue: [TO DO: "zig backend does not support lambda arguments yet"]
+    isLambdaArg ifTrue: [
+        (paramType kind == IrTypeRefKind.Function) ifFalse:
+          [TO DO: "zig backend lambda argument needs a function type"]
+        ^ this zigLambdaFunctionPointerExpr: ctx :scope expectedType: paramType
+      ]
     ^ this toZigCustomArgExpr: ctx :scope paramType: paramType
   ]
 
@@ -606,7 +639,7 @@ extend IrExpr [
       ]
     | IrOpBin => this opBinToZigExpr: ctx :scope
     | IrCall => this callToZigExpr: ctx :scope
-    | IrLambda => TO DO: "zig backend does not support lambdas as values"
+    | IrLambda => this zigLambdaFunctionPointerExpr: ctx :scope expectedType: typeRef
     | IrBlockExpr => block blockToZigExpr: ctx :scope
     | IrMatchExpr => this matchToZigValueExpr: ctx :scope retType: typeRef
     | IrNewExpr => this newExprToZigValue: ctx :scope
@@ -917,8 +950,29 @@ extend IrBlock [
 IrCall callToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
   bindMaybe = bind
   bindMaybe != null ifTrue: [TO DO: "zig backend does not support bind calls yet"]
-  calleeLocal = callee
-  calleeLocal != null ifTrue: [TO DO: "zig backend does not support first class functions yet"]
+  calleeMaybe = callee
+  calleeMaybe != null ifTrue: [
+      calleeExpr::IrExpr = | calleeMaybe
+        | null => TO DO: "zig backend callee is missing"
+        |=> calleeMaybe
+      calleeType = calleeExpr typeRef
+      (calleeType kind == IrTypeRefKind.Function) ifFalse:
+        [TO DO: "zig backend callee needs a function type"]
+      (calleeType args count == paramTypes count) ifFalse:
+        [TO DO: "zig backend callee argument count mismatch"]
+      | calleeExpr
+      | IrLambda => ^ this zigInlineLambdaCallToZigExpr: ctx :scope
+      |=> [
+          calleeIsSimple = | calleeExpr
+            | IrVarRef | IrThisRef | IrFieldGet => true
+            |=> false
+          calleeIsSimple ifFalse:
+            [TO DO: "zig backend call through a computed function value is not supported yet"]
+          calleeStr = calleeExpr toZigExpr: ctx :scope
+          argsStr = this zigCallArgs: ctx :scope
+          ^ "(" + calleeStr + ".run)(" + calleeStr + ".ctx, " + argsStr + ")"
+        ]
+    ]
 
   msgNameMaybe = msgName
   msgNameForTry = msgNameMaybe orElse: ""
@@ -1213,6 +1267,307 @@ IrExpr zigAsLambda -> IrLambda =
 IrLambda zigLambdaReturnType -> IrTypeRef = [
   retMaybe = typeRef returnType
   ^ retMaybe orElse: body resultType
+]
+
+// names bound by the lambda itself
+IrBlock collectZigDeclaredNamesInto(names): mut Set(String) -> Unit = [
+  stmts forEach: [st -> st collectZigDeclaredStmtNames: names]
+  resultMaybe = result
+  | resultMaybe
+  | null => []
+  |=> resultMaybe collectZigDeclaredExprNames: names
+]
+
+IrStmt collectZigDeclaredStmtNames(names): mut Set(String) -> Unit =
+  | this
+  | IrLet => [
+      names add: name
+      valueMaybe = value
+      | valueMaybe
+      | null => []
+      |=> valueMaybe collectZigDeclaredExprNames: names
+    ]
+  | IrDestructure => [
+      bindings forEach: [b -> names add: b name]
+      value collectZigDeclaredExprNames: names
+    ]
+  | IrExprStmt => expr collectZigDeclaredExprNames: names
+  | IrSetLocal => value collectZigDeclaredExprNames: names
+  | IrSetField => [
+      receiver collectZigDeclaredExprNames: names
+      value collectZigDeclaredExprNames: names
+    ]
+  | IrReturn => [
+      exprMaybe = expr
+      | exprMaybe
+      | null => []
+      |=> exprMaybe collectZigDeclaredExprNames: names
+    ]
+  | IrWhile => [
+      cond collectZigDeclaredExprNames: names
+      body collectZigDeclaredExprNames: names
+    ]
+  | IrThrow => errExpr collectZigDeclaredExprNames: names
+  |=> []
+
+IrExpr collectZigDeclaredExprNames(names): mut Set(String) -> Unit =
+  | this
+  | IrLambda => [
+      args forEach: [a -> names add: a name]
+      body collectZigDeclaredNamesInto: names
+    ]
+  | IrBlockExpr => block collectZigDeclaredNamesInto: names
+  | IrMatchExpr => [
+      aliasMaybe = typeAlias
+      aliasMaybe ifNotNull: [alias -> names add: alias]
+      subject collectZigDeclaredExprNames: names
+      cases forEach: [c -> c body collectZigDeclaredNamesInto: names]
+      elseBranchMaybe = elseBranch
+      elseBranchMaybe ifNotNull: [eb -> eb collectZigDeclaredNamesInto: names]
+    ]
+  | IrFieldGet => receiver collectZigDeclaredExprNames: names
+  | IrCall => [
+      calleeMaybe = callee
+      | calleeMaybe
+      | null => []
+      |=> calleeMaybe collectZigDeclaredExprNames: names
+      args forEach: [it collectZigDeclaredExprNames: names]
+    ]
+  | IrNewExpr => args forEach: [it collectZigDeclaredExprNames: names]
+  | IrCollectionLiteral => items forEach: [it collectZigDeclaredExprNames: names]
+  | IrOpBin => [
+      left collectZigDeclaredExprNames: names
+      right collectZigDeclaredExprNames: names
+    ]
+  |=> []
+
+// outer values a lambda reads, captured by value or by cell pointer
+IrLambda zigOuterCapturesInto(captures): mut List(ZigCapture) scope: ZigScope ctx: ZigContext -> Unit = [
+  usedNames::mut Set(String) = #()!
+  boundNames::mut Set(String) = #()!
+  args forEach: [a -> boundNames add: a name]
+  body collectUsedNamesInto: usedNames
+  body collectZigDeclaredNamesInto: boundNames
+  assignedInside::mut Set(String) = #()!
+  body collectAssignedNamesInto: assignedInside
+  mut thisAdded = false
+  addThis = [
+    thisAdded ifFalse: [
+      thisAdded <- true
+      (scope receiverTypeRefHolder isEmpty) ifTrue:
+        [TO DO: "zig backend lambda capture needs a receiver type"]
+      recvType = scope receiverTypeRefHolder first
+      captures add: (ZigCapture rawName: "this" fieldName: "this" typeRef: recvType
+        isCell: (recvType needsZigPointerFor) fieldType: (recvType toZigType: ctx)
+        valueExpr: "this")
+      ()
+    ]
+  ]
+  usedNames forEach: [n ->
+    isBound = boundNames contains: n
+    isImplicit = (scope implicitFields contains: n) && ((scope locals contains: n) not)
+    isOuter = isImplicit || ((scope locals contains: n) || (n == "this"))
+    ((isBound not) && isOuter) ifTrue: [
+      isImplicit ifTrue: [addThis do]
+      ifFalse: [
+        (assignedInside contains: n) ifTrue:
+          [TO DO: "zig backend lambda cannot assign captured variables yet"]
+        captures add: (this zigOneLocalCapture: n scope: scope ctx: ctx)
+        ()
+      ]
+    ]
+    ()
+  ]
+  ()
+]
+
+// one captured local with its type and the value it holds at creation
+IrLambda zigOneLocalCapture(n): String scope: ZigScope ctx: ZigContext -> ZigCapture = [
+  safeName = n toSafeZigIdent
+  localTypeMaybe = scope localTypes at: n
+  localType::IrTypeRef = | localTypeMaybe
+    | null => TO DO: "zig backend lambda capture needs a local type"
+    |=> localTypeMaybe
+  isCell = (scope pointerLocals contains: n) && ((localType isZigNullablePointer: ctx) not)
+  isMutScalar = (scope mutLocals contains: n) && (isCell not)
+  isMutScalar ifTrue:
+    [TO DO: "zig backend lambda cannot capture mutable scalars yet"]
+  | isCell
+  | true => [
+      ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: true
+        fieldType: ("*" + (localType toZigType: ctx)) valueExpr: safeName
+    ]
+  |=> [
+      ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: false
+        fieldType: (localType toZigType: ctx) valueExpr: safeName
+    ]
+]
+
+// call an immediate lambda in place so captures stay in scope
+IrCall zigInlineLambdaCallToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
+  calleeMaybe = callee
+  calleeExpr::IrExpr = | calleeMaybe
+    | null => TO DO: "zig backend callee is missing"
+    |=> calleeMaybe
+  lambda::IrLambda = | calleeExpr
+    | IrLambda => calleeExpr
+    |=> TO DO: "zig backend inline callee must be a lambda"
+  (lambda args count == args count) ifFalse:
+    [TO DO: "zig backend inline lambda argument count mismatch"]
+  retType = lambda zigLambdaReturnType
+  label = "__lambdaCall" uniqueName: scope locals
+  innerScope = scope copyWithReturnType: retType
+
+  argParts::mut List(String) = {}!
+  args forEachIndexed: [i, arg ->
+    lambdaArg = lambda args at: i
+    argParts add: (arg toZigArgExpr: ctx :scope paramType: (lambdaArg typeRef))
+    ()
+  ]
+  lambda args forEach: [
+    innerScope addZigArg: it :ctx
+    innerScope localTypes at: it name put: it typeRef
+    ()
+  ]
+
+  sb = StringBuilder new
+  sb appendLine: (label + ": {")
+  lambda args forEachIndexed: [i, lambdaArg ->
+    ctx emitZigIterBinding: sb name: (lambdaArg name toSafeZigIdent)
+      rawName: (lambdaArg name) valueExpr: (argParts at: i)
+      lambda: lambda indent: 1
+    ()
+  ]
+  usedLambdaNames::mut Set(String) = #()!
+  lambda body collectUsedNamesInto: usedLambdaNames
+  lambda args forEach: [a ->
+    ((usedLambdaNames contains: a name) not) ifTrue:
+      [sb appendIndent: 1 line: ("_ = " + (a name toSafeZigIdent) + ";")]
+    ()
+  ]
+  innerScope pushLambdaReturn: label retType: retType
+  lambda body blockToZigStatements: ctx scope: innerScope sb: sb indent: 1 returnType: retType
+  trailingReturn = lambda body zigHasTrailingReturn
+  resultMaybe = lambda body result
+  | retType isZigUnitType
+  | true => [
+      trailingReturn ifFalse: [
+        | resultMaybe
+        | null => []
+        |=> resultMaybe zigEmitAsStmt: ctx scope: innerScope sb: sb indent: 1 returnType: retType
+        sb appendIndent: 1 line: ("break :" + label + ";")
+      ]
+    ]
+  |=> [
+      result::IrExpr = | resultMaybe
+        | null => TO DO: "zig backend inline lambda needs a result value"
+        |=> resultMaybe
+      valueStr = result zigCoercedValueTo: ctx scope: innerScope targetType: retType
+      sb appendIndent: 1 line: ("break :" + label + " " + valueStr + ";")
+    ]
+  innerScope popLambdaReturn
+  sb appendLine: "}"
+  ^ sb toString
+]
+
+// a lambda value as a closure pair, with captures in a heap context struct
+IrLambda zigLambdaFunctionPointerText(ctx): ZigContext scope: ZigScope expectedType: IrTypeRef -> String = [
+  captures::mut List(ZigCapture) = {}!
+  this zigOuterCapturesInto: captures scope: scope ctx: ctx
+  lambdaType = (expectedType kind == IrTypeRefKind.Function)
+    ifTrue: [expectedType] ifFalse: [typeRef]
+  (lambdaType kind == IrTypeRefKind.Function) ifFalse:
+    [TO DO: "zig backend lambda needs a function type"]
+  (lambdaType args count == args count) ifFalse:
+    [TO DO: "zig backend lambda argument count mismatch"]
+  retMaybe = lambdaType returnType
+  retType = retMaybe orElse: body resultType
+  sigType = lambdaType returnType: retType
+  pairName = ctx zigLambdaPairNameFor: (sigType zigFunctionSignature: ctx)
+  retStr = (retType isZigUnitType) && (retType errors isEmpty)
+    ifTrue: ["void"] ifFalse: [retType toZigResultType: ctx]
+  argParts = args mapIndexed: [i, a ->
+    paramType = lambdaType args at: i
+    (a name toSafeZigIdent) + ": " + (paramType toZigParamType: ctx)
+  ]
+  runParams = argParts joinWith: "" transform: [", " + it]
+  argsStr = argParts joinWith: ", "
+  mut capName::String? = null
+  captures isEmpty ifFalse: [capName <- (ctx registerZigCaptureDef: captures)]
+  ctxExpr = captures isEmpty
+    ifTrue: ["null"]
+    ifFalse: [
+        fieldInits = captures map: [("." + (it fieldName) + " = " + (it valueExpr))]
+        "@ptrCast(core.newPtr(" + (capName orElse: "") + ", .{ " + (fieldInits joinWith: ", ") + " }))"
+      ]
+  retLabel = "__lambdaRet" uniqueName: scope locals
+  sb = StringBuilder new
+  sb append: (pairName + "{ .ctx = " + ctxExpr + ", .run = &struct { fn run(ctx: ?*anyopaque" + runParams + ") ")
+  sb append: retStr
+  sb append: " { return "
+  sb append: retLabel
+  sb appendLine: ": {"
+  this zigLambdaFunctionBodyInto: sb ctx: ctx scope: scope
+    indent: 1 retType: retType retLabel: retLabel captures: captures capName: capName
+  sb appendLine: "}; } }.run }"
+  ^ sb toString
+]
+
+// body of a closure pair run fn with returns as labeled breaks
+IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: ZigScope indent: Int retType: IrTypeRef retLabel: String captures: List(ZigCapture) capName(capNameMaybe): String? -> Unit = [
+  innerScope = ZigScope new
+  innerScope returnTypeHolder add: retType
+  args forEach: [
+    innerScope addZigArg: it :ctx
+    innerScope localTypes at: it name put: it typeRef
+    ()
+  ]
+  captures forEach: [
+    innerScope locals add: (it rawName)
+    innerScope localTypes at: (it rawName) put: (it typeRef)
+    (it isCell) ifTrue: [innerScope pointerLocals add: (it rawName)]
+    (it rawName == "this") ifTrue: [
+      innerScope receiverTypeRefHolder add: (it typeRef)
+      fieldNames = ctx zigFieldNamesFor: (it typeRef typeId)
+      innerScope implicitFields addAll: fieldNames
+    ]
+    innerScope narrowedNames at: (it rawName) put: ("__cap." + (it fieldName))
+    ()
+  ]
+  captures isEmpty ifTrue: [sb appendIndent: indent line: "_ = ctx;"]
+  ifFalse: [
+      sb appendIndent: indent line:
+        ("const __cap: *" + (capNameMaybe orElse: "") + " = @ptrCast(@alignCast(ctx.?));")
+    ]
+  usedNames::mut Set(String) = #()!
+  body collectUsedNamesInto: usedNames
+  args forEach: [
+    ((usedNames contains: it name) not) ifTrue:
+      [sb appendIndent: indent line: ("_ = " + (it name toSafeZigIdent) + ";")]
+    ()
+  ]
+  innerScope pushLambdaReturn: retLabel retType: retType
+  body blockToZigStatements: ctx scope: innerScope sb: sb indent: indent returnType: retType
+  trailingReturn = body zigHasTrailingReturn
+  resultMaybe = body result
+  | retType isZigUnitType
+  | true => [
+      trailingReturn ifFalse: [
+        | resultMaybe
+        | null => []
+        |=> resultMaybe zigEmitAsStmt: ctx scope: innerScope sb: sb indent: indent returnType: retType
+        sb appendIndent: indent line: ("break :" + retLabel + ";")
+      ]
+    ]
+  |=> [
+      result::IrExpr = | resultMaybe
+        | null => TO DO: "zig backend lambda needs a result value"
+        |=> resultMaybe
+      valueStr = result zigCoercedValueTo: ctx scope: innerScope targetType: retType
+      sb appendIndent: indent line: ("break :" + retLabel + " " + valueStr + ";")
+    ]
+  innerScope popLambdaReturn
+  ()
 ]
 
 IrCall zigIterationReceiverExpr(ctx): ZigContext scope: ZigScope -> String =

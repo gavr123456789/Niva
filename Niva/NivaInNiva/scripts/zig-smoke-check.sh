@@ -893,6 +893,50 @@ Unit main -> Unit = [
 () main
 EOF
 
+cat > "$tmp_dir/expected.lambdaValue" <<'EOF'
+3
+5
+EOF
+check_case lambdaValue "$tmp_dir/expected.lambdaValue" <<'EOF'
+Int apply(f): [Int -> Int] = f a: 4
+
+Unit main -> Unit = [
+  f = [a::Int -> a + 1]
+  (f a: 2) echo
+  (1 apply: f) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.lambdaCapture" <<'EOF'
+5
+EOF
+check_case lambdaCapture "$tmp_dir/expected.lambdaCapture" <<'EOF'
+Unit main -> Unit = [
+  offset = 3
+  ([a::Int -> a + offset] a: 2) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.lambdaCapturedValue" <<'EOF'
+5
+EOF
+check_case lambdaCapturedValue "$tmp_dir/expected.lambdaCapturedValue" <<'EOF'
+Unit main -> Unit = [
+  offset = 3
+  f = [a::Int -> a + offset]
+  (f a: 2) echo
+  ()
+]
+
+() main
+EOF
+
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "$failures smoke cases failed"
   exit 1

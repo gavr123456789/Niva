@@ -1227,3 +1227,93 @@ Test zigUnitNullableErrorReturnNull = [
     "return .{ .value = {}, .err = null };"
   }
 ]
+
+Test zigFunctionTypeAndLocalLambda = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      f = [a::Int -> a + 1]
+      r = f a: 2
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const f: __NivaFn_fn_i64__i64 = __NivaFn_fn_i64__i64{ .ctx = null, .run = &struct { fn run(ctx: ?*anyopaque, a: i64) i64 {"
+    "break :__lambdaRet (a + 1);"
+    "const r: i64 = (f.run)(f.ctx, 2);"
+  }
+]
+
+Test zigLambdaFunctionArgument = [
+  Assert nivaToZig: """
+    Int apply(f): [Int -> Int] = f a: 4
+
+    Unit main -> Unit = [
+      inc = [a::Int -> a + 1]
+      r = 1 apply: inc
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__core_Int__apply(this: i64, f: __NivaFn_fn_i64__i64) i64 {"
+    "return (f.run)(f.ctx, 4);"
+    "const r: i64 = niva_main__core_Int__apply(1, inc);"
+  }
+]
+
+Test zigCapturedLambdaValue = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      offset = 3
+      f = [a::Int -> a + offset]
+      r = f a: 2
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const __NivaCap_"
+    ".ctx = @ptrCast(core.newPtr(__NivaCap_"
+    "break :__lambdaRet (a + __cap.offset);"
+    "const r: i64 = (f.run)(f.ctx, 2);"
+  }
+]
+
+Test zigLambdaFunctionField = [
+  Assert nivaToZig: """
+    type Op f: [Int -> Int]
+
+    Unit main -> Unit = [
+      op = Op f: [a::Int -> a * 2]
+      r = (op f) a: 2
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "f: __NivaFn_fn_i64__i64,"
+    "const r: i64 = ((op).f.run)((op).f.ctx, 2);"
+  }
+]
+
+Test zigImmediateLambdaCallCaptures = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      offset = 3
+      r = [a::Int -> a + offset] a: 2
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const r: i64 = __lambdaCall: {"
+    "const a = 2;"
+    "break :__lambdaCall (a + offset);"
+  }
+]
