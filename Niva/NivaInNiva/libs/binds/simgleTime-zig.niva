@@ -7,7 +7,7 @@ constructor System nanoTime -> Long =
   Bind imports: #("std") emit: "@intCast(std.Io.Timestamp.now(core.app_io, .real).toNanoseconds())"
 
 constructor System currentDir -> String =
-  Bind imports: #("std") emit: "std.process.currentPathAlloc(core.app_io, core.alloc)"
+  Bind imports: #("std") emit: "(std.process.currentPathAlloc(core.app_io, core.alloc) catch @panic(\"current dir failed\"))"
 
 constructor System exitWith::Int -> Unit =
   Bind imports: #("std") emit: "std.process.exit(@intCast($0))"

@@ -950,7 +950,9 @@ extend IrBlock [
 IrCall callToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
   bindMaybe = bind
   bindMaybe != null ifTrue: [
-    bindValue = bindMaybe expect: "bind call without a bind plan"
+    bindValue::IrBind = | bindMaybe
+      | null => TO DO: "bug: zig backend bind call without a bind plan"
+      |=> bindMaybe
     ^ this bindCallToZigExpr: bindValue ctx: ctx :scope
   ]
   calleeMaybe = callee
