@@ -1661,6 +1661,7 @@ IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: Zig
       [innerScope capturedPtrs at: (it rawName) put: (capAlias + "." + (it fieldName))]
     ()
   ]
+  ctx addZigStateNamesToScope: innerScope
   captures isEmpty ifTrue: [sb appendIndent: indent line: ("_ = " + runCtxName + ";")]
   ifFalse: [
       sb appendIndent: indent line:
@@ -2719,11 +2720,29 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
   | this
   | IrLet => [
       goName = name toSafeZigIdent
-      scope locals add: name
+      isStateLet = ctx stateNames contains: name
+      // top level state gets a module level var so it is never a local
+      isStateLet ifFalse: [scope locals add: name]
       scope localTypes at: name put: typeRef
       mut targetIsMutCell = (isMut || typeRef isMut) && (typeRef isZigMutBoxType: ctx)
       keyword = (scope assignedNames contains: name) ifTrue: ["var"] ifFalse: ["const"]
       concreteRef = typeRef zigConcreteLetType: ctx valueMaybe: value
+      // top level state gets a module level var and an assignment here
+      emitStateOrLocalDecl = [rhs::String, declType::String ->
+        | isStateLet
+        | true => [
+            stateVarLine = "var " + goName + ": " + declType + " = undefined;"
+            (ctx stateDeclared contains: name) ifFalse: [
+              ctx stateDeclared add: name
+              ctx stateVarLines add: stateVarLine
+              ()
+            ]
+            sb appendIndent: indent line: (goName + " = " + rhs + ";")
+          ]
+        |=> [
+            sb appendIndent: indent line: (keyword + " " + goName + ": " + declType + " = " + rhs + ";")
+          ]
+      ]
       valueLocal = value
       | valueLocal
       | null => ()
@@ -2757,14 +2776,16 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
                       targetTypeRef::IrTypeRef = typeRef
                       boxed = (ctx zigBoxedResultValueTo: concreteRef valueStr: valueStr)
                       cellType = "*" + (concreteRef toZigType: ctx)
-                      sb appendIndent: indent line: (keyword + " " + goName + ": " + cellType + " = " + boxed + ";")
+                      emitStateOrLocalDecl rhs: boxed declType: cellType
                     ] ifFalse: [
                       typeStr = concreteRef toZigType: ctx
-                      sb appendIndent: indent line: (keyword + " " + goName + ": " + typeStr + " = " + valueStr + ";")
+                      emitStateOrLocalDecl rhs: valueStr declType: typeStr
                     ]
                 ]
               (targetIsMutCell) ifTrue: [scope pointerLocals add: name]
-              isUsed ifFalse: [sb appendIndent: indent line: ("_ = " + goName + ";")]
+              isStateLet ifFalse: [
+                isUsed ifFalse: [sb appendIndent: indent line: ("_ = " + goName + ";")]
+              ]
               ^ ()
             ] ifFalse: [
           vv = valueLocal
@@ -2789,24 +2810,20 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
         | valueExpr
         | IrCollectionLiteral => [
             newStr = valueExpr collectionToZigNewValue: ctx :scope
-            sb appendIndent: indent line:
-              (keyword + " " + goName + ": " + cellType + " = " + newStr + ";")
+            emitStateOrLocalDecl rhs: newStr declType: cellType
           ]
         | IrNewExpr => [
             lit = valueExpr newExprToZigValue: ctx :scope
             wrapMaybe = valueExpr zigUnionWrapString: ctx targetType: typeRef valueStr: lit
             litStr = wrapMaybe orElse: lit
-            sb appendIndent: indent line:
-              (keyword + " " + goName + ": " + cellType + " = core.newPtr(" + (concreteRef toZigType: ctx) + ", " + litStr + ");")
+            emitStateOrLocalDecl rhs: ("core.newPtr(" + (concreteRef toZigType: ctx) + ", " + litStr + ")") declType: cellType
           ]
         |=> [
             (valueExpr isZigPointerValue: ctx :scope) ifTrue: [
-              sb appendIndent: indent line:
-                (keyword + " " + goName + ": " + cellType + " = " + (valueExpr toZigExpr: ctx :scope) + ";")
+              emitStateOrLocalDecl rhs: (valueExpr toZigExpr: ctx :scope) declType: cellType
             ] ifFalse: [
               boxed = valueExpr toZigBoxedCoercedValue: ctx :scope targetType: typeRef
-              sb appendIndent: indent line:
-                (keyword + " " + goName + ": " + cellType + " = " + boxed + ";")
+              emitStateOrLocalDecl rhs: boxed declType: cellType
             ]
           ]
       ] ifFalse: [
@@ -2814,16 +2831,18 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
         valueLocal = value
         | valueLocal
         | null => [
-            sb appendIndent: indent line: (keyword + " " + goName + ": " + typeStr + " = undefined;")
+            emitStateOrLocalDecl rhs: "undefined" declType: typeStr
           ]
         |=> [
             valueExpr::IrExpr = valueLocal
             valueStr = valueExpr zigCoercedValueTo: ctx :scope targetType: typeRef
-            sb appendIndent: indent line: (keyword + " " + goName + ": " + typeStr + " = " + valueStr + ";")
+            emitStateOrLocalDecl rhs: valueStr declType: typeStr
           ]
       ]
-      isUsed ifFalse: [
-        sb appendIndent: indent line: ("_ = " + goName + ";")
+      isStateLet ifFalse: [
+        isUsed ifFalse: [
+          sb appendIndent: indent line: ("_ = " + goName + ";")
+        ]
       ]
     ]
   | IrSetLocal => [
@@ -2943,7 +2962,38 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
             (unionName + "__set__" + (field toSafeZigIdent) + "(" + recvStr + ", " + valueStr + ");")
         ]
   ]
-  | IrDestructure => TO DO: "zig backend does not support destructuring yet"
+  | IrDestructure => [
+      (value typeRef errors isNotEmpty) ifTrue:
+        [TO DO: "zig backend does not support destructuring of error values yet"]
+      tmpName = "__destructTmp" uniqueName: scope locals
+      valueStr = value toZigValueExpr: ctx :scope
+      sb appendIndent: indent line: ("const " + tmpName + " = " + valueStr + ";")
+      recvType = value typeRef
+      unionDefMaybe = ctx zigUnionDefFor: (recvType typeId zigNormalizeTypeId)
+      bindings forEach: [b ->
+        bName = b name toSafeZigIdent
+        scope locals add: b name
+        scope localTypes at: b name put: b typeRef
+        baseFieldStr = | unionDefMaybe
+          | null => "(" + tmpName + ")." + (b fieldName toSafeZigIdent)
+          |=> (ctx zigGenericTypeCallFor: recvType) + "__get__" + (b fieldName toSafeZigIdent) + "(" + tmpName + ")"
+        // boxed fields store the value behind a pointer so reads dereference
+        // the binding type loses mut so look the field type up in the table
+        ftMaybe = ctx symbols irFieldTypeOf: recvType field: (b fieldName)
+        fieldType::IrTypeRef = | ftMaybe
+          | null => b typeRef
+          |=> ftMaybe
+        fieldStr = (fieldType isZigBoxFieldType: ctx)
+          ifTrue: ["(" + baseFieldStr + ").*"]
+          ifFalse: [baseFieldStr]
+        sb appendIndent: indent line:
+          ("const " + bName + ": " + (b typeRef toZigType: ctx) + " = " + fieldStr + ";")
+        b isUsed ifFalse: [
+          sb appendIndent: indent line: ("_ = " + bName + ";")
+        ]
+        ()
+      ]
+    ]
   | IrExprStmt => [
       exprLocal = expr
       isPropagating = | exprLocal
