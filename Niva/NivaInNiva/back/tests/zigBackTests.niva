@@ -1317,3 +1317,158 @@ Test zigImmediateLambdaCallCaptures = [
     "break :__lambdaCall (a + offset);"
   }
 ]
+
+Test zigDestructureRecordFields = [
+  Assert nivaToZig: """
+    type Point
+      x: Int
+      y: Int
+
+    Unit main -> Unit = [
+      p = Point x: 3 y: 4
+      {x y} = p
+      x echo
+      y echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const __destructTmp = p;"
+    "const x: i64 = (__destructTmp).x;"
+    "const y: i64 = (__destructTmp).y;"
+  }
+]
+
+Test zigDestructureRenamedFields = [
+  Assert nivaToZig: """
+    type Point
+      x: Int
+      y: Int
+
+    Unit main -> Unit = [
+      p = Point x: 3 y: 4
+      {a = x, b = y} = p
+      a echo
+      b echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const a: i64 = (__destructTmp).x;"
+    "const b: i64 = (__destructTmp).y;"
+    "_ = core.Any__echo(i64, a);"
+  }
+]
+
+Test zigDestructureUnusedBinding = [
+  Assert nivaToZig: """
+    type Point
+      x: Int
+      y: Int
+
+    Unit main -> Unit = [
+      p = Point x: 3 y: 4
+      {used = x, unused = y} = p
+      used echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const used: i64 = (__destructTmp).x;"
+    "const unused: i64 = (__destructTmp).y;"
+    "_ = unused;"
+  }
+]
+
+Test zigTopLevelMutState = [
+  Assert nivaToZig: """
+    mut counter = 0
+    counter <- counter + 1
+    counter <- counter + 1
+    counter echo
+
+    Unit main -> Unit = [
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "counter = 0;"
+    "counter = (counter + 1);"
+    "_ = core.Any__echo(i64, counter);"
+    "var counter: i64 = undefined;"
+  } containsNone: {
+    "const counter"
+    "var counter: i64 = 0;"
+  }
+]
+
+Test zigTopLevelMutStateFromLambda = [
+  Assert nivaToZig: """
+    mut counter = 0
+
+    Unit applyTwice(f): [Int -> Unit] = [
+      f a: 1
+      f a: 1
+      ()
+    ]
+
+    Unit main -> Unit = [
+      ()
+    ]
+
+    bump = [a::Int -> counter <- counter + a]
+    () applyTwice: bump
+    counter echo
+
+    () main
+  """ containsAll: {
+    "counter = 0;"
+    "counter = (counter + a);"
+    "_ = core.Any__echo(i64, counter);"
+    "var counter: i64 = undefined;"
+  } containsNone: {
+    "__NivaCap"
+  }
+]
+
+Test zigTopLevelMutStateList = [
+  Assert nivaToZig: """
+    mut items::mut List(Int) = {}!
+    items add: 1
+    items add: 2
+    items count echo
+
+    Unit main -> Unit = [
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "items = core.newList(i64, &[_]i64{});"
+    "core.List__mut_add(i64, items, 1);"
+    "core.List__count(i64, (items).*)"
+    "var items: *std.ArrayList(i64) = undefined;"
+  }
+]
+
+Test zigDestructureMutBoxField = [
+  Assert nivaToZig: """
+    type Box
+      v: mut Int
+
+    Unit main -> Unit = [
+      b = Box v: 1
+      {n = v} = b
+      n echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const n: i64 = ((__destructTmp).v).*;"
+  }
+]

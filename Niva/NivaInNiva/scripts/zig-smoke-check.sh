@@ -937,6 +937,49 @@ Unit main -> Unit = [
 () main
 EOF
 
+cat > "$tmp_dir/expected.destructure" <<'EOF'
+14
+EOF
+check_case destructure "$tmp_dir/expected.destructure" <<'EOF'
+type Point
+  x: Int
+  y: Int
+
+Unit main -> Unit = [
+  p = Point x: 3 y: 4
+  {x y} = p
+  {a = x, b = y} = p
+  (x + y + a + b) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.topLevelState" <<'EOF'
+4
+EOF
+check_case topLevelState "$tmp_dir/expected.topLevelState" <<'EOF'
+mut counter = 0
+
+Unit applyTwice(f): [Int -> Unit] = [
+  f a: 1
+  f a: 1
+  ()
+]
+
+Unit main -> Unit = [
+  ()
+]
+
+bump = [a::Int -> counter <- counter + a]
+() applyTwice: bump
+() applyTwice: bump
+counter echo
+
+() main
+EOF
+
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "$failures smoke cases failed"
   exit 1
