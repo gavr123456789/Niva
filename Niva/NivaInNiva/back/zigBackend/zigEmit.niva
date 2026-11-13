@@ -949,7 +949,10 @@ extend IrBlock [
 
 IrCall callToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
   bindMaybe = bind
-  bindMaybe != null ifTrue: [TO DO: "zig backend does not support bind calls yet"]
+  bindMaybe != null ifTrue: [
+    bindValue = bindMaybe expect: "bind call without a bind plan"
+    ^ this bindCallToZigExpr: bindValue ctx: ctx :scope
+  ]
   calleeMaybe = callee
   calleeMaybe != null ifTrue: [
       calleeExpr::IrExpr = | calleeMaybe
@@ -1011,6 +1014,33 @@ IrCall callToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
   ^ | result
     | null => TO DO: "zig backend: missing call result"
     |=> result
+]
+
+// a call whose declaration body is a host binding from a bind file
+IrCall bindCallToZigExpr(bindPlan): IrBind ctx: ZigContext scope: ZigScope -> String = [
+  supportError = bindPlan zigBindSupportError
+  (supportError isEmpty) ifFalse: [TO DO: supportError]
+  | bindPlan
+  | IrBindEmit => [
+      // zig templates use std and core directly so imports stay unused
+      emitArgVals = args mapIndexed: [i, it ->
+        paramType = paramTypes at: i
+        it toZigArgExpr: ctx :scope paramType: paramType
+      ]
+      ^ bindPlan template bindApply0: emitArgVals
+    ]
+  | IrBindByName => [
+      // by name binds map to a host helper in the zig runtime
+      bindFn = (bindPlan pkg) zigBindCoreNameFor: (bindPlan name)
+      hasExplicitArgs = (args count > 1) && (bindPlan isStatic not)
+      bindArgs = hasExplicitArgs ifTrue: [args drop: 1] ifFalse: [args]
+      firstParam = hasExplicitArgs ifTrue: [1] ifFalse: [0]
+      bindArgStrs = bindArgs mapIndexed: [i, it ->
+        paramType = paramTypes at: (i + firstParam)
+        it toZigArgExpr: ctx :scope paramType: paramType
+      ], zigJoinArgs
+      ^ "core." + bindFn + "(" + bindArgStrs + ")"
+    ]
 ]
 
 IrCall isZigTryCall -> Bool = [

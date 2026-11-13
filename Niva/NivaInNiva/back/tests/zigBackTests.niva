@@ -1317,3 +1317,131 @@ Test zigImmediateLambdaCallCaptures = [
     "break :__lambdaCall (a + offset);"
   }
 ]
+
+constructor Assert nivaZigFiles: Map(String, String) containsAll: List(String) -> Unit = [
+  Assert nivaZigFiles: nivaZigFiles containsAll: containsAll containsNone: {}
+]
+
+constructor Assert nivaZigFiles: Map(String, String) containsAll: List(String) containsNone: List(String) -> Unit = [
+  result = ResolverHelper resolve: nivaZigFiles entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  zig = ZigBackend fullFromIrModule: (result toIrModuleForZig)
+  zig assertZigContents: containsAll excludes: containsNone
+]
+
+Test zigBindEmitTemplateUnary = [
+  Assert nivaZigFiles: #{
+    "main" """
+    x = 21 double
+    x echo
+    """
+    "math.bind" """
+    Int double -> Int = Bind imports: #() emit: "($0 * 2)"
+    """
+  } containsAll: {"(21 * 2)"} containsNone: {"fn niva_math_bind__core_Int__double"}
+]
+
+Test zigBindEmitTemplateKeyword = [
+  Assert nivaZigFiles: #{
+    "main" """
+    y = 1 sas: 2 and: true
+    y echo
+    """
+    "math.bind" """
+    Int sas: Int and: Bool -> Int = Bind imports: #() emit: "kekeke($1, $0, $2)"
+    """
+  } containsAll: {"kekeke(2, 1, true)"} containsNone: {"fn niva_math_bind__core_Int__sas__and"}
+]
+
+// by name bind with a runtime helper passes the receiver as the host argument
+Test zigBindByNameInstance = [
+  Assert nivaZigFiles: #{
+    "main" """
+    a = Files read: "in.txt"
+    a echo
+    """
+    "binds.bind" """
+    type Files
+
+    constructor Files read(path): String -> String = Bind pkg: "fs" name: "readFile"
+    """
+  } containsAll: {"core.bind_fs_readFile(\"in.txt\")"}
+]
+
+// by name keyword bind drops the niva receiver and passes the keyword args
+Test zigBindByNameKeyword = [
+  Assert nivaZigFiles: #{
+    "main" """
+    Files write: "a.txt" content: "hi"
+    """
+    "binds.bind" """
+    type Files
+
+    constructor Files write(path): String content: String -> Unit = Bind pkg: "fs" name: "writeFile"
+    """
+  } containsAll: {"core.bind_fs_writeFile(\"a.txt\", \"hi\")"}
+]
+
+// constructor bind has no receiver so its first argument is the first host arg
+Test zigBindByNameConstructor = [
+  Assert nivaZigFiles: #{
+    "main" """
+    t = Clock tick
+    t echo
+    """
+    "time.bind" """
+    type Clock
+
+    constructor Clock tick -> Long = Bind pkg: "time" name: "nanoTime"
+    """
+  } containsAll: {"core.bind_time_nanoTime()"}
+]
+
+Test zigBindByNameStatic = [
+  Assert nivaZigFiles: #{
+    "main" """
+    n = Clock now
+    n echo
+    """
+    "time.bind" """
+    type Clock
+
+    static Clock now -> Long = Bind pkg: "time" name: "milliTime"
+    """
+  } containsAll: {"core.bind_time_milliTime()"}
+]
+
+// an unsupported by name bind produces one precise per bind error
+// an unsupported by name bind produces one precise per bind error
+Test zigBindByNameUnsupported = [
+  result = ResolverHelper resolve: #{
+    "main" """
+    text = Files zip: "out.txt"
+    text echo
+    """
+    "binds.bind" """
+    type Files
+
+    constructor Files zip(path): String -> String =
+      Bind pkg: "arch" name: "Zip"
+    """
+  } entryPoint: "main"
+  ir = result toIrModuleForZig
+  errors = ZigBackend validateZigIr: ir
+  Assert that: (errors count) equals: 1
+  Assert that: (errors first contains: "bind_arch_Zip") equals: true
+]
+
+Test zigBindEmitNeedsNoRuntimeHelper = [
+  Assert nivaZigFiles: #{
+    "main" """
+    Files write: "a.txt" content: "hi"
+    """
+    "binds.bind" """
+    type Files
+
+    constructor Files write(path): String content: String -> Unit =
+      Bind imports: #("std") emit: "std.Io.Dir.cwd().writeFile(core.app_io, .{ .sub_path = $0, .data = $1 }) catch @panic(\"write failed\")"
+    """
+  } containsAll: {"std.Io.Dir.cwd().writeFile(core.app_io, .{ .sub_path = \"a.txt\", .data = \"hi\" }) catch @panic(\"write failed\")"}
+]
