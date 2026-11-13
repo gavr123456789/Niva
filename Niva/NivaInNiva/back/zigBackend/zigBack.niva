@@ -29,6 +29,8 @@ type ZigFnSignature
   ret: String
 
 // one outer value a lambda captures from its defining scope
+// readExpr is the text that replaces reads of the captured name
+// hasSlot marks captures that hold the address of the outer storage slot
 type ZigCapture
   rawName: String
   fieldName: String
@@ -36,6 +38,8 @@ type ZigCapture
   isCell: Bool
   fieldType: String
   valueExpr: String
+  readExpr: String
+  hasSlot: Bool
 
 type ZigScope
                 locals: mut Set(String)
@@ -51,12 +55,14 @@ receiverTypeRefHolder: mut List(IrTypeRef)
    returnTypeHolder: mut List(IrTypeRef)
   lambdaRetLabels: mut List(String)
    lambdaRetTypes: mut Map(String, IrTypeRef)
+  capturedPtrs: mut Map(String, String)
 
 constructor ZigScope new -> ZigScope = [
   ^ ZigScope locals: #()! pointerLocals: #()! mutLocals: #()! implicitFields: #()!
     assignedNames: #()! localTypes: #{}! narrowedNames: #{}!
     unitReturnValue: false atEntry: false receiverTypeRefHolder: {}!
     returnTypeHolder: {}! lambdaRetLabels: {}! lambdaRetTypes: #{}!
+    capturedPtrs: #{}!
 ]
 
 ZigScope copy -> ZigScope = [
@@ -75,6 +81,8 @@ ZigScope copy -> ZigScope = [
   newLambdaRetLabels addAll: lambdaRetLabels
   newLambdaRetTypes::mut Map(String, IrTypeRef) = #{}!
   lambdaRetTypes forEach: [k, v -> newLambdaRetTypes at: k put: v]
+  newCapturedPtrs::mut Map(String, String) = #{}!
+  capturedPtrs forEach: [k, v -> newCapturedPtrs at: k put: v]
   newLocals addAll: locals
   newPointers addAll: pointerLocals
   newMutLocals addAll: mutLocals
@@ -89,6 +97,7 @@ ZigScope copy -> ZigScope = [
     receiverTypeRefHolder: newReceiverTypeRefHolder
     returnTypeHolder: newReturnTypeHolder
     lambdaRetLabels: newLambdaRetLabels lambdaRetTypes: newLambdaRetTypes
+    capturedPtrs: newCapturedPtrs
 ]
 
 ZigScope zigReturnTypeOrNull -> IrTypeRef? = [

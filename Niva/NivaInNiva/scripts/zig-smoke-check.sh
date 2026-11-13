@@ -937,6 +937,110 @@ Unit main -> Unit = [
 () main
 EOF
 
+cat > "$tmp_dir/expected.lambdaCapturedScalarWrite" <<'EOF'
+5
+EOF
+check_case lambdaCapturedScalarWrite "$tmp_dir/expected.lambdaCapturedScalarWrite" <<'EOF'
+Unit main -> Unit = [
+  mut total = 0
+  add::[Int -> Unit] = [a::Int -> total <- total + a]
+  add a: 2
+  add a: 3
+  total echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.lambdaCapturedListRebind" <<'EOF'
+9
+EOF
+check_case lambdaCapturedListRebind "$tmp_dir/expected.lambdaCapturedListRebind" <<'EOF'
+Unit main -> Unit = [
+  items::mut List(Int) = {1}
+  other::mut List(Int) = {9}
+  swap::[ -> Unit] = [ -> items <- other
+                       ()]
+  swap do
+  (items at: 0) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.lambdaCapturedFieldWrite" <<'EOF'
+6
+EOF
+check_case lambdaCapturedFieldWrite "$tmp_dir/expected.lambdaCapturedFieldWrite" <<'EOF'
+type Counter
+  value: mut Int
+
+mut Counter bump: Int -> Unit = [
+  f = [
+    bumped = value + bump
+    value <- bumped
+    ()
+  ]
+  f do
+  ()
+]
+
+Unit main -> Unit = [
+  c::mut Counter = Counter value: 1
+  c bump: 5
+  (c value) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.lambdaNested" <<'EOF'
+25
+7
+EOF
+check_case lambdaNested "$tmp_dir/expected.lambdaNested" <<'EOF'
+Unit main -> Unit = [
+  base = 10
+  makeAdder::[Int -> [Int -> Int]] = [n::Int -> [a::Int -> a + n + base]]
+  addTen = makeAdder a: 10
+  (addTen a: 5) echo
+  mut total = 0
+  outer::[Int -> [Int -> Unit]] = [n::Int -> [a::Int -> total <- total + n + a]]
+  inner = outer a: 3
+  inner a: 4
+  total echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.lambdaComputedCallee" <<'EOF'
+105
+4
+EOF
+check_case lambdaComputedCallee "$tmp_dir/expected.lambdaComputedCallee" <<'EOF'
+Unit main -> Unit = [
+  inc = [a::Int -> a + 1]
+  dbl = [a::Int -> a * 2]
+  makeAdder::[Int -> [Int -> Int]] = [n::Int -> [a::Int -> a + n]]
+  r = (makeAdder a: 100) a: 5
+  r echo
+  flag = true
+  pick = | flag
+          | true => inc
+          |=> dbl
+  q = (pick a: 3)
+  q echo
+  ()
+]
+
+() main
+EOF
+
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "$failures smoke cases failed"
   exit 1

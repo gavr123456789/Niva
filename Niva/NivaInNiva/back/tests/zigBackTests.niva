@@ -1239,7 +1239,7 @@ Test zigFunctionTypeAndLocalLambda = [
 
     () main
   """ containsAll: {
-    "const f: __NivaFn_fn_i64__i64 = __NivaFn_fn_i64__i64{ .ctx = null, .run = &struct { fn run(ctx: ?*anyopaque, a: i64) i64 {"
+    "const f: __NivaFn_fn_i64__i64 = __NivaFn_fn_i64__i64{ .ctx = null, .run = &struct { fn run(__ctx: ?*anyopaque, a: i64) i64 {"
     "break :__lambdaRet (a + 1);"
     "const r: i64 = (f.run)(f.ctx, 2);"
   }
@@ -1315,5 +1315,127 @@ Test zigImmediateLambdaCallCaptures = [
     "const r: i64 = __lambdaCall: {"
     "const a = 2;"
     "break :__lambdaCall (a + offset);"
+  }
+]
+
+Test zigLambdaAssignsCapturedScalar = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      mut total = 0
+      add::[Int -> Unit] = [a::Int -> total <- total + a]
+      add a: 2
+      total echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "var total: i64 = 0;"
+    ".total = &total"
+    "const __NivaCap_total_timesi64 = struct { total: *i64, };"
+    "__cap.total.* = (__cap.total.* + a);"
+  }
+]
+
+Test zigLambdaRebindsCapturedList = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      items::mut List(Int) = {1}
+      other::mut List(Int) = {9}
+      swap::[ -> Unit] = [ -> items <- other
+                           ()]
+      swap do
+      (items at: 0) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    ".items = &items"
+    "items: **std.ArrayList(i64),"
+    "__cap.items.* = __cap.other;"
+  }
+]
+
+Test zigLambdaWritesCapturedFieldThroughThis = [
+  Assert nivaToZig: """
+    type Counter
+      value: mut Int
+
+    mut Counter bump: Int -> Unit = [
+      f = [
+        bumped = value + bump
+        value <- bumped
+        ()
+      ]
+      f do
+      ()
+    ]
+
+    Unit main -> Unit = [
+      c::mut Counter = Counter value: 1
+      c bump: 5
+      (c value) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "this: *niva_main_Counter,"
+    "(__cap.this).value.* = bumped;"
+  }
+]
+
+Test zigNestedLambdaCapturesOuterCaptures = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      base = 10
+      makeAdder::[Int -> [Int -> Int]] = [n::Int -> [a::Int -> a + n + base]]
+      addTen = makeAdder a: 10
+      (addTen a: 5) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    ".base = __cap.base"
+    "fn run(__ctx_1: ?*anyopaque, a: i64) i64"
+    "const __cap_1: *__NivaCap_n_i64_base_i64 = @ptrCast(@alignCast(__ctx_1.?));"
+    "break :__lambdaRet ((a + __cap_1.n) + __cap_1.base);"
+  }
+]
+
+Test zigNestedLambdaWritesCapturedScalar = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      mut total = 0
+      outer::[Int -> [Int -> Unit]] = [n::Int -> [a::Int -> total <- total + n + a]]
+      inner = outer a: 3
+      inner a: 4
+      total echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    ".total = &total"
+    ".total = __cap.total"
+    "__cap_1.total.* = ((__cap_1.total.* + __cap_1.n) + a);"
+  }
+]
+
+Test zigComputedCalleeCall = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      inc = [a::Int -> a + 1]
+      makeAdder::[Int -> [Int -> Int]] = [n::Int -> [a::Int -> a + n]]
+      r = (makeAdder a: 100) a: 5
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "__fnCallee: { const __fnTarget = (makeAdder.run)(makeAdder.ctx, 100); break :__fnCallee (__fnTarget.run)(__fnTarget.ctx, 5); };"
   }
 ]

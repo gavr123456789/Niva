@@ -327,9 +327,17 @@ extend IrExpr [
         narrowedMaybe = | varNameMaybe
           | null => null
           |=> scope narrowedNames at: varNameMaybe
+        // a captured name is not a narrowed match alias so it still needs
+        // the nullable unwrap before the dereference
+        isCaptureNarrow = | narrowedMaybe
+          | null => false
+          |=> (narrowedMaybe startsWith: "__cap")
         ^ | narrowedMaybe
           | null => ["(" + exprStr + ").?.*"]
-          |=> ["(" + exprStr + ").*"]
+          |=> [
+              isCaptureNarrow ifTrue: ["(" + exprStr + ").?.*"]
+                ifFalse: ["(" + exprStr + ").*"]
+            ]
       ]
   ]
 
@@ -344,9 +352,15 @@ extend IrExpr [
           |=> "this"
         exprStr = this toZigExpr: ctx :scope
         narrowedMaybe = scope narrowedNames at: varName
+        // a captured name is not a narrowed match alias so unwrap it here
+        isCaptureNarrow = | narrowedMaybe
+          | null => false
+          |=> (narrowedMaybe startsWith: "__cap")
         ^ | narrowedMaybe
           | null => ["(" + exprStr + ").?"]
-          |=> exprStr
+          |=> [
+              isCaptureNarrow ifTrue: ["(" + exprStr + ").?"] ifFalse: [exprStr]
+            ]
       ]
     |=> ["(" + (this toZigExpr: ctx :scope) + ").?"]
 
@@ -966,11 +980,18 @@ IrCall callToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
           calleeIsSimple = | calleeExpr
             | IrVarRef | IrThisRef | IrFieldGet => true
             |=> false
-          calleeIsSimple ifFalse:
-            [TO DO: "zig backend call through a computed function value is not supported yet"]
           calleeStr = calleeExpr toZigExpr: ctx :scope
           argsStr = this zigCallArgs: ctx :scope
-          ^ "(" + calleeStr + ".run)(" + calleeStr + ".ctx, " + argsStr + ")"
+          argsPart = (argsStr isEmpty) ifTrue: [""] ifFalse: [", " + argsStr]
+          ^ calleeIsSimple
+              ifTrue: ["(" + calleeStr + ".run)(" + calleeStr + ".ctx" + argsPart + ")"]
+              ifFalse: [
+                  // hoist the computed callee into a temp so it evaluates once
+                  label = "__fnCallee" uniqueName: scope locals
+                  targetName = "__fnTarget" uniqueName: scope locals
+                  label + ": { const " + targetName + " = " + calleeStr + "; break :" +
+                    label + " (" + targetName + ".run)(" + targetName + ".ctx" + argsPart + "); }"
+                ]
         ]
     ]
 
@@ -1342,7 +1363,9 @@ IrExpr collectZigDeclaredExprNames(names): mut Set(String) -> Unit =
   |=> []
 
 // outer values a lambda reads, captured by value or by cell pointer
-IrLambda zigOuterCapturesInto(captures): mut List(ZigCapture) scope: ZigScope ctx: ZigContext -> Unit = [
+// names assigned anywhere inside the lambda are captured through their
+// storage slot so writes from both sides stay shared
+IrLambda zigOuterCapturesInto(captures): mut List(ZigCapture) scope: ZigScope ctx: ZigContext capAlias: String -> Unit = [
   usedNames::mut Set(String) = #()!
   boundNames::mut Set(String) = #()!
   args forEach: [a -> boundNames add: a name]
@@ -1357,9 +1380,13 @@ IrLambda zigOuterCapturesInto(captures): mut List(ZigCapture) scope: ZigScope ct
       (scope receiverTypeRefHolder isEmpty) ifTrue:
         [TO DO: "zig backend lambda capture needs a receiver type"]
       recvType = scope receiverTypeRefHolder first
+      // inside a nested lambda the receiver arrives through the outer capture
+      thisText = (scope narrowedNames at: "this") orElse: "this"
+      isCellRecv = recvType needsZigPointerFor
+      recvField = isCellRecv ifTrue: ["*" + (recvType toZigType: ctx)] ifFalse: [recvType toZigType: ctx]
       captures add: (ZigCapture rawName: "this" fieldName: "this" typeRef: recvType
-        isCell: (recvType needsZigPointerFor) fieldType: (recvType toZigType: ctx)
-        valueExpr: "this")
+        isCell: isCellRecv fieldType: recvField
+        valueExpr: thisText readExpr: (capAlias + ".this") hasSlot: false)
       ()
     ]
   ]
@@ -1370,10 +1397,22 @@ IrLambda zigOuterCapturesInto(captures): mut List(ZigCapture) scope: ZigScope ct
     ((isBound not) && isOuter) ifTrue: [
       isImplicit ifTrue: [addThis do]
       ifFalse: [
-        (assignedInside contains: n) ifTrue:
-          [TO DO: "zig backend lambda cannot assign captured variables yet"]
-        captures add: (this zigOneLocalCapture: n scope: scope ctx: ctx)
+        (n == "this") ifTrue: [addThis do] ifFalse: [
+        narrowedMaybe = scope narrowedNames at: n
+        isOuterCapture = | narrowedMaybe
+          | null => false
+          |=> (narrowedMaybe startsWith: "__cap")
+        isOuterCapture ifTrue: [
+            captures add: (this zigCaptureFromOuterCapture: n scope: scope ctx: ctx assigned: assignedInside capAlias: capAlias)
+          ] ifFalse: [
+            (assignedInside contains: n) ifTrue: [
+                captures add: (this zigAssignedLocalCapture: n scope: scope ctx: ctx capAlias: capAlias)
+              ] ifFalse: [
+                captures add: (this zigOneLocalCapture: n scope: scope ctx: ctx capAlias: capAlias)
+              ]
+          ]
         ()
+      ]
       ]
     ]
     ()
@@ -1382,7 +1421,7 @@ IrLambda zigOuterCapturesInto(captures): mut List(ZigCapture) scope: ZigScope ct
 ]
 
 // one captured local with its type and the value it holds at creation
-IrLambda zigOneLocalCapture(n): String scope: ZigScope ctx: ZigContext -> ZigCapture = [
+IrLambda zigOneLocalCapture(n): String scope: ZigScope ctx: ZigContext capAlias: String -> ZigCapture = [
   safeName = n toSafeZigIdent
   localTypeMaybe = scope localTypes at: n
   localType::IrTypeRef = | localTypeMaybe
@@ -1390,16 +1429,94 @@ IrLambda zigOneLocalCapture(n): String scope: ZigScope ctx: ZigContext -> ZigCap
     |=> localTypeMaybe
   isCell = (scope pointerLocals contains: n) && ((localType isZigNullablePointer: ctx) not)
   isMutScalar = (scope mutLocals contains: n) && (isCell not)
-  isMutScalar ifTrue:
-    [TO DO: "zig backend lambda cannot capture mutable scalars yet"]
-  | isCell
-  | true => [
+  isMutScalar ifTrue: [
+      // mutable scalars live in a plain var so capture the address of the slot
+      // reads go through the pointer so both sides see the same storage
+      ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: false
+        fieldType: ("*const " + (localType toZigType: ctx)) valueExpr: ("&" + safeName)
+        readExpr: (capAlias + "." + safeName + ".*") hasSlot: false
+    ]
+  isCell ifTrue: [
       ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: true
         fieldType: ("*" + (localType toZigType: ctx)) valueExpr: safeName
+        readExpr: (capAlias + "." + safeName) hasSlot: false
+    ]
+  ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: false
+    fieldType: (localType toZigType: ctx) valueExpr: safeName
+    readExpr: (capAlias + "." + safeName) hasSlot: false
+]
+
+// one capture of a local the lambda assigns so writes reach the outer slot
+IrLambda zigAssignedLocalCapture(n): String scope: ZigScope ctx: ZigContext capAlias: String -> ZigCapture = [
+  safeName = n toSafeZigIdent
+  localTypeMaybe = scope localTypes at: n
+  localType::IrTypeRef = | localTypeMaybe
+    | null => TO DO: "zig backend lambda capture needs a local type"
+    |=> localTypeMaybe
+  isCell = (scope pointerLocals contains: n) && ((localType isZigNullablePointer: ctx) not)
+  | isCell
+  | true => [
+      // cell locals hold their cell in a var slot so capture the slot address
+      // assignment inside the lambda then rebinds the same outer slot
+      (scope mutLocals contains: n) ifFalse:
+        [TO DO: "zig backend lambda cannot rebind a captured parameter"]
+      ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: true
+        fieldType: ("**" + (localType toZigType: ctx)) valueExpr: ("&" + safeName)
+        readExpr: (capAlias + "." + safeName + ".*") hasSlot: true
     ]
   |=> [
+      // mutable scalars live in a plain var so capture the slot address
       ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: false
-        fieldType: (localType toZigType: ctx) valueExpr: safeName
+        fieldType: ("*" + (localType toZigType: ctx)) valueExpr: ("&" + safeName)
+        readExpr: (capAlias + "." + safeName + ".*") hasSlot: true
+    ]
+]
+
+// one capture of a name already captured by an enclosing lambda
+IrLambda zigCaptureFromOuterCapture(n): String scope: ZigScope ctx: ZigContext assigned(assignedNames): mut Set(String) capAlias: String -> ZigCapture = [
+  safeName = n toSafeZigIdent
+  localTypeMaybe = scope localTypes at: n
+  localType::IrTypeRef = | localTypeMaybe
+    | null => TO DO: "zig backend nested lambda capture needs a local type"
+    |=> localTypeMaybe
+  readText::String = (scope narrowedNames at: n) orElse: ""
+  ptrMaybe = scope capturedPtrs at: n
+  isAssigned = assignedNames contains: n
+  | ptrMaybe
+  | null => [
+      isAssigned ifTrue:
+        [TO DO: "zig backend nested lambda cannot assign this captured value"]
+      isCellLike = scope pointerLocals contains: n
+      | isCellLike
+      | true => [
+          // share the same cell pointer the outer capture holds
+          ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: true
+            fieldType: ("*" + (localType toZigType: ctx)) valueExpr: readText
+            readExpr: readText hasSlot: false
+        ]
+      |=> [
+          // snapshot the current scalar value of the outer capture
+          ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: false
+            fieldType: (localType toZigType: ctx) valueExpr: readText
+            readExpr: (capAlias + "." + safeName) hasSlot: false
+        ]
+    ]
+  |=> [
+      isCellLike = scope pointerLocals contains: n
+      | isCellLike
+      | true => [
+          // the outer capture holds the outer slot address so share it
+          ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: true
+            fieldType: ("**" + (localType toZigType: ctx)) valueExpr: ptrMaybe
+            readExpr: (capAlias + "." + safeName + ".*") hasSlot: true
+        ]
+      |=> [
+          // the outer capture holds the scalar storage so share writes too
+          fieldStr = isAssigned ifTrue: ["*" + (localType toZigType: ctx)] ifFalse: ["*const " + (localType toZigType: ctx)]
+          ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: false
+            fieldType: fieldStr valueExpr: ptrMaybe
+            readExpr: (capAlias + "." + safeName + ".*") hasSlot: isAssigned
+        ]
     ]
 ]
 
@@ -1473,7 +1590,10 @@ IrCall zigInlineLambdaCallToZigExpr(ctx): ZigContext scope: ZigScope -> String =
 // a lambda value as a closure pair, with captures in a heap context struct
 IrLambda zigLambdaFunctionPointerText(ctx): ZigContext scope: ZigScope expectedType: IrTypeRef -> String = [
   captures::mut List(ZigCapture) = {}!
-  this zigOuterCapturesInto: captures scope: scope ctx: ctx
+  // each nesting level gets its own capture alias so nested run fns
+  // do not shadow the capture const of an enclosing run fn
+  capAlias = "__cap" uniqueName: scope locals
+  this zigOuterCapturesInto: captures scope: scope ctx: ctx capAlias: capAlias
   lambdaType = (expectedType kind == IrTypeRefKind.Function)
     ifTrue: [expectedType] ifFalse: [typeRef]
   (lambdaType kind == IrTypeRefKind.Function) ifFalse:
@@ -1501,21 +1621,26 @@ IrLambda zigLambdaFunctionPointerText(ctx): ZigContext scope: ZigScope expectedT
         "@ptrCast(core.newPtr(" + (capName orElse: "") + ", .{ " + (fieldInits joinWith: ", ") + " }))"
       ]
   retLabel = "__lambdaRet" uniqueName: scope locals
+  // nested run fns must not shadow the ctx param of an enclosing run fn
+  runCtxName = "__ctx" uniqueName: scope locals
   sb = StringBuilder new
-  sb append: (pairName + "{ .ctx = " + ctxExpr + ", .run = &struct { fn run(ctx: ?*anyopaque" + runParams + ") ")
+  sb append: (pairName + "{ .ctx = " + ctxExpr + ", .run = &struct { fn run(" + runCtxName + ": ?*anyopaque" + runParams + ") ")
   sb append: retStr
   sb append: " { return "
   sb append: retLabel
   sb appendLine: ": {"
   this zigLambdaFunctionBodyInto: sb ctx: ctx scope: scope
     indent: 1 retType: retType retLabel: retLabel captures: captures capName: capName
+    runCtx: runCtxName capAlias: capAlias
   sb appendLine: "}; } }.run }"
   ^ sb toString
 ]
 
 // body of a closure pair run fn with returns as labeled breaks
-IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: ZigScope indent: Int retType: IrTypeRef retLabel: String captures: List(ZigCapture) capName(capNameMaybe): String? -> Unit = [
+IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: ZigScope indent: Int retType: IrTypeRef retLabel: String captures: List(ZigCapture) capName(capNameMaybe): String? runCtx(runCtxName): String capAlias: String -> Unit = [
   innerScope = ZigScope new
+  innerScope locals add: runCtxName
+  innerScope locals add: capAlias
   innerScope returnTypeHolder add: retType
   args forEach: [
     innerScope addZigArg: it :ctx
@@ -1531,13 +1656,15 @@ IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: Zig
       fieldNames = ctx zigFieldNamesFor: (it typeRef typeId)
       innerScope implicitFields addAll: fieldNames
     ]
-    innerScope narrowedNames at: (it rawName) put: ("__cap." + (it fieldName))
+    innerScope narrowedNames at: (it rawName) put: (it readExpr)
+    (it hasSlot) ifTrue:
+      [innerScope capturedPtrs at: (it rawName) put: (capAlias + "." + (it fieldName))]
     ()
   ]
-  captures isEmpty ifTrue: [sb appendIndent: indent line: "_ = ctx;"]
+  captures isEmpty ifTrue: [sb appendIndent: indent line: ("_ = " + runCtxName + ";")]
   ifFalse: [
       sb appendIndent: indent line:
-        ("const __cap: *" + (capNameMaybe orElse: "") + " = @ptrCast(@alignCast(ctx.?));")
+        ("const " + capAlias + ": *" + (capNameMaybe orElse: "") + " = @ptrCast(@alignCast(" + runCtxName + ".?));")
     ]
   usedNames::mut Set(String) = #()!
   body collectUsedNamesInto: usedNames
@@ -2110,7 +2237,10 @@ ZigContext emitValueMatch(matchExpr): IrMatchExpr sb: StringBuilder indent: Int 
 ZigContext emitValueMatchPlain(matchExpr): IrMatchExpr sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope label: String? subjectName: String? -> Unit = [
   subjectMaybe = matchExpr subject
   boundName = subjectName orElse: ""
-  subjectStr = (boundName == "") ifTrue: [subjectMaybe toZigValueExpr: this :scope] ifFalse: [boundName]
+  // a captured subject name must still read through its capture
+  isCapturedSubject = (boundName != "") && (((scope narrowedNames at: boundName) orElse: "") startsWith: "__cap")
+  subjectStr = ((boundName == "") || isCapturedSubject)
+    ifTrue: [subjectMaybe toZigValueExpr: this :scope] ifFalse: [boundName]
   hasNullCase = matchExpr cases any: [c -> c condition isZigNullLiteral]
   subjectLocalNameMaybe::String? = | subjectMaybe
     | IrVarRef => (scope locals contains: subjectMaybe name) ifTrue: [subjectMaybe name] ifFalse: [null]
@@ -2162,7 +2292,11 @@ ZigContext emitValueMatchPlain(matchExpr): IrMatchExpr sb: StringBuilder indent:
     sb appendIndent: indent line: "} else {"
     elseScope = scope copy
     (subjectLocal != "") ifTrue: [
-      hasNullCase ifTrue: [elseScope narrowedNames at: subjectLocal put: ("(" + subjectLocal + ").?")]
+      hasNullCase ifTrue: [
+        // unwrap builds on the current read text so captured names stay captures
+        currentRead = (elseScope narrowedNames at: subjectLocal) orElse: subjectLocal
+        elseScope narrowedNames at: subjectLocal put: ("(" + currentRead + ").?")
+      ]
       ()
     ]
     elseBlock blockToZigStatements: this scope: elseScope sb: sb indent: (indent + 1) returnType: returnType
@@ -2694,9 +2828,22 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
     ]
   | IrSetLocal => [
       goName = name toSafeZigIdent
-      (scope mutLocals contains: name) ifFalse: [
+      narrowedMaybe = scope narrowedNames at: name
+      isCaptureAssign = | narrowedMaybe
+        | null => false
+        |=> (narrowedMaybe startsWith: "__cap")
+      // only pointer backed captures support assignment from inside a lambda
+      isSlotCapture = isCaptureAssign && (scope pointerLocals contains: name)
+      isScalarCapture = isCaptureAssign && (isSlotCapture not) &&
+        ((scope capturedPtrs at: name) != null)
+      (isCaptureAssign && (isSlotCapture not) && (isScalarCapture not)) ifTrue:
+        [TO DO: "zig backend lambda cannot assign a captured value copy yet"]
+      (isCaptureAssign || (scope mutLocals contains: name)) ifFalse: [
         TO DO: "zig backend: assignment to non mut var " + name
       ]
+      targetName = isCaptureAssign ifTrue: [narrowedMaybe orElse: ""] ifFalse: [goName]
+      usePtrAssign = isSlotCapture ||
+        ((isCaptureAssign not) && (scope pointerLocals contains: name))
       valueExpr = value
       isCallValue = | valueExpr
         | IrCall => true
@@ -2724,44 +2871,44 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
           targetLocalType = scope localTypes at: name
           targetType = targetLocalType orElse: valueExpr typeRef
           (callType isZigUnitErrorValue) ifFalse: [
-            (scope pointerLocals contains: name) ifTrue: [
-                boxed = (ctx zigBoxedResultValueTo: targetType valueStr: ("(" + resultName + ").value"))
-                sb appendIndent: indent line: (goName + " = " + boxed + ";")
+            usePtrAssign ifTrue: [
+                boxed = (ctx zigBoxedResultValueTo: targetType valueStr: (("(" + resultName + ").value")))
+                sb appendIndent: indent line: (targetName + " = " + boxed + ";")
               ] ifFalse: [
-                sb appendIndent: indent line: (goName + " = (" + resultName + ").value;")
+                sb appendIndent: indent line: (targetName + " = (" + resultName + ").value;")
               ]
           ]
           ()
         ] ifFalse: [
-      (scope pointerLocals contains: name) ifTrue: [
+      usePtrAssign ifTrue: [
         localTypeMaybe = scope localTypes at: name
         localType::IrTypeRef = localTypeMaybe orElse: valueExpr typeRef
         | valueExpr
         | IrCollectionLiteral => [
             newStr = valueExpr collectionToZigNewValue: ctx :scope
             sb appendIndent: indent line:
-              (goName + " = " + newStr + ";")
+              (targetName + " = " + newStr + ";")
           ]
         | IrNewExpr => [
             lit = valueExpr newExprToZigValue: ctx :scope
             wrapMaybe = valueExpr zigUnionWrapString: ctx targetType: localType valueStr: lit
             litStr = wrapMaybe orElse: lit
             sb appendIndent: indent line:
-              (goName + " = core.newPtr(" + (localType toZigType: ctx) + ", " + litStr + ");")
+              (targetName + " = core.newPtr(" + (localType toZigType: ctx) + ", " + litStr + ");")
           ]
         |=> [
             (valueExpr isZigPointerValue: ctx :scope) ifTrue: [
-              sb appendIndent: indent line: (goName + " = " + (valueExpr toZigExpr: ctx :scope) + ";")
+              sb appendIndent: indent line: (targetName + " = " + (valueExpr toZigExpr: ctx :scope) + ";")
             ] ifFalse: [
               boxed = valueExpr toZigBoxedCoercedValue: ctx :scope targetType: localType
-              sb appendIndent: indent line: (goName + " = " + boxed + ";")
+              sb appendIndent: indent line: (targetName + " = " + boxed + ";")
             ]
           ]
       ] ifFalse: [
         localTypeMaybe = scope localTypes at: name
         targetLocalType = localTypeMaybe orElse: valueExpr typeRef
         valueStr = valueExpr zigCoercedValueTo: ctx :scope targetType: targetLocalType
-        sb appendIndent: indent line: (goName + " = " + valueStr + ";")
+        sb appendIndent: indent line: (targetName + " = " + valueStr + ";")
       ]
       ]
   ]
@@ -3059,7 +3206,11 @@ extend IrBlock [
 
 IrStmt collectUsedStmtNames(names): mut Set(String) -> Unit = [
   | this
-  | IrSetLocal => value collectUsedExprNames: names
+  | IrSetLocal => [
+      // an assignment target must be captured even when never read
+      names add: name
+      value collectUsedExprNames: names
+    ]
   | IrSetField => [
       receiver collectUsedExprNames: names
       value collectUsedExprNames: names
