@@ -1174,6 +1174,159 @@ Unit main -> Unit = [
 () main
 EOF
 
+cat > "$tmp_dir/expected.stringHelpers" <<'EOF'
+HELLO
+world
+cba
+hi
+ababab
+a|b|c
+true
+true
+true
+lo
+hel
+llo
+hel
+42
+2.5
+7
+1.5
+ab...
+a + c
+llo
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+aGVsbG8=
+hello
+a
+ b
+ c  
+EOF
+check_case stringHelpers "$tmp_dir/expected.stringHelpers" <<'EOF'
+Unit main -> Unit = [
+  ("hello" uppercase) echo
+  ("WORLD" lowercase) echo
+  ("abc" reversed) echo
+  ("  hi  " trim) echo
+  ("ab" repeat: 3) echo
+  (("a,b,c" split: ",") joinWith: "|") echo
+  ("hello" contains: "ell") echo
+  ("hello" startsWith: "he") echo
+  ("hello" endsWith: "lo") echo
+  ("hello" substringAfter: "l") echo
+  ("hello" substringBeforeLast: "l") echo
+  ("hello" drop: 2) echo
+  ("hello" dropLast: 2) echo
+  ("42" toInt) echo
+  ("2.5" toDouble) echo
+  ("xx" toIntOr: 7) echo
+  ("nope" toDoubleOr: 1.5) echo
+  ("abc" truncate: 2) echo
+  ("a b c" replace: "b" with: "+") echo
+  ("hello world" slice: (2 .. 4)) echo
+  ("abc" sha256) echo
+  ("hello" encodeBase64) echo
+  ("aGVsbG8=" decodeBase64) echo
+  ("  a\n   b\n   c  " trimIndent) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.listHelpers" <<'EOF'
+{3, 1}
+{2, 2}
+{1, 2, 2}
+{3, 1, 2}
+3-1-2-2
+{3, 1, 2, 2}
+3
+{1, 2, 2, 3}
+4
+{0, 1, 2, 9, 8}
+true
+3
+EOF
+check_case listHelpers "$tmp_dir/expected.listHelpers" <<'EOF'
+Unit main -> Unit = [
+  l = {3 1 2 2}
+  (l take: 2) echo
+  (l takeLast: 2) echo
+  (l drop: 1) echo
+  (l dropLast: 1) echo
+  (l joinWith: "-") echo
+  (l toList) echo
+  ((l toSet) count) echo
+  ({1 2} + {2 3}) echo
+  (l shuffled count) echo
+  m::mut List(Int) = {1 2}!
+  m addFirst: 0
+  m addAll: {9 8}
+  m echo
+  m clear
+  m isEmpty echo
+  (({1 2 3 4 5} chunked: 2) count) echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.intCharRanges" <<'EOF'
+6
+4
+6.5
+6
+true
+false
+false
+true
+65
+B
+true
+false
+true
+a
+true
+true
+true
+true
+false
+false
+EOF
+check_case intCharRanges "$tmp_dir/expected.intCharRanges" <<'EOF'
+Unit main -> Unit = [
+  x = 5
+  (x inc) echo
+  (x dec) echo
+  ((x toDouble) + 1.5) echo
+  ((x toLong) + 1) echo
+  r = 2 .. 4
+  (r contains: 3) echo
+  r isEmpty echo
+  r2 = 0 ..< 3
+  r2 isEmpty echo
+  (r2 contains: 2) echo
+  a = "A" first
+  a code echo
+  a inc echo
+  a isLetter echo
+  a isDigit echo
+  a isUpperCase echo
+  (a lowercaseChar) echo
+  ((" " first) isWhitespace) echo
+  (("5" first) isDigit) echo
+  (("z" first) isLetterOrDigit) echo
+  cr = ("a" first) .. ("c" first)
+  (cr contains: "b" first) echo
+  cr isEmpty echo
+  ((1 .. 3) isEmpty) echo
+  ()
+]
+
+() main
+EOF
 
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "$failures smoke cases failed"
