@@ -2187,3 +2187,375 @@ Test zigGenericErrorBareThrow = [
     "if (__matchCall_1 != null) {"
   }
 ]
+
+// ---------- io provider binds ----------
+
+Test zigOkioPathBinds = [
+  Assert nivaZigFiles: #{
+    "main" """
+    Unit main -> Unit = [
+      p = "b.txt" toPath
+      ((p normalized) toString) echo
+      (p name) echo
+      ((p parent) toString) echo
+      (p segments count) echo
+      n::Path? = p root
+      v::Char? = p volumeLetter
+      ()
+    ]
+
+    () main
+    """
+    "libs.binds.io" """
+    type Path
+      value: String
+
+    String toPath -> Path = [Path value: this]
+    """
+    "libs.binds.okio.bind" """
+    extend Path [
+      on normalized -> Path =
+        Bind imports: #("std") emit: "niva_libs_binds_io_Path{ .value = core.pathClean(core.alloc, $0.value) }"
+
+      on segments -> List(String) =
+        Bind imports: #("std") emit: "core.bind_path_segments($0.value)"
+
+      on name -> String =
+        Bind imports: #("std") emit: "core.pathBasename($0.value)"
+
+      on parent -> Path =
+        Bind imports: #("std") emit: "niva_libs_binds_io_Path{ .value = core.pathParent(core.alloc, $0.value) }"
+
+      on root -> Path? =
+        Bind imports: #("std") emit: "core.bind_path_root($0.value)"
+
+      on volumeLetter -> Char? =
+        Bind imports: #("std") emit: "core.bind_path_volumeLetter($0.value)"
+    ]
+    """
+  } containsAll: {
+    "core.pathClean(core.alloc, p.value)"
+    "core.bind_path_segments(p.value)"
+    "core.pathBasename(p.value)"
+    "core.pathParent(core.alloc, p.value)"
+    "core.bind_path_root(p.value)"
+    "core.bind_path_volumeLetter(p.value)"
+  }
+]
+
+Test zigOkioFileSystemBinds = [
+  Assert nivaZigFiles: #{
+    "main" """
+    Unit main -> Unit = [
+      FileSystem write: "b.txt" toPath content: "hi"
+      text = FileSystem read: "b.txt" toPath
+      text echo
+      (FileSystem exists: "b.txt" toPath) echo
+      FileSystem createDirectories: "a/b" toPath
+      FileSystem createDirectory: "c" toPath
+      lst = FileSystem list: "a" toPath
+      walk = FileSystem listRecursively: "a" toPath
+      (lst count) echo
+      (walk count) echo
+      m = FileSystem metadata: "b.txt" toPath
+      (m isRegularFile) echo
+      FileSystem copyFrom: "b.txt" toPath to: "c.txt" toPath
+      FileSystem moveFrom: "c.txt" toPath to: "d.txt" toPath
+      FileSystem delete: "d.txt" toPath
+      FileSystem deleteRecursively: "a" toPath
+      ()
+    ]
+
+    () main
+    """
+    "libs.binds.io" """
+    type Path
+      value: String
+
+    type FileMetadata
+      isRegularFile: Bool
+      isDirectory: Bool
+      symlinkTarget: Path?
+      size: Int?
+      createdAtMillis: Int?
+      lastModifiedAtMillis: Int?
+      lastAccessedAtMillis: Int?
+
+    type FileSystem
+
+    String toPath -> Path = [Path value: this]
+    """
+    "libs.binds.okio.bind" """
+    constructor FileSystem read::Path -> String =
+      Bind imports: #("std") emit: "core.bind_fs_readFile($0.value)"
+
+    constructor FileSystem write::Path content::String -> Unit =
+      Bind imports: #("std") emit: "core.bind_fs_writeFile($0.value, $1)"
+
+    constructor FileSystem metadata::Path -> FileMetadata =
+      Bind imports: #("std") emit: "core.bind_fs_metadata(niva_libs_binds_io_FileMetadata, niva_libs_binds_io_Path, $0.value)"
+
+    constructor FileSystem exists::Path -> Bool =
+      Bind imports: #("std") emit: "core.bind_fs_exists($0.value)"
+
+    constructor FileSystem list::Path -> List(Path) =
+      Bind imports: #("std") emit: "core.bind_fs_list(niva_libs_binds_io_Path, $0.value)"
+
+    constructor FileSystem listRecursively::Path -> List(Path) =
+      Bind imports: #("std") emit: "core.bind_fs_listRecursive(niva_libs_binds_io_Path, $0.value)"
+
+    constructor FileSystem delete::Path -> Unit =
+      Bind imports: #("std") emit: "core.bind_fs_remove($0.value)"
+
+    constructor FileSystem deleteRecursively::Path -> Unit =
+      Bind imports: #("std") emit: "core.bind_fs_deleteTree($0.value)"
+
+    constructor FileSystem createDirectory::Path -> Unit =
+      Bind imports: #("std") emit: "core.bind_fs_mkdir($0.value)"
+
+    constructor FileSystem createDirectories::Path -> Unit =
+      Bind imports: #("std") emit: "core.bind_fs_mkdirAll($0.value)"
+
+    constructor FileSystem copyFrom::Path to::Path -> Unit =
+      Bind imports: #("std") emit: "core.bind_fs_copyFile($0.value, $1.value)"
+
+    constructor FileSystem moveFrom::Path to::Path -> Unit =
+      Bind imports: #("std") emit: "core.bind_fs_rename($0.value, $1.value)"
+    """
+  } containsAll: {
+    "core.bind_fs_writeFile(niva_libs_binds_io__core_String__toPath(\"b.txt\").value, \"hi\")"
+    "core.bind_fs_readFile("
+    "core.bind_fs_exists("
+    "core.bind_fs_mkdirAll("
+    "core.bind_fs_mkdir("
+    "core.bind_fs_list(niva_libs_binds_io_Path, "
+    "core.bind_fs_listRecursive(niva_libs_binds_io_Path, "
+    "core.bind_fs_metadata(niva_libs_binds_io_FileMetadata, niva_libs_binds_io_Path, "
+    "core.bind_fs_copyFile("
+    "core.bind_fs_rename("
+    "core.bind_fs_remove("
+    "core.bind_fs_deleteTree("
+  }
+]
+
+// a nullable custom bind result keeps the pointer form without another box
+Test zigBindNullableCustomResultNotBoxed = [
+  Assert nivaZigFiles: #{
+    "main" """
+    Unit main -> Unit = [
+      root = "b.txt" toPath root
+      ()
+    ]
+
+    () main
+    """
+    "libs.binds.io" """
+    type Path
+      value: String
+
+    String toPath -> Path = [Path value: this]
+    """
+    "libs.binds.okio.bind" """
+    extend Path [
+      on root -> Path? =
+        Bind imports: #("std") emit: "core.bind_path_root($0.value)"
+    ]
+    """
+  } containsAll: {
+    "core.bind_path_root("
+  } containsNone: {
+    "core.newPtr(niva_libs_binds_io_Path, core.bind_path_root("
+  }
+]
+
+// the io process runner passes the list items and the nullable dir through
+Test zigBindProcessRunnerDir = [
+  Assert nivaZigFiles: #{
+    "main" """
+    Unit main -> Unit = [
+      code = ProcessRunner run: {"echo"} dir: null
+      code echo
+      ()
+    ]
+
+    () main
+    """
+    "libs.binds.io" """
+    type ProcessRunner
+    """
+    "libs.binds.okio.bind" """
+    constructor ProcessRunner run::List(String) dir::String? -> Int =
+      Bind imports: #("std") emit: "@intCast((core.bind_process_run_dir($0.items, $1)) catch @panic(\"process bind failed\"))"
+    """
+  } containsAll: {
+    "@intCast((core.bind_process_run_dir(core.listOf([]const u8, &[_][]const u8{\"echo\"}).items, null)) catch @panic(\"process bind failed\"))"
+  }
+]
+
+// ---------- compiler module binds ----------
+
+// run protected and capture error call the closure pair run fn
+Test zigBindRunProtectedClosurePair = [
+  Assert nivaZigFiles: #{
+    "main" """
+    Unit main -> Unit = [
+      JvmReloadHost runProtected: [42 echo]
+      caught = JvmReloadHost captureError: ["x"]
+      caught echo
+      ()
+    ]
+
+    () main
+    """
+    "compiler.common" """
+    type JvmReloadHost
+    """
+    "compiler.compiler.bind" """
+    static JvmReloadHost runProtected(cb): [ -> Unit] -> Unit =
+      Bind imports: #() emit: "blk: { const f = $0; (f.run)(f.ctx); break :blk {}; }"
+
+    static JvmReloadHost captureError(cb): [ -> String] -> String =
+      Bind imports: #() emit: "blk: { const f = $0; break :blk (f.run)(f.ctx); }"
+    """
+  } containsAll: {
+    "blk: { const f = "
+    "(f.run)(f.ctx); break :blk {}; }"
+    "break :blk (f.run)(f.ctx); }"
+  }
+]
+
+// a host template marked with core.zigBindTodo reports one precise error
+Test zigBindTodoMarkedEmitIsUnsupported = [
+  result = ResolverHelper resolve: #{
+    "main" """
+    Unit main -> Unit = [
+      JvmReloadHost start: "root" generatedDir: "gen" entryNamespace: "ns"
+        runtime: "bb" repl: false initialReady: true
+        onChange: [()] onTick: [()]
+      ()
+    ]
+
+    () main
+    """
+    "compiler.common" """
+    type JvmReloadHost
+    """
+    "compiler.compiler.bind" """
+    static JvmReloadHost start(projectRoot): String generatedDir: String
+        entryNamespace: String runtime: String repl: Bool initialReady: Bool
+        onChange: [ -> Unit] onTick: [ -> Unit] -> Unit =
+      Bind imports: #() emit: "core.zigBindTodo(\"jvm reload host start needs the clojure watch loop\")"
+    """
+  } entryPoint: "main"
+  ir = result toIrModuleForZig
+  errors = ZigBackend validateZigIr: ir
+  Assert that: (errors count) equals: 1
+  Assert that: (errors first contains: "no host implementation") equals: true
+  Assert that: (errors first contains: "clojure watch loop") equals: true
+]
+
+// ---------- lsp stdio binds ----------
+
+Test zigBindLspStdioBinds = [
+  Assert nivaZigFiles: #{
+    "main" """
+    Unit main -> Unit = [
+      frame = LspStdio readFrame
+      frame echo
+      LspStdio writeFrame: "f"
+      done::Bool = false
+      done ifTrue: [LspStdio exitWith: 0]
+      ()
+    ]
+
+    () main
+    """
+    "lsp.stdio.bind" """
+    type LspStdio
+
+    constructor LspStdio readFrame -> String =
+      Bind imports: #("std") emit: "core.bind_lsp_readFrame()"
+
+    constructor LspStdio writeFrame::String -> Unit =
+      Bind imports: #("std") emit: "core.bind_lsp_writeFrame($0)"
+
+    constructor LspStdio exitWith::Int -> Unit =
+      Bind imports: #("std") emit: "std.process.exit(@intCast($0))"
+    """
+  } containsAll: {
+    "core.bind_lsp_readFrame()"
+    "core.bind_lsp_writeFrame(\"f\")"
+    "std.process.exit(@intCast(0))"
+  }
+]
+
+Test zigBindLspStringHelpers = [
+  Assert nivaZigFiles: #{
+    "main" """
+    Unit main -> Unit = [
+      ("ab" lspUtf8Length) echo
+      ("ab" lspUtf16Length) echo
+      ("{}" lspValidJson) echo
+      ("log" lspLogStderr)
+      ("p" lspRealPath) echo
+      ("s" lspStripAnsi) echo
+      ("s" lspSafeText) echo
+      ()
+    ]
+
+    () main
+    """
+    "lsp.stdio.bind" """
+    extend String [
+      on lspUtf8Length -> Int =
+        Bind imports: #("std") emit: "core.bind_lsp_utf8Length($0)"
+
+      on lspUtf16Length -> Int =
+        Bind imports: #("std") emit: "core.bind_lsp_utf16Length($0)"
+
+      on lspValidJson -> Bool =
+        Bind imports: #("std") emit: "core.bind_lsp_validJson($0)"
+
+      on lspLogStderr -> Unit =
+        Bind imports: #("std") emit: "core.bind_lsp_logStderr($0)"
+    ]
+
+    extend String [
+      on lspRealPath -> String =
+        Bind imports: #("std") emit: "core.bind_lsp_realPath(core.alloc, $0)"
+    ]
+
+    extend String [
+      on lspStripAnsi -> String =
+        Bind imports: #("std") emit: "core.bind_lsp_stripAnsi(core.alloc, $0)"
+    ]
+
+    extend String [
+      on lspSafeText -> String =
+        Bind imports: #("std") emit: "core.bind_lsp_safeText(core.alloc, $0)"
+    ]
+    """
+  } containsAll: {
+    "core.bind_lsp_utf8Length(\"ab\")"
+    "core.bind_lsp_utf16Length(\"ab\")"
+    "core.bind_lsp_validJson(\"{}\")"
+    "core.bind_lsp_logStderr(\"log\")"
+    "core.bind_lsp_realPath(core.alloc, \"p\")"
+    "core.bind_lsp_stripAnsi(core.alloc, \"s\")"
+    "core.bind_lsp_safeText(core.alloc, \"s\")"
+  }
+]
+
+// the reference compiler has no char code so unicode escapes are rewritten
+// in the lexeme text without decoding
+Test zigUnicodeEscapesInLiterals = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      s = "a\u0001b"
+      s echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {"\"a\\u{0001}b\""} containsNone: {"\\u0001"}
+]

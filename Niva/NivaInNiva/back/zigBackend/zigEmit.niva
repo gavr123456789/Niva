@@ -215,7 +215,7 @@ extend IrTypeRef [
 IrLiteral toZigLiteral -> String = [
   ^ | kind
     | IrLiteralKind.Unit => "{}"
-    | IrLiteralKind.Bool | IrLiteralKind.Int | IrLiteralKind.Double | IrLiteralKind.Char | IrLiteralKind.String => lexeme
+    | IrLiteralKind.Bool | IrLiteralKind.Int | IrLiteralKind.Double | IrLiteralKind.Char | IrLiteralKind.String => lexeme zigFixUnicodeEscapes
     | IrLiteralKind.Null => "null"
     | IrLiteralKind.Float => lexeme endsWith: "f", ifTrue: [lexeme dropLast: 1] ifFalse: [lexeme]
     | IrLiteralKind.RawString => [
@@ -293,6 +293,9 @@ extend IrExpr [
           |=> localTypeMaybe isZigNullablePointer: ctx
       ]
     | IrCall => [
+        // a bind call with a nullable custom result already produces the pointer
+        bindMaybe = bind
+        (bindMaybe != null) ifTrue: [^ (typeRef errors isEmpty) && (typeRef isZigNullablePointer: ctx)]
         // unwrap on a nullable custom value keeps the shared pointer
         (this isZigTryCall) ifFalse: [^ false]
         (args count > 0) ifFalse: [^ false]

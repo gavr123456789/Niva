@@ -1266,6 +1266,7 @@ EOF
 
 cat > "$tmp_dir/expected.bindProcessExitCode" <<'EOF'
 3
+
 0
 7
 EOF
@@ -1565,6 +1566,123 @@ Unit main -> Unit = [
 
 () main
 PROGEOF
+
+# compiler runtime binds against the real repo providers
+# one case for files and dirs plus the process exit code
+
+mkdir -p "$tmp_dir/bindIoRuntime/libs/binds"
+cp "$project_root/libs/binds/io.niva" "$tmp_dir/bindIoRuntime/libs/binds/io.niva"
+cp "$project_root/libs/binds/okio-zig.niva" "$tmp_dir/bindIoRuntime/libs/binds/okio-zig.niva"
+printf '%s\n' "zig|libs.binds.okio.bind|libs/binds/okio-zig.niva" > "$tmp_dir/bindIoRuntime/niva.bindings"
+cat > "$tmp_dir/expected.bindIoRuntime" <<'EOF'
+smoke io
+true
+1
+2
+true
+false
+8
+smoke io
+smoke io
+false
+false
+f.txt
+f.txt
+.
+1
+3
+EOF
+
+cat > "$tmp_dir/bindIoRuntime/main.niva" <<'EOF'
+Unit main -> Unit = [
+  FileSystem write: "f.txt" toPath content: "smoke io"
+  (FileSystem read: "f.txt" toPath) echo
+  (FileSystem exists: "f.txt" toPath) echo
+  FileSystem createDirectories: "d1/d2" toPath
+  FileSystem write: "d1/d2/g.txt" toPath content: "g"
+  ((FileSystem list: "d1" toPath) count) echo
+  ((FileSystem listRecursively: "d1" toPath) count) echo
+  m = FileSystem metadata: "f.txt" toPath
+  (m isRegularFile) echo
+  (m isDirectory) echo
+  (m size orPANIC) echo
+  FileSystem copyFrom: "f.txt" toPath to: "h.txt" toPath
+  (FileSystem read: "h.txt" toPath) echo
+  FileSystem moveFrom: "h.txt" toPath to: "i.txt" toPath
+  (FileSystem read: "i.txt" toPath) echo
+  FileSystem delete: "i.txt" toPath
+  (FileSystem exists: "i.txt" toPath) echo
+  FileSystem deleteRecursively: "d1" toPath
+  (FileSystem exists: "d1" toPath) echo
+  p = "f.txt" toPath
+  (p name) echo
+  ((p normalized) toString) echo
+  ((p parent) toString) echo
+  (p segments count) echo
+  code = ProcessRunner run: {"sh" "-c" "exit 3"} dir: null
+  code echo
+  ()
+]
+
+() main
+EOF
+
+printf '%s\n' "case bindIoRuntime"
+if ! (cd "$tmp_dir/bindIoRuntime" && java -jar "$main_jar" run main.niva --backend=zig > out.txt 2> err.txt); then
+  printf '%s\n' "build or run failed for bindIoRuntime"
+  cat "$tmp_dir/bindIoRuntime/err.txt"
+  failures=$((failures + 1))
+else
+  if ! diff -u "$tmp_dir/expected.bindIoRuntime" "$tmp_dir/bindIoRuntime/out.txt"; then
+    failures=$((failures + 1))
+  fi
+  printf '%s\n' "ok"
+fi
+cleanup_case "$tmp_dir/bindIoRuntime"
+
+# one case for time hash and env through the system module
+
+mkdir -p "$tmp_dir/bindSystemHash/libs/binds"
+cp "$project_root/libs/binds/simgleTime-zig.niva" "$tmp_dir/bindSystemHash/libs/binds/simgleTime-zig.niva"
+cp "$project_root/libs/binds/hash-zig.niva" "$tmp_dir/bindSystemHash/libs/binds/hash-zig.niva"
+printf '%s\n' "zig|libs.binds.simgleTime.bind|libs/binds/simgleTime-zig.niva" > "$tmp_dir/bindSystemHash/niva.bindings"
+printf '%s\n' "zig|libs.binds.hash.bind|libs/binds/hash-zig.niva" >> "$tmp_dir/bindSystemHash/niva.bindings"
+cat > "$tmp_dir/expected.bindSystemHash" <<'EOF'
+true
+true
+2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+true
+true
+EOF
+
+cat > "$tmp_dir/bindSystemHash/main.niva" <<'EOF'
+Unit main -> Unit = [
+  t = System currentTimeMillis
+  (t > 0) echo
+  n1 = System nanoTime
+  n2 = System nanoTime
+  (n2 >= n1) echo
+  (Sha256 digest: "hello") echo
+  ((System getEnv: "PATH") isEmpty not) echo
+  ((System getEnv: "NIVA_SMOKE_MISSING_ENV") == "") echo
+  ()
+]
+
+() main
+EOF
+
+printf '%s\n' "case bindSystemHash"
+if ! (cd "$tmp_dir/bindSystemHash" && java -jar "$main_jar" run main.niva --backend=zig > out.txt 2> err.txt); then
+  printf '%s\n' "build or run failed for bindSystemHash"
+  cat "$tmp_dir/bindSystemHash/err.txt"
+  failures=$((failures + 1))
+else
+  if ! diff -u "$tmp_dir/expected.bindSystemHash" "$tmp_dir/bindSystemHash/out.txt"; then
+    failures=$((failures + 1))
+  fi
+  printf '%s\n' "ok"
+fi
+cleanup_case "$tmp_dir/bindSystemHash"
 
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "$failures smoke cases failed"

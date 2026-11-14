@@ -1,0 +1,40 @@
+// zig provider of the lsp stdio bindings
+// the lsp server code is part of the self hosted compiler binary
+
+constructor LspStdio readFrame -> String =
+  Bind imports: #("std") emit: "core.bind_lsp_readFrame()"
+
+constructor LspStdio writeFrame::String -> Unit =
+  Bind imports: #("std") emit: "core.bind_lsp_writeFrame($0)"
+
+constructor LspStdio exitWith::Int -> Unit =
+  Bind imports: #("std") emit: "std.process.exit(@intCast($0))"
+
+extend String [
+  on lspUtf8Length -> Int =
+    Bind imports: #("std") emit: "core.bind_lsp_utf8Length($0)"
+
+  on lspUtf16Length -> Int =
+    Bind imports: #("std") emit: "core.bind_lsp_utf16Length($0)"
+
+  on lspValidJson -> Bool =
+    Bind imports: #("std") emit: "core.bind_lsp_validJson($0)"
+
+  on lspLogStderr -> Unit =
+    Bind imports: #("std") emit: "core.bind_lsp_logStderr($0)"
+]
+
+extend String [
+  on lspRealPath -> String =
+    Bind imports: #("std") emit: "core.bind_lsp_realPath(core.alloc, $0)"
+]
+
+extend String [
+  on lspStripAnsi -> String =
+    Bind imports: #("std") emit: "core.bind_lsp_stripAnsi(core.alloc, $0)"
+]
+
+extend String [
+  on lspSafeText -> String =
+    Bind imports: #("std") emit: "core.bind_lsp_safeText(core.alloc, $0)"
+]

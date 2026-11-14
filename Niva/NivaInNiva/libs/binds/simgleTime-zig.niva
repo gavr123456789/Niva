@@ -11,3 +11,6 @@ constructor System currentDir -> String =
 
 constructor System exitWith::Int -> Unit =
   Bind imports: #("std") emit: "std.process.exit(@intCast($0))"
+
+constructor System getEnv::String -> String =
+  Bind imports: #("std") emit: "core.bind_sys_getEnv($0)"

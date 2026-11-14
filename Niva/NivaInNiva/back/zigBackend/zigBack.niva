@@ -192,7 +192,11 @@ ZigContext zigLambdaPairNameFor(sig): ZigFnSignature -> String = [
 
 // one new closure pair type definition
 ZigContext registerLambdaPair(sig): ZigFnSignature -> String = [
-  name = "__NivaFn_" + ((sig key) sanitizeGoIdent)
+  // the signature key holds zig type text like []const u8 so every
+  // non identifier char becomes an underscore before the safe name
+  flatKey = ((((sig key) replace: "[" with: "_") replace: "]" with: "_")
+    replace: " " with: "_") replace: "*" with: "_"
+  name = "__NivaFn_" + (flatKey sanitizeGoIdent toSafeZigIdent)
   lambdaPairDefs add: ("const " + name + " = struct { ctx: ?*anyopaque, run: *const fn(?*anyopaque" + (sig params) + ") " + (sig ret) + ", };")
   lambdaPairNames at: (sig key) put: name
   ^ name
@@ -1107,6 +1111,11 @@ String zigBindCoreNameFor(name): String -> String =
 IrBind zigBindSupportError -> String = [
   | this
   | IrBindEmit => [
+      // host templates marked with core.zigBindTodo stay unimplemented
+      (template contains: "core.zigBindTodo") ifTrue: [
+        todoMsg = (template substringAfter: "core.zigBindTodo(\"") substringBeforeLast: "\")"
+        ^ "zig backend has no host implementation for this bind " + todoMsg
+      ]
       asExitCode ifTrue: [
           declaredMaybe = declaredTypeRef
           | declaredMaybe

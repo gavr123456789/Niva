@@ -1,0 +1,14 @@
+// zig provider of the compiler host binds
+// the watch host start needs a bb or clojure runtime loop and stays a todo
+// run protected and capture error just call the lambda without panic recovery
+
+static JvmReloadHost start(projectRoot): String generatedDir: String
+    entryNamespace: String runtime: String repl: Bool initialReady: Bool
+    onChange: [ -> Unit] onTick: [ -> Unit] -> Unit =
+  Bind imports: #() emit: "core.zigBindTodo(\"jvm reload host start needs the clojure watch loop\")"
+
+static JvmReloadHost runProtected(cb): [ -> Unit] -> Unit =
+  Bind imports: #() emit: "blk: { const f = $0; (f.run)(f.ctx); break :blk {}; }"
+
+static JvmReloadHost captureError(cb): [ -> String] -> String =
+  Bind imports: #() emit: "blk: { const f = $0; break :blk (f.run)(f.ctx); }"

@@ -1491,14 +1491,285 @@ constructor ZigRuntimeSources coreSource -> String = """
 
   // run a child process and return its exit code
   // signals map to 128 plus the signal number like shell conventions
+  // child output is captured and replayed through the parent writers so the
+  // buffered stdout of the parent and the child output keep one order
   pub fn bind_process_run(cmd: []const []const u8) anyerror!i64 {
+      return bind_process_run_dir(cmd, null);
+  }
+
+  pub fn bind_process_run_dir(cmd: []const []const u8, dir: ?[]const u8) anyerror!i64 {
       if (cmd.len == 0) return error.EmptyCommand;
-      const result = std.process.run(alloc, app_io, .{ .argv = cmd }) catch |e| return e;
+      const result = std.process.run(alloc, app_io, .{
+          .argv = cmd,
+          .cwd = if (dir) |d| .{ .path = d } else .inherit,
+      }) catch |e| return e;
+      if (result.stdout.len > 0) stdout_writer.interface.writeAll(result.stdout) catch {};
+      if (result.stderr.len > 0) std.Io.File.stderr().writeStreamingAll(app_io, result.stderr) catch {};
       return switch (result.term) {
           .exited => |code| @as(i64, code),
           .signal => |sig| @as(i64, 128) + @as(i64, @intFromEnum(sig)),
           .stopped => |sig| @as(i64, 128) + @as(i64, @intFromEnum(sig)),
           .unknown => error.UnknownTerm,
       };
+  }
+
+  // marked host templates report a precise error through the bind validator
+  pub fn zigBindTodo(msg: []const u8) noreturn {
+      std.debug.panic("zig bind todo: {s}", .{msg});
+  }
+
+  // ---------- path helpers for the io bind provider ----------
+
+  pub fn pathClean(a: std.mem.Allocator, p: []const u8) []const u8 {
+      return std.fs.path.resolveAlloc(a, &.{p}) catch @panic("path clean failed");
+  }
+
+  pub fn pathJoin(a: std.mem.Allocator, parts: []const []const u8) []const u8 {
+      return std.fs.path.join(a, parts) catch @panic("path join failed");
+  }
+
+  pub fn pathParent(a: std.mem.Allocator, p: []const u8) []const u8 {
+      const cleaned = pathClean(a, p);
+      return std.fs.path.dirname(cleaned) orelse ".";
+  }
+
+  pub fn pathBasename(p: []const u8) []const u8 {
+      return std.fs.path.basename(p);
+  }
+
+  // path segments split on both separators like the go provider does
+  pub fn bind_path_segments(path: []const u8) std.ArrayList([]const u8) {
+      var out = std.ArrayList([]const u8).empty;
+      var it = std.mem.tokenizeAny(u8, path, "/\\");
+      while (it.next()) |seg| out.append(alloc, seg) catch @panic("out of memory");
+      return out;
+  }
+
+  // ---------- file system helpers for the io bind provider ----------
+
+  // one niva path value with the prefix attached like the go provider does
+  fn fsEntry(comptime T: type, prefix: []const u8, name: []const u8) T {
+      const full = std.mem.concat(alloc, u8, &.{ prefix, name }) catch @panic("out of memory");
+      return T{ .value = full };
+  }
+
+  fn fsPrefix(alloc_in: std.mem.Allocator, dir_path: []const u8) []const u8 {
+      if (dir_path.len > 0 and dir_path[dir_path.len - 1] != '/' and dir_path[dir_path.len - 1] != '\\') {
+          return std.mem.concat(alloc_in, u8, &.{ dir_path, std.fs.path.sep_str }) catch @panic("out of memory");
+      }
+      return dir_path;
+  }
+
+  pub fn bind_fs_list(comptime T: type, dir_path: []const u8) std.ArrayList(T) {
+      var d = std.Io.Dir.cwd().openDir(app_io, dir_path, .{ .iterate = true }) catch @panic("list dir failed");
+      defer d.close(app_io);
+      const prefix = fsPrefix(alloc, dir_path);
+      var names = std.ArrayList([]const u8).empty;
+      var it = d.iterate();
+      while (it.next(app_io) catch @panic("list dir failed")) |entry| {
+          names.append(alloc, alloc.dupe(u8, entry.name) catch @panic("out of memory")) catch @panic("out of memory");
+      }
+      std.mem.sort([]const u8, names.items, {}, struct {
+          fn less(_: void, a: []const u8, b: []const u8) bool {
+              return std.mem.order(u8, a, b) == .lt;
+          }
+      }.less);
+      var out = std.ArrayList(T).empty;
+      for (names.items) |name| out.append(alloc, fsEntry(T, prefix, name)) catch @panic("out of memory");
+      return out;
+  }
+
+  const FsWalkEntry = struct { name: []const u8, kind: std.Io.File.Kind };
+
+  // recursive walk includes directories themselves like the go provider does
+  fn fsWalk(comptime T: type, out: *std.ArrayList(T), dir_path: []const u8) void {
+      var d = std.Io.Dir.cwd().openDir(app_io, dir_path, .{ .iterate = true }) catch @panic("walk dir failed");
+      defer d.close(app_io);
+      const prefix = fsPrefix(alloc, dir_path);
+      var entries = std.ArrayList(FsWalkEntry).empty;
+      var it = d.iterate();
+      while (it.next(app_io) catch @panic("walk dir failed")) |entry| {
+          const name_copy = alloc.dupe(u8, entry.name) catch @panic("out of memory");
+          entries.append(alloc, .{ .name = name_copy, .kind = entry.kind }) catch @panic("out of memory");
+      }
+      std.mem.sort(FsWalkEntry, entries.items, {}, struct {
+          fn less(_: void, a: FsWalkEntry, b: FsWalkEntry) bool {
+              return std.mem.order(u8, a.name, b.name) == .lt;
+          }
+      }.less);
+      for (entries.items) |e| {
+          const full = std.mem.concat(alloc, u8, &.{ prefix, e.name }) catch @panic("out of memory");
+          out.append(alloc, T{ .value = full }) catch @panic("out of memory");
+          if (e.kind == .directory) fsWalk(T, out, full);
+      }
+  }
+
+  pub fn bind_fs_listRecursive(comptime T: type, dir_path: []const u8) std.ArrayList(T) {
+      var out = std.ArrayList(T).empty;
+      fsWalk(T, &out, dir_path);
+      return out;
+  }
+
+  // metadata mirrors the go lstat based provider
+  pub fn bind_fs_metadata(comptime T: type, comptime P: type, p: []const u8) T {
+      const st = std.Io.Dir.cwd().statFile(app_io, p, .{ .follow_symlinks = false }) catch @panic("stat failed");
+      var symlink: ?*P = null;
+      if (st.kind == .sym_link) {
+          var link_buf: [std.fs.max_path_bytes]u8 = undefined;
+          const n = std.Io.Dir.cwd().readLink(app_io, p, &link_buf) catch @panic("read link failed");
+          const target = alloc.dupe(u8, link_buf[0..n]) catch @panic("out of memory");
+          symlink = newPtr(P, P{ .value = target });
+      }
+      return T{
+          .isRegularFile = st.kind == .file,
+          .isDirectory = st.kind == .directory,
+          .symlinkTarget = symlink,
+          .size = @as(?i64, @intCast(st.size)),
+          .createdAtMillis = null,
+          .lastModifiedAtMillis = st.mtime.toMilliseconds(),
+          .lastAccessedAtMillis = null,
+      };
+  }
+
+  pub fn bind_fs_copyFile(src: []const u8, dst: []const u8) void {
+      const d = std.Io.Dir.cwd();
+      d.copyFile(src, d, dst, app_io, .{}) catch @panic("copy file failed");
+  }
+
+  pub fn bind_fs_rename(src: []const u8, dst: []const u8) void {
+      const d = std.Io.Dir.cwd();
+      d.rename(src, d, dst, app_io) catch @panic("move failed");
+  }
+
+  // remove a file or an empty directory like go os.remove does
+  pub fn bind_fs_remove(p: []const u8) void {
+      const d = std.Io.Dir.cwd();
+      d.deleteFile(app_io, p) catch {
+          d.deleteDir(app_io, p) catch @panic("delete failed");
+      };
+  }
+
+  pub fn bind_fs_deleteTree(p: []const u8) void {
+      std.Io.Dir.cwd().deleteTree(app_io, p) catch @panic("delete tree failed");
+  }
+
+  pub fn bind_fs_mkdir(p: []const u8) void {
+      std.Io.Dir.cwd().createDir(app_io, p, .default_dir) catch @panic("create dir failed");
+  }
+
+  pub fn bind_fs_mkdirAll(p: []const u8) void {
+      std.Io.Dir.cwd().createDirPath(app_io, p) catch @panic("create dirs failed");
+  }
+
+  // ---------- env and lsp stdio helpers ----------
+
+  pub fn bind_sys_getEnv(name: []const u8) []const u8 {
+      const zname = alloc.dupeSentinel(u8, name, 0) catch @panic("out of memory");
+      const value = std.c.getenv(zname.ptr) orelse return "";
+      return std.mem.span(value);
+  }
+
+  pub fn bind_lsp_writeFrame(text: []const u8) void {
+      stdout_writer.flush() catch {};
+      std.Io.File.stdout().writeStreamingAll(app_io, text) catch @panic("write frame failed");
+  }
+
+  pub fn bind_lsp_logStderr(text: []const u8) void {
+      const line = std.mem.concat(alloc, u8, &.{ text, "\n" }) catch @panic("out of memory");
+      std.Io.File.stderr().writeStreamingAll(app_io, line) catch @panic("stderr write failed");
+  }
+
+  pub fn bind_lsp_utf8Length(text: []const u8) i64 {
+      return @intCast(text.len);
+  }
+
+  // utf16 code unit count like the go utf16 encode length
+  pub fn bind_lsp_utf16Length(text: []const u8) i64 {
+      var count: i64 = 0;
+      var view = std.unicode.Utf8View.initUnchecked(text);
+      var it = view.iterator();
+      while (it.nextCodepoint()) |cp| {
+          count += if (cp > 0xFFFF) 2 else 1;
+      }
+      return count;
+  }
+
+  pub fn bind_lsp_validJson(text: []const u8) bool {
+      return std.json.validate(alloc, text) catch false;
+  }
+
+  pub fn bind_lsp_realPath(a: std.mem.Allocator, p: []const u8) []const u8 {
+      return std.Io.Dir.cwd().realPathFileAlloc(app_io, p, a) catch pathClean(a, p);
+  }
+
+  fn isAsciiLetter(cp: u21) bool {
+      return (cp >= 'a' and cp <= 'z') or (cp >= 'A' and cp <= 'Z');
+  }
+
+  // remove ansi escape sequences over unicode code points like the go provider
+  pub fn bind_lsp_stripAnsi(a: std.mem.Allocator, text: []const u8) []const u8 {
+      var cps = std.ArrayList(u21).empty;
+      var view = std.unicode.Utf8View.init(text) catch return text;
+      var it = view.iterator();
+      while (it.nextCodepoint()) |cp| cps.append(a, cp) catch @panic("out of memory");
+      var out = std.ArrayList(u8).empty;
+      var i: usize = 0;
+      while (i < cps.items.len) {
+          const cp = cps.items[i];
+          if (cp == 27 and i + 1 < cps.items.len and cps.items[i + 1] == '[') {
+              var j = i + 2;
+              while (j < cps.items.len and !isAsciiLetter(cps.items[j])) j += 1;
+              if (j < cps.items.len) j += 1;
+              i = j;
+              continue;
+          }
+          var buf: [4]u8 = undefined;
+          const n = std.unicode.utf8Encode(cp, &buf) catch 1;
+          out.appendSlice(a, buf[0..n]) catch @panic("out of memory");
+          i += 1;
+      }
+      return out.items;
+  }
+
+  // replace control characters with spaces like the go provider
+  pub fn bind_lsp_safeText(a: std.mem.Allocator, text: []const u8) []const u8 {
+      var out = std.ArrayList(u8).empty;
+      var view = std.unicode.Utf8View.init(text) catch return text;
+      var it = view.iterator();
+      while (it.nextCodepoint()) |cp| {
+          const safe = if (cp < 32 or cp == 127) @as(u21, 32) else cp;
+          var buf: [4]u8 = undefined;
+          const n = std.unicode.utf8Encode(safe, &buf) catch 1;
+          out.appendSlice(a, buf[0..n]) catch @panic("out of memory");
+      }
+      return out.items;
+  }
+
+  // one lsp frame from stdin with content length framing like the go provider
+  pub fn bind_lsp_readFrame() []const u8 {
+      var read_buf: [8192]u8 = undefined;
+      var file_reader = std.Io.File.stdin().reader(app_io, &read_buf);
+      const r = &file_reader.interface;
+      var header = std.ArrayList(u8).empty;
+      while (true) {
+          const one = r.take(1) catch return "";
+          header.append(alloc, one[0]) catch @panic("out of memory");
+          const items = header.items;
+          const n = items.len;
+          if (n >= 4 and items[n - 4] == '\r' and items[n - 3] == '\n' and items[n - 2] == '\r' and items[n - 1] == '\n') break;
+          if (n > 8192) return "";
+      }
+      var content_length: ?usize = null;
+      var line_it = std.mem.splitScalar(u8, header.items, '\n');
+      while (line_it.next()) |raw_line| {
+          const line = std.mem.trim(u8, raw_line, " \t\r");
+          if (std.mem.startsWith(u8, line, "Content-Length:")) {
+              const value = std.mem.trim(u8, line["Content-Length:".len..], " \t\r");
+              content_length = std.fmt.parseInt(usize, value, 10) catch null;
+          }
+      }
+      const len = content_length orelse return "";
+      if (len > 8388608) return "";
+      return r.readAllocAll(alloc, len) catch return "";
   }
 """

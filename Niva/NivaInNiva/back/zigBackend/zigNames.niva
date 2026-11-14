@@ -20,13 +20,57 @@ extend String [
     ^ s
   ]
 
+  // niva writes \uXXXX escapes but zig needs \u{XXXX} form so rewrite them
+  // the lexeme keeps escapes as written so this scans the raw text
+  on zigFixUnicodeEscapes -> String = [
+    slash = 92 toChar
+    uCh = 117 toChar
+    mut out = ""
+    mut i = 0
+    [i < this count] whileTrue: [
+      ch = this at: i
+      isEscapeStart = (ch == slash) && ((i + 1) < this count) &&
+        ((this at: (i + 1)) == uCh) && ((i + 6) < this count)
+      isEscapeStart ifTrue: [
+        out <- out + "\\u{" + ((this at: (i + 2)) toString) +
+          ((this at: (i + 3)) toString) + ((this at: (i + 4)) toString) +
+          ((this at: (i + 5)) toString) + "}"
+        i <- i + 6
+      ] ifFalse: [
+        out <- out + (ch toString)
+        i <- i + 1
+      ]
+    ]
+    ^ out
+  ]
+
   on zigEscapeString -> String = [
     escapedSlashes = this replace: "\\" with: "\\\\"
     escapedQuotes = escapedSlashes replace: "\"" with: "\\\""
     escapedNewlines = escapedQuotes replace: "\n" with: "\\n"
     escapedReturns = escapedNewlines replace: "\r" with: "\\r"
     escapedTabs = escapedReturns replace: "\t" with: "\\t"
-    ^ escapedTabs
+    // control characters cannot stay raw inside a zig string literal
+    // the reference compiler has no char code method so compare against
+    // control chars built with toChar and take the hex digits from the index
+    digits = "0123456789abcdef"
+    mut out = ""
+    escapedTabs forEach: [ch ->
+      mut replaced = false
+      mut i = 0
+      [(replaced not) && (i < 32)] whileTrue: [
+        (ch == (i toChar)) ifTrue: [
+          out <- out + "\\x" + (digits at: (i / 16)) toString + ((digits at: (i % 16)) toString)
+          replaced <- true
+        ] ifFalse: []
+        i <- i + 1
+      ]
+      (replaced not) ifTrue: [
+        (ch == (127 toChar)) ifTrue: [out <- out + "\\x7f"] ifFalse: [out <- out + (ch toString)]
+      ]
+      ()
+    ]
+    ^ out
   ]
 ]
 
