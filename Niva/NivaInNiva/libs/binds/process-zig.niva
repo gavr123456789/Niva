@@ -6,4 +6,4 @@ errordomain ProcessError =
 // run a child process and map its exit code
 // spawn failures map to the first declared error branch
 constructor ProcessRunner run(command): List(String) -> Int!{ProcessError} =
-  Bind imports: #("std") asExitCode: true emit: "core.bind_process_run($0.items)"
+  Bind imports: #("std") emit: "core.bind_process_run($0.items)" asExitCode: true

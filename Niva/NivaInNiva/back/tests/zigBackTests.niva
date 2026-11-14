@@ -1743,7 +1743,7 @@ Test zigBindByNameErrorResult = [
     """
   } containsAll: {
     "core.bind_fs_readFileSafe(\"in.txt\") catch |__bindErr| break :__nivaBind"
-    ".err = niva_binds_FsError{ .niva_binds_ReadError = niva_binds_ReadError{ .message = @errorName(__bindErr) } }"
+    ".err = core.newPtr(niva_binds_FsError, niva_binds_FsError{ .niva_binds_ReadError = niva_binds_ReadError{ .message = @errorName(__bindErr) } })"
     ".err = null"
   }
 ]
@@ -1763,7 +1763,7 @@ Test zigBindByNameUnitErrorResult = [
 
     type Files
 
-    constructor Files dropRaw(path): Unit -> Unit!{ReadError} = Bind pkg: "fs" name: "readFileSafe"
+    constructor Files dropRaw(path): String -> Unit!{ReadError} = Bind pkg: "fs" name: "readFileSafe"
     """
   } containsAll: {
     "core.bind_fs_readFileSafe(\"in.txt\") catch |__bindErr| break :__nivaBind"
@@ -1784,7 +1784,7 @@ Test zigBindByNameGenericErrorResult = [
     "binds.bind" """
     type Files
 
-    constructor Files readRaw(path): String! = Bind pkg: "fs" name: "readFileSafe"
+    constructor Files readRaw(path): String -> String!Error = Bind pkg: "fs" name: "readFileSafe"
     """
   } containsAll: {
     "core.bind_fs_readFileSafe(\"in.txt\") catch |__bindErr| break :__nivaBind"
@@ -1794,6 +1794,7 @@ Test zigBindByNameGenericErrorResult = [
 ]
 
 // asString is a no op because zig helpers already return strings
+// go needs errors declared for asString so the bind stays errorable
 Test zigBindByNameAsString = [
   Assert nivaZigFiles: #{
     "main" """
@@ -1801,11 +1802,14 @@ Test zigBindByNameAsString = [
     text echo
     """
     "binds.bind" """
+    errordomain FsError =
+| ReadError message: String
+
     type Files
 
-    constructor Files readRaw(path): String -> String = Bind pkg: "fs" name: "readFileSafe" asString: true
+    constructor Files readRaw(path): String -> String!{ReadError} = Bind pkg: "fs" name: "readFileSafe" asString: true
     """
-  } containsAll: {"core.bind_fs_readFileSafe(\"in.txt\")"} containsNone: {"asString"}
+  } containsAll: {"core.bind_fs_readFileSafe(\"in.txt\") catch |__bindErr| break :__nivaBind"} containsNone: {"asString"}
 ]
 
 // asExitCode wraps the template error union into the exit code result struct
@@ -1824,13 +1828,13 @@ Test zigBindEmitExitCode = [
     type ProcessRunner
 
     constructor ProcessRunner run(command): List(String) -> Int!{ProcessError} =
-      Bind imports: #("std") asExitCode: true emit: "core.bind_process_run($0.items)"
+      Bind imports: #("std") emit: "core.bind_process_run($0.items)" asExitCode: true
     """
   } containsAll: {
     "core.bind_process_run("
     ".items) catch |__bindErr| break :__nivaBind"
     ".value = __bindRes, .err = null"
-    ".err = core.newPtr(ProcessError, ProcessError{ .RunError = RunError{ .message = @errorName(__bindErr) } })"
+    ".err = core.newPtr(niva_process_ProcessError, niva_process_ProcessError{ .niva_process_RunError = niva_process_RunError{ .message = @errorName(__bindErr) } })"
   }
 ]
 
@@ -1845,7 +1849,7 @@ Test zigBindEmitExitCodeNoErrors = [
     type ProcessRunner
 
     constructor ProcessRunner run(command): List(String) -> Int =
-      Bind imports: #("std") asExitCode: true emit: "core.bind_process_run($0.items)"
+      Bind imports: #("std") emit: "core.bind_process_run($0.items)" asExitCode: true
     """
   } containsAll: {"@intCast(core.bind_process_run("}
 ]

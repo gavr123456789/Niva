@@ -1083,7 +1083,9 @@ IrCall zigBindResultText(callText): String declaredType: IrTypeRef ctx: ZigConte
   scope: ZigScope asExitCode: Bool -> String = [
   hasErrors = declaredType errors isNotEmpty
   hasErrors ifFalse: [
-    asExitCode ifTrue: [^ "@intCast(" + callText + ")"]
+    // the helper returns an error union even without declared errors so
+    // an exit code bind without errors panics on a failed spawn like go
+    asExitCode ifTrue: [^ "@intCast(" + callText + " catch @panic(\"process bind failed\"))"]
     ^ callText
   ]
   resultType = declaredType toZigResultType: ctx
@@ -1092,19 +1094,32 @@ IrCall zigBindResultText(callText): String declaredType: IrTypeRef ctx: ZigConte
   label = "__nivaBind" uniqueName: scope locals
   resName = "__bindRes" uniqueName: scope locals
   errName = "__bindErr" uniqueName: scope locals
+  typeName = "__bindResT" uniqueName: scope locals
   errValue = isGeneric
     ifTrue: ["@errorName(" + errName + ")"]
-    ifFalse: [ctx zigHostFailureValue: (declaredType errors first) errName: errName]
+    ifFalse: [
+      hostValue = ctx zigHostFailureValue: (declaredType errors first) errName: errName
+      "core.newPtr(" + (ctx zigTypeNameFor: (declaredType zigErrorTypeId: ctx)) + ", " + hostValue + ")"
+    ]
   failText = isUnit
     ifTrue: ["@as(" + resultType + ", " + errValue + ")"]
-    ifFalse: ["@as(" + resultType + ", .{ .value = undefined, .err = " + errValue + " })"]
+    ifFalse: ["@as(" + typeName + ", .{ .value = undefined, .err = " + errValue + " })"]
   okText = isUnit
     ifTrue: ["@as(" + resultType + ", null)"]
-    ifFalse: ["@as(" + resultType + ", .{ .value = " + resName + ", .err = null })"]
+    ifFalse: ["@as(" + typeName + ", .{ .value = " + resName + ", .err = null })"]
   sb = StringBuilder new
   sb appendLine: (label + ": {")
-  sb appendIndent: 1 line: ("const " + resName + " = " + callText + " catch |" + errName +
-    "| break :" + label + " " + failText + ";")
+  // both as casts must use one type because zig makes each inline struct a new type
+  // a unit result is a named pointer type so it needs no alias
+  (isUnit not) ifTrue: [
+    sb appendIndent: 1 line: ("const " + typeName + " = " + resultType + ";")
+  ]
+  // a unit result has no value slot so the call result is discarded
+  declLine = isUnit
+    ifTrue: [("_ = " + callText + " catch |" + errName + "| break :" + label + " " + failText + ";")]
+    ifFalse: [("const " + resName + " = " + callText + " catch |" + errName +
+    "| break :" + label + " " + failText + ";")]
+  sb appendIndent: 1 line: declLine
   sb appendIndent: 1 line: ("break :" + label + " " + okText + ";")
   sb appendLine: "}"
   ^ sb toString

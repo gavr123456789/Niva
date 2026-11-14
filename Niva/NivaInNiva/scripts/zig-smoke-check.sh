@@ -1174,6 +1174,121 @@ Unit main -> Unit = [
 () main
 EOF
 
+cat > "$tmp_dir/provider-bindError.niva" <<'EOF'
+errordomain FsError =
+| ReadError message: String
+
+type Files
+type Sha256
+
+constructor Files write(path): String content: String -> Unit =
+  Bind imports: #("std") emit: "std.Io.Dir.cwd().writeFile(core.app_io, .{ .sub_path = $0, .data = $1 }) catch @panic(\"write failed\")"
+
+constructor Files readSafe(path): String -> String!{ReadError} =
+  Bind pkg: "fs" name: "readFileSafe"
+
+constructor Files dropLike(path): String -> Unit!{ReadError} =
+  Bind pkg: "fs" name: "readFileSafe"
+
+constructor Files readGeneric(path): String -> String!Error =
+  Bind pkg: "fs" name: "readFileSafe"
+
+constructor Files readString(path): String -> String!{ReadError} =
+  Bind pkg: "fs" name: "readFileSafe" asString: true
+
+constructor Sha256 digest(text): String -> String =
+  Bind pkg: "hash" name: "sha256"
+EOF
+
+cat > "$tmp_dir/expected.bindErrorResult" <<'EOF'
+payload
+FileNotFound
+1
+0
+2
+payload
+EOF
+check_bind_case bindErrorResult "$tmp_dir/expected.bindErrorResult" provider-bindError.niva "zig|binds.bind|provider-bindError.niva" <<'EOF'
+Unit main -> Unit = [
+  Files write: "in.txt" content: "payload"
+  r1 = | (Files readSafe: "in.txt")
+       | ReadError => ["err"]
+       |=> [it]
+  r1 echo
+  r2 = | (Files readSafe: "nope.txt")
+       | ReadError => [it message]
+       |=> ["ok"]
+  r2 echo
+  u = | (Files dropLike: "missing.txt")
+      | ReadError => [1]
+      |=> [0]
+  u echo
+  uHit = | (Files dropLike: "in.txt")
+       | ReadError => [1]
+       |=> [0]
+  uHit echo
+  g = | (Files readGeneric: "nope.txt")
+       | Error => [2]
+       |=> [0]
+  g echo
+  s = | (Files readString: "in.txt")
+       | ReadError => ["err"]
+       |=> [it]
+  s echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/expected.bindHash" <<'EOF'
+2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+EOF
+check_bind_case bindHash "$tmp_dir/expected.bindHash" provider-bindError.niva "zig|binds.bind|provider-bindError.niva" <<'EOF'
+Unit main -> Unit = [
+  digest = Sha256 digest: "hello"
+  digest echo
+  ()
+]
+
+() main
+EOF
+
+cat > "$tmp_dir/provider-bindProcess.niva" <<'EOF'
+errordomain ProcessError =
+| RunError message: String
+
+type ProcessRunner
+
+constructor ProcessRunner run(command): List(String) -> Int!{ProcessError} =
+  Bind imports: #("std") emit: "core.bind_process_run($0.items)" asExitCode: true
+EOF
+
+cat > "$tmp_dir/expected.bindProcessExitCode" <<'EOF'
+3
+0
+7
+EOF
+check_bind_case bindProcessExitCode "$tmp_dir/expected.bindProcessExitCode" provider-bindProcess.niva "zig|process.bind|provider-bindProcess.niva" <<'EOF'
+Unit main -> Unit = [
+  code = | (ProcessRunner run: {"sh" "-c" "exit 3"})
+          | RunError => [-1]
+          |=> [it]
+  code echo
+  okCode = | (ProcessRunner run: {"echo"})
+            | RunError => [-2]
+            |=> [it]
+  okCode echo
+  dead = | (ProcessRunner run: {"definitely-missing-binary-xyz"})
+          | RunError => [7]
+          |=> [0]
+  dead echo
+  ()
+]
+
+() main
+EOF
+
 cat > "$tmp_dir/expected.stringHelpers" <<'EOF'
 HELLO
 world

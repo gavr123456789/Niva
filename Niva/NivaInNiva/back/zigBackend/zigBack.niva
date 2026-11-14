@@ -252,17 +252,27 @@ ZigContext zigUnionOwnerTypeIdFor(typeId): String -> String? = [
 // a host failure value for one error branch
 // string fields get the zig error name and other fields stay undefined
 ZigContext zigHostFailureValue(errorRef): IrTypeRef errName: String -> String = [
-  branchId = (errorRef typeId) zigNormalizeTypeId
-  domainId = this zigErrorDomainTypeId: branchId
-  branchName = this zigTypeNameFor: branchId
+  declaredId = (errorRef typeId) zigNormalizeTypeId
+  domainId = this zigErrorDomainTypeId: declaredId
   defMaybe = this zigUnionDefFor: domainId
   def::IrUnionDef = | defMaybe
-    | null => TO DO: "zig backend: bind error domain not found for " + branchId
+    | null => TO DO: "zig backend: bind error domain not found for " + declaredId
     |=> defMaybe
-  branchMaybe = def branches find: [((it typeIdFor: (def pkgId)) zigNormalizeTypeId) == branchId]
+  // the effect can name the domain itself so fall back to its first branch
+  mut branchMaybe::IrUnionBranch? = null
+  (domainId == declaredId) ifTrue: [
+    (def branches isEmpty) ifFalse: [branchMaybe <- (def branches first)]
+    ()
+  ]
+  (domainId == declaredId) ifFalse: [
+    branchMaybe <- (def branches find: [((it typeIdFor: (def pkgId)) zigNormalizeTypeId) == declaredId])
+    ()
+  ]
   branch::IrUnionBranch = | branchMaybe
-    | null => TO DO: "zig backend: bind error branch not found for " + branchId
+    | null => TO DO: "zig backend: bind error branch not found for " + declaredId
     |=> branchMaybe
+  branchId = (branch typeIdFor: (def pkgId)) zigNormalizeTypeId
+  branchName = this zigTypeNameFor: branchId
   parts::mut List(String) = {}!
   branch fields forEach: [f ->
     fieldBase = (f typeRef typeId) zigNormalizeTypeId
