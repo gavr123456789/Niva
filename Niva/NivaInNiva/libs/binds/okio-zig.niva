@@ -1,0 +1,66 @@
+// zig provider of the okio bindings
+// same interface as the go provider, every call maps to a
+// core bind helper in the zig runtime by name
+
+extend Path [
+  on normalized -> Path =
+    Bind pkg: "path" name: "normalized"
+
+  on segments -> List(String) =
+    Bind pkg: "path" name: "segments"
+
+  on name -> String =
+    Bind pkg: "path" name: "name"
+
+  on parent -> Path =
+    Bind pkg: "path" name: "parent"
+
+  on root -> Path? =
+    Bind pkg: "path" name: "root"
+
+  on volumeLetter -> Char? =
+    Bind pkg: "path" name: "volumeLetter"
+
+  on / x: String -> Path =
+    Bind pkg: "path" name: "join"
+]
+
+constructor FileSystem read::Path -> String =
+  Bind pkg: "fs" name: "readFile"
+
+constructor FileSystem write::Path content::String -> Unit =
+  Bind pkg: "fs" name: "writeFile"
+
+constructor FileSystem metadata::Path -> FileMetadata =
+  Bind pkg: "fs" name: "metadata"
+
+constructor FileSystem exists::Path -> Bool =
+  Bind pkg: "fs" name: "exists"
+
+constructor FileSystem list::Path -> List(Path) =
+  Bind pkg: "fs" name: "list"
+
+constructor FileSystem listRecursively::Path -> List(Path) =
+  Bind pkg: "fs" name: "listRecursively"
+
+constructor FileSystem delete::Path -> Unit =
+  Bind pkg: "fs" name: "delete"
+
+constructor FileSystem deleteRecursively::Path -> Unit =
+  Bind pkg: "fs" name: "deleteRecursively"
+
+constructor FileSystem createDirectory::Path -> Unit =
+  Bind pkg: "fs" name: "createDirectory"
+
+constructor FileSystem createDirectories::Path -> Unit =
+  Bind pkg: "fs" name: "createDirectories"
+
+constructor FileSystem copyFrom::Path to::Path -> Unit =
+  Bind pkg: "fs" name: "copy"
+
+constructor FileSystem moveFrom::Path to::Path -> Unit =
+  Bind pkg: "fs" name: "move"
+
+// run a child process and map its exit code like the go provider
+constructor ProcessRunner run::List(String) dir::String? -> Int =
+  Bind pkg: "process" name: "runWithDir"

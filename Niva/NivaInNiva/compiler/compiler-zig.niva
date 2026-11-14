@@ -1,0 +1,15 @@
+// zig provider of the compiler host bindings
+// same interface as the go provider, every call maps to a
+// core bind helper in the zig runtime by name
+
+// start the runtime as a child process and watch the sources
+static JvmReloadHost start(projectRoot): String generatedDir: String
+    entryNamespace: String runtime: String repl: Bool initialReady: Bool
+    onChange: [ -> Unit] onTick: [ -> Unit] -> Unit =
+  Bind pkg: "host" name: "reloadStart"
+
+static JvmReloadHost runProtected(cb): [ -> Unit] -> Unit =
+  Bind pkg: "host" name: "runProtected"
+
+static JvmReloadHost captureError(cb): [ -> String] -> String =
+  Bind pkg: "host" name: "captureError"

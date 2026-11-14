@@ -1,0 +1,41 @@
+// zig provider of the lsp stdio bindings
+// same interface as the go provider, every call maps to a
+// core bind helper in the zig runtime by name
+
+constructor LspStdio readFrame -> String =
+  Bind pkg: "lsp" name: "readFrame"
+
+constructor LspStdio writeFrame::String -> Unit =
+  Bind pkg: "lsp" name: "writeFrame"
+
+constructor LspStdio exitWith::Int -> Unit =
+  Bind pkg: "lsp" name: "exitWith"
+
+extend String [
+  on lspUtf8Length -> Int =
+    Bind pkg: "lsp" name: "utf8Length"
+
+  on lspUtf16Length -> Int =
+    Bind pkg: "lsp" name: "utf16Length"
+
+  on lspValidJson -> Bool =
+    Bind pkg: "lsp" name: "validJson"
+
+  on lspLogStderr -> Unit =
+    Bind pkg: "lsp" name: "logStderr"
+]
+
+extend String [
+  on lspRealPath -> String =
+    Bind pkg: "lsp" name: "realPath"
+]
+
+extend String [
+  on lspStripAnsi -> String =
+    Bind pkg: "lsp" name: "stripAnsi"
+]
+
+extend String [
+  on lspSafeText -> String =
+    Bind pkg: "lsp" name: "safeText"
+]
