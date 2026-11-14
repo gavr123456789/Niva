@@ -107,6 +107,18 @@ constructor ZigRuntimeSources coreSource -> String = """
       return allocAtomic;
   }
 
+  // one lazily seeded generator shared by all random helpers
+  var random_prng: std.Random.DefaultPrng = undefined;
+  var random_seeded = false;
+
+  fn runtimeRandom() std.Random {
+      if (!random_seeded) {
+          random_prng = std.Random.DefaultPrng.init(@bitCast(bind_time_nanoTime()));
+          random_seeded = true;
+      }
+      return random_prng.random();
+  }
+
   // go style float text with shortest digits and exponent for big and small values
   fn formatFloat(comptime T: type, buf: []u8, v: T) []const u8 {
       if (std.math.isNan(v)) return "NaN";
@@ -440,6 +452,72 @@ constructor ZigRuntimeSources coreSource -> String = """
       return @intCast(s & 0xFF);
   }
 
+  pub fn Int__inc(s: i64) i64 {
+      return s + 1;
+  }
+
+  pub fn Int__dec(s: i64) i64 {
+      return s - 1;
+  }
+
+  pub fn Int__toLong(s: i64) i64 {
+      return s;
+  }
+
+  pub fn Int__toDouble(s: i64) f64 {
+      return @floatFromInt(s);
+  }
+
+  // int range is a plain struct with go style start and end inclusive
+  pub const IntRange = struct { start: i64, endInclusive: i64 };
+  // char range keeps signed bounds so an empty until range can end at minus one
+  pub const CharRange = struct { start: i64, endInclusive: i64 };
+
+  pub fn Int__rangeTo(s: i64, t: i64) IntRange {
+      return .{ .start = s, .endInclusive = t };
+  }
+
+  pub fn Int__rangeUntil(s: i64, t: i64) IntRange {
+      return .{ .start = s, .endInclusive = t - 1 };
+  }
+
+  pub fn IntRange__contains(r: IntRange, v: i64) bool {
+      return v >= r.start and v <= r.endInclusive;
+  }
+
+  pub fn IntRange__isEmpty(r: IntRange) bool {
+      return r.start > r.endInclusive;
+  }
+
+  pub fn IntRange__random(r: IntRange) i64 {
+      if (r.endInclusive < r.start) @panic("invalid range");
+      return r.start + runtimeRandom().intRangeLessThan(i64, 0, r.endInclusive - r.start + 1);
+  }
+
+  pub fn IntRange__take(r: IntRange, n: i64) std.ArrayList(i64) {
+      var out = std.ArrayList(i64).empty;
+      if (n <= 0) return out;
+      const end = @min(r.endInclusive, r.start +| n - 1);
+      var i = r.start;
+      while (i <= end) : (i += 1) {
+          out.append(elemAlloc(i64), i) catch @panic("out of memory");
+      }
+      return out;
+  }
+
+  pub fn IntRange__takeLast(r: IntRange, n: i64) std.ArrayList(i64) {
+      var out = std.ArrayList(i64).empty;
+      if (n <= 0) return out;
+      if (r.endInclusive < r.start) return out;
+      const total = r.endInclusive - r.start + 1;
+      const skip = if (n >= total) @as(i64, 0) else total - n;
+      var i = r.start + skip;
+      while (i <= r.endInclusive) : (i += 1) {
+          out.append(elemAlloc(i64), i) catch @panic("out of memory");
+      }
+      return out;
+  }
+
   pub fn Bool__toString(s: bool) []const u8 {
       return Any__toString(s);
   }
@@ -450,6 +528,94 @@ constructor ZigRuntimeSources coreSource -> String = """
 
   pub fn Char__code(s: u21) i64 {
       return @intCast(s);
+  }
+
+  pub fn Char__toInt(s: u21) i64 {
+      return @intCast(s);
+  }
+
+  pub fn Char__inc(s: u21) u21 {
+      return @intCast((@as(i64, s) + 1) & 0xFF);
+  }
+
+  pub fn Char__dec(s: u21) u21 {
+      return @intCast((@as(i64, s) - 1) & 0xFF);
+  }
+
+  // char class checks cover ascii, go also covers wider unicode ranges
+  pub fn Char__isDigit(s: u21) bool {
+      return s >= '0' and s <= '9';
+  }
+
+  pub fn Char__isLetter(s: u21) bool {
+      return (s >= 'a' and s <= 'z') or (s >= 'A' and s <= 'Z');
+  }
+
+  pub fn Char__isLetterOrDigit(s: u21) bool {
+      return Char__isLetter(s) or Char__isDigit(s);
+  }
+
+  pub fn Char__isLowerCase(s: u21) bool {
+      return s >= 'a' and s <= 'z';
+  }
+
+  pub fn Char__isUpperCase(s: u21) bool {
+      return s >= 'A' and s <= 'Z';
+  }
+
+  pub fn Char__isWhitespace(s: u21) bool {
+      return s == ' ' or s == '\t' or s == '\n' or s == '\r' or s == 0x0b or s == 0x0c;
+  }
+
+  pub fn Char__lowercaseChar(s: u21) u21 {
+      if (s >= 'A' and s <= 'Z') return s + 32;
+      return s;
+  }
+
+  pub fn Char__uppercaseChar(s: u21) u21 {
+      if (s >= 'a' and s <= 'z') return s - 32;
+      return s;
+  }
+
+  pub fn Char__rangeTo(s: u21, t: u21) CharRange {
+      return .{ .start = @intCast(s), .endInclusive = @intCast(t) };
+  }
+
+  pub fn Char__rangeUntil(s: u21, t: u21) CharRange {
+      return .{ .start = @intCast(s), .endInclusive = @as(i64, t) - 1 };
+  }
+
+  pub fn CharRange__contains(r: CharRange, v: u21) bool {
+      const x: i64 = @intCast(v);
+      return x >= r.start and x <= r.endInclusive;
+  }
+
+  pub fn CharRange__isEmpty(r: CharRange) bool {
+      return r.start > r.endInclusive;
+  }
+
+  pub fn CharRange__take(r: CharRange, n: i64) std.ArrayList(u21) {
+      var out = std.ArrayList(u21).empty;
+      if (n <= 0) return out;
+      const end = @min(r.endInclusive, r.start +| n - 1);
+      var i = r.start;
+      while (i <= end) : (i += 1) {
+          out.append(elemAlloc(u21), @intCast(i)) catch @panic("out of memory");
+      }
+      return out;
+  }
+
+  pub fn CharRange__takeLast(r: CharRange, n: i64) std.ArrayList(u21) {
+      var out = std.ArrayList(u21).empty;
+      if (n <= 0) return out;
+      if (r.endInclusive < r.start) return out;
+      const total = r.endInclusive - r.start + 1;
+      const skip = if (n >= total) @as(i64, 0) else total - n;
+      var i = r.start + skip;
+      while (i <= r.endInclusive) : (i += 1) {
+          out.append(elemAlloc(u21), @intCast(i)) catch @panic("out of memory");
+      }
+      return out;
   }
 
   pub fn Char__toString(s: u21) []const u8 {
@@ -513,12 +679,280 @@ constructor ZigRuntimeSources coreSource -> String = """
       return String__at(s, String__count(s) - 1);
   }
 
+  // utf8 code points of a string as a fresh list
+  fn stringToRunes(s: []const u8) std.ArrayList(u21) {
+      var out = std.ArrayList(u21).empty;
+      var i: usize = 0;
+      while (i < s.len) {
+          const l = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+          const cp = std.unicode.utf8Decode(s[i..i + l]) catch 0xFFFD;
+          out.append(elemAlloc(u21), cp) catch @panic("out of memory");
+          i += l;
+      }
+      return out;
+  }
+
+  // utf8 text of a code point slice
+  fn runesSliceToString(runes: []const u21) []const u8 {
+      var out = std.ArrayList(u8).empty;
+      for (runes) |cp| {
+          var buf: [4]u8 = undefined;
+          const n = std.unicode.utf8Encode(cp, &buf) catch 0;
+          out.appendSlice(strAlloc(), buf[0..n]) catch @panic("out of memory");
+      }
+      return out.toOwnedSlice(strAlloc()) catch @panic("out of memory");
+  }
+
+  pub fn String__uppercase(s: []const u8) []const u8 {
+      var out = std.ArrayList(u8).empty;
+      out.appendSlice(strAlloc(), s) catch @panic("out of memory");
+      for (out.items) |*c| c.* = std.ascii.toUpper(c.*);
+      return out.items;
+  }
+
+  pub fn String__lowercase(s: []const u8) []const u8 {
+      var out = std.ArrayList(u8).empty;
+      out.appendSlice(strAlloc(), s) catch @panic("out of memory");
+      for (out.items) |*c| c.* = std.ascii.toLower(c.*);
+      return out.items;
+  }
+
+  pub fn String__reversed(s: []const u8) []const u8 {
+      const rs = stringToRunes(s);
+      std.mem.reverse(u21, rs.items);
+      return runesSliceToString(rs.items);
+  }
+
+  pub fn String__isBlank(s: []const u8) bool {
+      return String__isEmpty(String__trim(s));
+  }
+
+  pub fn String__isNotBlank(s: []const u8) bool {
+      return String__isNotEmpty(String__trim(s));
+  }
+
+  pub fn String__toIntRadix(s: []const u8, r: i64) i64 {
+      return std.fmt.parseInt(i64, s, @intCast(r)) catch @panic("toInt failed");
+  }
+
+  pub fn String__toInt(s: []const u8) i64 {
+      return String__toIntRadix(s, 10);
+  }
+
+  pub fn String__toIntOr(s: []const u8, fallback: i64) i64 {
+      return std.fmt.parseInt(i64, s, 10) catch fallback;
+  }
+
+  pub fn String__toDouble(s: []const u8) f64 {
+      return std.fmt.parseFloat(f64, s) catch 0;
+  }
+
+  pub fn String__toDoubleOr(s: []const u8, fallback: f64) f64 {
+      return std.fmt.parseFloat(f64, s) catch fallback;
+  }
+
+  pub fn String__encodeBase64(s: []const u8) []const u8 {
+      const enc = std.base64.standard.Encoder;
+      const out = strAlloc().alloc(u8, enc.calcSize(s.len)) catch @panic("out of memory");
+      return enc.encode(out, s);
+  }
+
+  pub fn String__decodeBase64(s: []const u8) []const u8 {
+      const dec = std.base64.standard.Decoder;
+      const n = dec.calcSizeForSlice(s) catch return "";
+      const out = strAlloc().alloc(u8, n) catch @panic("out of memory");
+      dec.decode(out, s) catch return "";
+      return out;
+  }
+
+  pub fn String__sha256(s: []const u8) []const u8 {
+      var digest: [32]u8 = undefined;
+      std.crypto.hash.sha2.Sha256.hash(s, &digest, .{});
+      const hex = std.fmt.bytesToHex(digest, .lower);
+      const out = strAlloc().alloc(u8, hex.len) catch @panic("out of memory");
+      @memcpy(out, &hex);
+      return out;
+  }
+
+  pub fn String__contains(s: []const u8, sub: []const u8) bool {
+      return std.mem.find(u8, s, sub) != null;
+  }
+
+  pub fn String__startsWith(s: []const u8, prefix: []const u8) bool {
+      return std.mem.startsWith(u8, s, prefix);
+  }
+
+  pub fn String__endsWith(s: []const u8, suffix: []const u8) bool {
+      return std.mem.endsWith(u8, s, suffix);
+  }
+
+  pub fn String__repeat(s: []const u8, n: i64) []const u8 {
+      if (n < 0) @panic("negative repeat count");
+      var out = std.ArrayList(u8).empty;
+      var i: i64 = 0;
+      while (i < n) : (i += 1) {
+          out.appendSlice(strAlloc(), s) catch @panic("out of memory");
+      }
+      return out.items;
+  }
+
+  pub fn String__split(s: []const u8, d: []const u8) std.ArrayList([]const u8) {
+      var out = std.ArrayList([]const u8).empty;
+      if (d.len == 0) {
+          // an empty separator splits into utf8 runes like go strings split
+          var i: usize = 0;
+          while (i < s.len) {
+              const l = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+              out.append(strAlloc(), s[i..i + l]) catch @panic("out of memory");
+              i += l;
+          }
+          return out;
+      }
+      var start: usize = 0;
+      while (std.mem.findPos(u8, s, start, d)) |pos| {
+          out.append(strAlloc(), s[start..pos]) catch @panic("out of memory");
+          start = pos + d.len;
+      }
+      out.append(strAlloc(), s[start..]) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn String__substring(s: []const u8, start: i64, end: i64) []const u8 {
+      const rs = stringToRunes(s);
+      const l: i64 = @intCast(rs.items.len);
+      var a = start;
+      var b = end;
+      if (a < 0) a = 0;
+      if (a > l) a = l;
+      if (b < 0) b = 0;
+      if (b > l) b = l;
+      if (a > b) {
+          const t = a;
+          a = b;
+          b = t;
+      }
+      return runesSliceToString(rs.items[@intCast(a)..@intCast(b)]);
+  }
+
+  pub fn String__slice(s: []const u8, r: IntRange) []const u8 {
+      return String__substring(s, r.start, r.endInclusive + 1);
+  }
+
+  pub fn String__drop(s: []const u8, c: i64) []const u8 {
+      if (c <= 0) return s;
+      var rs = stringToRunes(s);
+      if (c >= rs.items.len) return "";
+      return runesSliceToString(rs.items[@intCast(c)..]);
+  }
+
+  pub fn String__dropLast(s: []const u8, c: i64) []const u8 {
+      if (c <= 0) return s;
+      var rs = stringToRunes(s);
+      if (c >= rs.items.len) return "";
+      return runesSliceToString(rs.items[0..rs.items.len - @as(usize, @intCast(c))]);
+  }
+
+  pub fn String__truncate(s: []const u8, max: i64) []const u8 {
+      const m: usize = if (max < 0) 0 else @intCast(max);
+      var rs = stringToRunes(s);
+      if (rs.items.len <= m) return s;
+      var out = std.ArrayList(u8).empty;
+      out.appendSlice(strAlloc(), runesSliceToString(rs.items[0..m])) catch @panic("out of memory");
+      out.appendSlice(strAlloc(), "...") catch @panic("out of memory");
+      return out.items;
+  }
+
+  pub fn String__replace__with(s: []const u8, o: []const u8, n: []const u8) []const u8 {
+      if (o.len == 0) {
+          // go replaces before after and between every utf8 rune
+          var out = std.ArrayList(u8).empty;
+          out.appendSlice(strAlloc(), n) catch @panic("out of memory");
+          var i: usize = 0;
+          while (i < s.len) {
+              const l = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+              out.appendSlice(strAlloc(), s[i..i + l]) catch @panic("out of memory");
+              out.appendSlice(strAlloc(), n) catch @panic("out of memory");
+              i += l;
+          }
+          return out.items;
+      }
+      return std.mem.replaceOwned(u8, strAlloc(), s, o, n) catch @panic("out of memory");
+  }
+
+  pub fn String__replace_with(s: []const u8, o: []const u8, n: []const u8) []const u8 {
+      return String__replace__with(s, o, n);
+  }
+
+  pub fn String__substringAfter(s: []const u8, separator: []const u8) []const u8 {
+      const idx = std.mem.find(u8, s, separator) orelse return s;
+      return s[idx + separator.len..];
+  }
+
+  pub fn String__substringBefore(s: []const u8, separator: []const u8) []const u8 {
+      const idx = std.mem.find(u8, s, separator) orelse return s;
+      return s[0..idx];
+  }
+
+  pub fn String__substringAfterLast(s: []const u8, separator: []const u8) []const u8 {
+      const idx = std.mem.lastIndexOf(u8, s, separator) orelse return s;
+      return s[idx + separator.len..];
+  }
+
+  pub fn String__substringBeforeLast(s: []const u8, separator: []const u8) []const u8 {
+      const idx = std.mem.lastIndexOf(u8, s, separator) orelse return s;
+      return s[0..idx];
+  }
+
+  pub fn String__trimIndent(s: []const u8) []const u8 {
+      // normalize line endings to 
+      const crlf = String__replace__with(s, "\r\n", "\n");
+      const normalized = String__replace__with(crlf, "\r", "\n");
+      var lines = String__split(normalized, "\n");
+      // drop leading blank lines
+      while (lines.items.len > 0 and String__isBlank(lines.items[0])) {
+          _ = lines.orderedRemove(0);
+      }
+      // drop trailing blank lines
+      while (lines.items.len > 0 and String__isBlank(lines.items[lines.items.len - 1])) {
+          _ = lines.pop();
+      }
+      // the common indent is the smallest leading whitespace of non blank lines
+      var minIndent: i64 = -1;
+      for (lines.items) |line| {
+          if (String__isBlank(line)) continue;
+          const trimmed = std.mem.trimStart(u8, line, " \t\r\n\x0b\x0c");
+          const indent: i64 = @intCast(line.len - trimmed.len);
+          if (minIndent < 0 or indent < minIndent) minIndent = indent;
+      }
+      if (minIndent < 0) return "";
+      var out = std.ArrayList(u8).empty;
+      for (lines.items, 0..) |line, i| {
+          if (i > 0) out.append(strAlloc(), '\n') catch @panic("out of memory");
+          // blank lines become empty like in the go runtime
+          if (String__isBlank(line)) continue;
+          if (minIndent > 0) {
+              out.appendSlice(strAlloc(), line[@intCast(minIndent)..]) catch @panic("out of memory");
+          } else {
+              out.appendSlice(strAlloc(), line) catch @panic("out of memory");
+          }
+      }
+      return out.items;
+  }
+
   pub fn Compiler__cliArgs() std.ArrayList([]const u8) {
       var l = std.ArrayList([]const u8).empty;
       if (argv.len > 1) {
           l.appendSlice(alloc, argv[1..]) catch @panic("out of memory");
       }
       return l;
+  }
+
+  pub fn Compiler__getName(index: i64) []const u8 {
+      return std.fmt.allocPrint(strAlloc(), "argument {d}", .{index}) catch @panic("out of memory");
+  }
+
+  pub fn Compiler__getPlace() []const u8 {
+      return "go runtime";
   }
 
   pub fn List__count(comptime T: type, s: std.ArrayList(T)) i64 {
@@ -643,6 +1077,129 @@ constructor ZigRuntimeSources coreSource -> String = """
           out.appendSlice(elemAlloc(u8), buf[0..n]) catch @panic("out of memory");
       }
       return out.toOwnedSlice(elemAlloc(u8)) catch @panic("out of memory");
+  }
+
+  pub fn List__toList(comptime T: type, s: std.ArrayList(T)) std.ArrayList(T) {
+      var out = std.ArrayList(T).empty;
+      out.appendSlice(elemAlloc(T), s.items) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn List__toMutableList(comptime T: type, s: std.ArrayList(T)) std.ArrayList(T) {
+      return List__toList(T, s);
+  }
+
+  pub fn List__toSet(comptime T: type, s: std.ArrayList(T)) SetType(T) {
+      var out = SetType(T).empty;
+      for (s.items) |item| out.put(alloc, item, {}) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn List__toMutableSet(comptime T: type, s: std.ArrayList(T)) SetType(T) {
+      return List__toSet(T, s);
+  }
+
+  pub fn List__reversed(comptime T: type, s: std.ArrayList(T)) std.ArrayList(T) {
+      var out = std.ArrayList(T).empty;
+      var i = s.items.len;
+      while (i > 0) {
+          i -= 1;
+          out.append(elemAlloc(T), s.items[i]) catch @panic("out of memory");
+      }
+      return out;
+  }
+
+  pub fn List__plus(comptime T: type, s: std.ArrayList(T), o: std.ArrayList(T)) std.ArrayList(T) {
+      var out = std.ArrayList(T).empty;
+      out.appendSlice(elemAlloc(T), s.items) catch @panic("out of memory");
+      out.appendSlice(elemAlloc(T), o.items) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn List__plus_single(comptime T: type, s: std.ArrayList(T), o: T) std.ArrayList(T) {
+      var out = std.ArrayList(T).empty;
+      out.appendSlice(elemAlloc(T), s.items) catch @panic("out of memory");
+      out.append(elemAlloc(T), o) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn List__drop(comptime T: type, s: std.ArrayList(T), n: i64) std.ArrayList(T) {
+      var out = std.ArrayList(T).empty;
+      if (n <= 0) {
+          out.appendSlice(elemAlloc(T), s.items) catch @panic("out of memory");
+          return out;
+      }
+      if (n >= s.items.len) return out;
+      out.appendSlice(elemAlloc(T), s.items[@intCast(n)..]) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn List__dropLast(comptime T: type, s: std.ArrayList(T), n: i64) std.ArrayList(T) {
+      var out = std.ArrayList(T).empty;
+      if (n <= 0) {
+          out.appendSlice(elemAlloc(T), s.items) catch @panic("out of memory");
+          return out;
+      }
+      if (n >= s.items.len) return out;
+      out.appendSlice(elemAlloc(T), s.items[0..s.items.len - @as(usize, @intCast(n))]) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn List__take(comptime T: type, s: std.ArrayList(T), n: i64) std.ArrayList(T) {
+      var out = std.ArrayList(T).empty;
+      if (n <= 0) return out;
+      const take = @min(@as(usize, @intCast(n)), s.items.len);
+      out.appendSlice(elemAlloc(T), s.items[0..take]) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn List__takeLast(comptime T: type, s: std.ArrayList(T), n: i64) std.ArrayList(T) {
+      var out = std.ArrayList(T).empty;
+      if (n <= 0) return out;
+      const take = @min(@as(usize, @intCast(n)), s.items.len);
+      out.appendSlice(elemAlloc(T), s.items[s.items.len - take ..]) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn List__chunked(comptime T: type, s: std.ArrayList(T), sz: i64) std.ArrayList(std.ArrayList(T)) {
+      if (sz <= 0) @panic("sz < 0");
+      var out = std.ArrayList(std.ArrayList(T)).empty;
+      var i: usize = 0;
+      while (i < s.items.len) {
+          const end = @min(i + @as(usize, @intCast(sz)), s.items.len);
+          var part = std.ArrayList(T).empty;
+          part.appendSlice(elemAlloc(T), s.items[i..end]) catch @panic("out of memory");
+          out.append(elemAlloc(std.ArrayList(T)), part) catch @panic("out of memory");
+          i = end;
+      }
+      return out;
+  }
+
+  pub fn List__joinWith(comptime T: type, s: std.ArrayList(T), sep: []const u8) []const u8 {
+      var out = std.ArrayList(u8).empty;
+      for (s.items, 0..) |item, i| {
+          if (i > 0) out.appendSlice(strAlloc(), sep) catch @panic("out of memory");
+          out.appendSlice(strAlloc(), toStringValue(item, false)) catch @panic("out of memory");
+      }
+      return out.items;
+  }
+
+  pub fn List__shuffled(comptime T: type, s: std.ArrayList(T)) std.ArrayList(T) {
+      const out = List__toList(T, s);
+      runtimeRandom().shuffle(T, out.items);
+      return out;
+  }
+
+  pub fn List__mut_clear(comptime T: type, s: *std.ArrayList(T)) void {
+      s.clearRetainingCapacity();
+  }
+
+  pub fn List__mut_addFirst(comptime T: type, s: *std.ArrayList(T), v: T) void {
+      s.insert(elemAlloc(T), 0, v) catch @panic("out of memory");
+  }
+
+  pub fn List__mut_addAll(comptime T: type, s: *std.ArrayList(T), o: std.ArrayList(T)) void {
+      s.appendSlice(elemAlloc(T), o.items) catch @panic("out of memory");
   }
 
   // set and map keys hash by content so strings work like values

@@ -1722,3 +1722,148 @@ Test zigBindEmitNeedsNoRuntimeHelper = [
     """
   } containsAll: {"std.Io.Dir.cwd().writeFile(core.app_io, .{ .sub_path = \"a.txt\", .data = \"hi\" }) catch @panic(\"write failed\")"}
 ]
+
+Test zigStringHelperCalls = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      s = "a,b,c"
+      parts = s split: ","
+      (parts joinWith: "-") echo
+      (s uppercase) echo
+      (s startsWith: "a") echo
+      (s contains: "b") echo
+      (s dropLast: 1) echo
+      ("42" toIntOr: 0) echo
+      ("2.5" toDouble) echo
+      ("abc" truncate: 2) echo
+      ("a b" replace: " " with: "-") echo
+      ("hello" substringAfter: "l") echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "core.String__split(s, \",\")"
+    "core.List__joinWith([]const u8, parts, \"-\")"
+    "core.String__uppercase(s)"
+    "core.String__startsWith(s, \"a\")"
+    "core.String__contains(s, \"b\")"
+    "core.String__dropLast(s, 1)"
+    "core.String__toIntOr(\"42\", 0)"
+    "core.String__toDouble(\"2.5\")"
+    "core.String__truncate(\"abc\", 2)"
+    "core.String__replace__with(\"a b\", \" \", \"-\")"
+    "core.String__substringAfter(\"hello\", \"l\")"
+  }
+]
+
+Test zigStringMiscHelperCalls = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      ("abc" reversed) echo
+      ("ab" repeat: 2) echo
+      ("a b" trimIndent) echo
+      ("hi" sha256) echo
+      ("hi" encodeBase64) echo
+      ("aGk=" decodeBase64) echo
+      ("5" first isDigit) echo
+      ("a" first code) echo
+      ("hello" endsWith: "lo") echo
+      ("a,b,c" substringBeforeLast: ",") echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "core.String__reversed(\"abc\")"
+    "core.String__repeat(\"ab\", 2)"
+    "core.String__trimIndent(\"a b\")"
+    "core.String__sha256(\"hi\")"
+    "core.String__encodeBase64(\"hi\")"
+    "core.String__decodeBase64(\"aGk=\")"
+    "core.Char__isDigit(core.String__first(\"5\"))"
+    "core.Char__code(core.String__first(\"a\"))"
+    "core.String__endsWith(\"hello\", \"lo\")"
+    "core.String__substringBeforeLast(\"a,b,c\", \",\")"
+  }
+]
+
+Test zigListHelperCalls = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      l = {1 2 3}
+      (l take: 2) echo
+      (l takeLast: 2) echo
+      (l drop: 1) echo
+      (l dropLast: 1) echo
+      (l joinWith: "-") echo
+      (l toList) echo
+      ((l toSet) count) echo
+      ({1 2} + {2 3}) echo
+      m::mut List(Int) = {1}!
+      m addFirst: 0
+      m addAll: {9}
+      m clear
+      (({1 2 3 4} chunked: 2) count) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "core.List__take(i64, l, 2)"
+    "core.List__takeLast(i64, l, 2)"
+    "core.List__drop(i64, l, 1)"
+    "core.List__dropLast(i64, l, 1)"
+    "core.List__joinWith(i64, l, \"-\")"
+    "core.List__toList(i64, l)"
+    "core.List__toSet(i64, l)"
+    "core.List__plus(i64, core.listOf(i64, &[_]i64{1, 2}), core.listOf(i64, &[_]i64{2, 3}))"
+    "core.List__mut_addFirst(i64, m, 0)"
+    "core.List__mut_addAll(i64, m,"
+    "core.List__mut_clear(i64, m)"
+    "core.List__chunked(i64, core.listOf(i64, &[_]i64{1, 2, 3, 4}), 2)"
+  }
+]
+
+Test zigIntCharRangeHelperCalls = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      x = 5
+      (x inc) echo
+      (x dec) echo
+      (x toLong) echo
+      (x toDouble) echo
+      r = 1 .. 3
+      (r contains: 2) echo
+      r isEmpty echo
+      (0 ..< 3) isEmpty echo
+      c = "a" first
+      (c inc) echo
+      (c isDigit) echo
+      (c isLetterOrDigit) echo
+      (c lowercaseChar) echo
+      cr = c .. "c" first
+      (cr contains: "b" first) echo
+      cr isEmpty echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "core.Int__inc(x)"
+    "core.Int__dec(x)"
+    "core.Int__toLong(x)"
+    "core.Int__toDouble(x)"
+    "core.Int__rangeTo(1, 3)"
+    "core.IntRange__contains(r, 2)"
+    "core.IntRange__isEmpty(r)"
+    "core.Int__rangeUntil(0, 3)"
+    "core.Char__inc(c)"
+    "core.Char__isDigit(c)"
+    "core.Char__isLetterOrDigit(c)"
+    "core.Char__lowercaseChar(c)"
+    "core.Char__rangeTo(c, core.String__first(\"c\"))"
+    "core.CharRange__contains(cr, core.String__first(\"b\"))"
+    "core.CharRange__isEmpty(cr)"
+  }
+]

@@ -117,6 +117,8 @@ extend IrTypeRef [
             "core.MapType(" + key + ", " + value + ")"
           ]
         | "core_StringBuilder" => "core.StringBuilder"
+        | "core_IntRange"  => "core.IntRange"
+        | "core_CharRange" => "core.CharRange"
         |=> TO DO: "zig backend does not support type " + baseId
       ]
     | IrTypeRefKind.Custom => [
