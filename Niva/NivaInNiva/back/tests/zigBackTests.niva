@@ -791,7 +791,7 @@ Test zigSetForEachAndFilter = [
     "const it = __setEntry.key_ptr.*;"
     "sum = (sum + it);"
     "var out = core.SetType(i64).empty;"
-    "out.put(core.alloc, it, {})"
+    "out.put(core.alloc, it_1, {})"
     "break :__setFilterOut out;"
   }
 ]
@@ -2185,5 +2185,180 @@ Test zigGenericErrorBareThrow = [
     "return \"core_Error\";"
     "if ((__matchCall).err) |__matchErr| {"
     "if (__matchCall_1 != null) {"
+  }
+]
+
+Test zigStringLambdaPairName = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      len::[String -> Int] = [s::String -> s count]
+      r = len s: "ab"
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const len: __NivaFn_fn___const_u8__i64 = __NivaFn_fn___const_u8__i64{ .ctx = null, .run = &struct { fn run(__ctx: ?*anyopaque, s: []const u8) i64 {"
+    "const r: i64 = (len.run)(len.ctx, \"ab\");"
+  } containsNone: {
+    "__NivaFn_fn_[]"
+  }
+]
+
+Test zigStringCapturedLambdaNames = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      prefix = "hi"
+      same::[String -> Bool] = [name::String -> name == prefix]
+      r = same s: "hi"
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const __NivaCap_prefix___const_u8 = struct { prefix: []const u8, };"
+    ".ctx = @ptrCast(core.newPtr(__NivaCap_prefix___const_u8, .{ .prefix = prefix }))"
+    "core.String__eq(name, __cap.prefix)"
+  } containsNone: {
+    "__NivaCap_prefix_[]"
+  }
+]
+
+Test zigNestedLambdaSameArgNames = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      base = 100
+      f::[Int -> [Int -> Int]] = [a::Int -> [a::Int -> a + base]]
+      g = f a: 5
+      r = g a: 3
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn run(__ctx: ?*anyopaque, a: i64) __NivaFn_fn_i64__i64 {"
+    "fn run(__ctx_1: ?*anyopaque, a_1: i64) i64 {"
+    "break :__lambdaRet (a_1 + __cap_1.base);"
+  }
+]
+
+Test zigNestedLambdaSameArgInlineCall = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      a = 40
+      outer::[Int -> Int] = [a::Int -> [a::Int -> a + 1] a: a]
+      r = (outer a: 2) + a
+      r echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn run(__ctx: ?*anyopaque, a_1: i64) i64 {"
+    "const a_2 = a_1;"
+    "break :__lambdaCall (a_2 + 1);"
+  }
+]
+
+Test zigListCallbackMap = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      xs = {1 2 3}
+      ys = xs map: [it -> it + 1]
+      (ys at: 0) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const ys: std.ArrayList(i64) = core.List__map(i64, i64, xs, __NivaFn_fn_i64__i64{ .ctx = null, .run = &struct { fn run(__ctx: ?*anyopaque, it: i64) i64 {"
+  }
+]
+
+Test zigListCallbackFilter = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      xs = {1 2 3}
+      ys = xs filter: [it -> it > 1]
+      (ys count) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "core.List__filter(i64, xs, __NivaFn_fn_i64__bool{ .ctx = null, .run = &struct { fn run(__ctx: ?*anyopaque, it: i64) bool {"
+  }
+]
+
+Test zigListCallbackSortedWith = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      xs = {3 1 2}
+      ys = xs sortedWith: [x, y -> y - x]
+      (ys at: 0) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "core.List__sortedWith(i64, xs, __NivaFn_fn_i64__i64__i64{ .ctx = null, .run = &struct { fn run(__ctx: ?*anyopaque, x: i64, y: i64) i64 {"
+  }
+]
+
+Test zigListCallbackAnyAndFind = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      xs = {1 2 3}
+      b = xs any: [it -> it > 2]
+      o = xs find: [it -> it > 1]
+      b echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const b: bool = core.List__any(i64, xs, __NivaFn_fn_i64__bool{"
+    "const o: ?i64 = core.List__find(i64, xs, __NivaFn_fn_i64__bool{"
+  }
+]
+
+Test zigListCallbackInjectReduceJoin = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      xs = {1 2 3}
+      n = xs inject: 0 into: [acc, it -> acc + it]
+      m = xs reduce: [acc, it -> acc + it]
+      s = xs joinWith: "," transform: [it -> it toString]
+      n echo
+      m echo
+      s echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "core.List__inject__into(i64, xs, 0, __NivaFn_fn_i64__i64__i64{"
+    "core.List__reduce(i64, xs, __NivaFn_fn_i64__i64__i64{"
+    "core.List__joinWith__transform(i64, xs, \",\", __NivaFn_fn_i64____const_u8{"
+  }
+]
+
+Test zigStringCallbackFilterAndForEach = [
+  Assert nivaToZig: """
+    Unit main -> Unit = [
+      s = "hello"
+      t = s filter: [c::Char -> (c code) != 108]
+      t echo
+      s forEach: [c::Char -> c echo]
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "core.String__filter(s, __NivaFn_fn_u21__bool{ .ctx = null, .run = &struct { fn run(__ctx: ?*anyopaque, c: u21) bool {"
+    "core.String__forEach(s, __NivaFn_fn_u21__void{"
   }
 ]

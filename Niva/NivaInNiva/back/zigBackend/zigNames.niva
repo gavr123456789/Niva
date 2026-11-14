@@ -20,6 +20,23 @@ extend String [
     ^ s
   ]
 
+  // generated zig type names like closure pairs must be valid identifiers
+  // any char that is not a letter digit or underscore becomes an underscore
+  // dedup stays keyed by the full signature text so names may share tokens
+  on toZigTypeSafeName -> String = [
+    mut out = ""
+    mut i = 0
+    [i < this count] whileTrue: [
+      ch = this at: i
+      | (ch isLetterOrDigit) || (ch == '_')
+      | true => [out <- out + (ch toString)]
+      |=> [out <- out + "_"]
+      i <- i + 1
+      ()
+    ]
+    ^ out
+  ]
+
   on zigEscapeString -> String = [
     escapedSlashes = this replace: "\\" with: "\\\\"
     escapedQuotes = escapedSlashes replace: "\"" with: "\\\""

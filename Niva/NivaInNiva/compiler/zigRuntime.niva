@@ -1501,4 +1501,160 @@ constructor ZigRuntimeSources coreSource -> String = """
           .unknown => error.UnknownTerm,
       };
   }
+
+  // ---- callback helpers ----
+  // lambdas travel as closure pair values so every helper here is generic
+  // over the pair type and calls pair.run(pair.ctx, ...)
+
+  pub fn List__map(comptime T: type, comptime R: type, s: std.ArrayList(T), f: anytype) std.ArrayList(R) {
+      var out = std.ArrayList(R).empty;
+      for (s.items) |it| {
+          out.append(elemAlloc(R), f.run(f.ctx, it)) catch @panic("out of memory");
+      }
+      return out;
+  }
+
+  pub fn List__mapIndexed(comptime T: type, comptime R: type, s: std.ArrayList(T), f: anytype) std.ArrayList(R) {
+      var out = std.ArrayList(R).empty;
+      for (s.items, 0..) |it, i| {
+          out.append(elemAlloc(R), f.run(f.ctx, @as(i64, @intCast(i)), it)) catch @panic("out of memory");
+      }
+      return out;
+  }
+
+  pub fn List__filter(comptime T: type, s: std.ArrayList(T), f: anytype) std.ArrayList(T) {
+      var out = std.ArrayList(T).empty;
+      for (s.items) |it| {
+          if (f.run(f.ctx, it)) {
+              out.append(elemAlloc(T), it) catch @panic("out of memory");
+          }
+      }
+      return out;
+  }
+
+  pub fn List__any(comptime T: type, s: std.ArrayList(T), f: anytype) bool {
+      for (s.items) |it| {
+          if (f.run(f.ctx, it)) return true;
+      }
+      return false;
+  }
+
+  pub fn List__find(comptime T: type, s: std.ArrayList(T), f: anytype) ?T {
+      for (s.items) |it| {
+          if (f.run(f.ctx, it)) return it;
+      }
+      return null;
+  }
+
+  // comparator context for std.mem.sort with a niva lambda
+  fn PairSortCtx(comptime T: type, comptime F: type) type {
+      return struct {
+          f: F,
+          fn lessThan(self: @This(), a: T, b: T) bool {
+              return self.f.run(self.f.ctx, a, b) < 0;
+          }
+      };
+  }
+
+  // key ordering for sortedBy over ints floats and strings
+  fn SortedKeyLess(comptime K: type, a: K, b: K) bool {
+      return switch (@typeInfo(K)) {
+          .int => a < b,
+          .float => a < b,
+          .pointer => |p| blk: {
+              if (p.size == .slice) break :blk std.mem.order(u8, a, b) == .lt;
+              @compileError("sortedBy key type is not ordered");
+          },
+          else => @compileError("sortedBy key type is not ordered"),
+      };
+  }
+
+  fn PairKeyCtx(comptime T: type, comptime K: type, comptime F: type) type {
+      return struct {
+          f: F,
+          fn lessThan(self: @This(), a: T, b: T) bool {
+              return SortedKeyLess(K, self.f.run(self.f.ctx, a), self.f.run(self.f.ctx, b));
+          }
+      };
+  }
+
+  pub fn List__sortedBy(comptime T: type, comptime K: type, s: std.ArrayList(T), f: anytype) std.ArrayList(T) {
+      const out = List__toList(T, s);
+      const C = PairKeyCtx(T, K, @TypeOf(f));
+      std.mem.sort(T, out.items, C{ .f = f }, C.lessThan);
+      return out;
+  }
+
+  pub fn List__sortedWith(comptime T: type, s: std.ArrayList(T), f: anytype) std.ArrayList(T) {
+      const out = List__toList(T, s);
+      const C = PairSortCtx(T, @TypeOf(f));
+      std.mem.sort(T, out.items, C{ .f = f }, C.lessThan);
+      return out;
+  }
+
+  pub fn List__inject__into(comptime T: type, s: std.ArrayList(T), ini: T, f: anytype) T {
+      var acc = ini;
+      for (s.items) |it| {
+          acc = f.run(f.ctx, acc, it);
+      }
+      return acc;
+  }
+
+  pub fn List__reduce(comptime T: type, s: std.ArrayList(T), f: anytype) T {
+      if (s.items.len == 0) @panic("e L red");
+      var acc = s.items[0];
+      for (s.items[1..]) |it| {
+          acc = f.run(f.ctx, acc, it);
+      }
+      return acc;
+  }
+
+  pub fn List__partition(comptime T: type, s: std.ArrayList(T), f: anytype) std.ArrayList(std.ArrayList(T)) {
+      var yes = std.ArrayList(T).empty;
+      var no = std.ArrayList(T).empty;
+      for (s.items) |it| {
+          if (f.run(f.ctx, it)) {
+              yes.append(elemAlloc(T), it) catch @panic("out of memory");
+          } else {
+              no.append(elemAlloc(T), it) catch @panic("out of memory");
+          }
+      }
+      var out = std.ArrayList(std.ArrayList(T)).empty;
+      out.append(elemAlloc(std.ArrayList(T)), yes) catch @panic("out of memory");
+      out.append(elemAlloc(std.ArrayList(T)), no) catch @panic("out of memory");
+      return out;
+  }
+
+  pub fn List__joinWith__transform(comptime T: type, s: std.ArrayList(T), sep: []const u8, f: anytype) []const u8 {
+      var out = std.ArrayList(u8).empty;
+      for (s.items, 0..) |it, i| {
+          if (i > 0) out.appendSlice(strAlloc(), sep) catch @panic("out of memory");
+          out.appendSlice(strAlloc(), f.run(f.ctx, it)) catch @panic("out of memory");
+      }
+      return out.items;
+  }
+
+  pub fn String__forEach(s: []const u8, f: anytype) void {
+      var i: usize = 0;
+      while (i < s.len) {
+          const l = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+          const cp = std.unicode.utf8Decode(s[i..i + l]) catch 0xFFFD;
+          f.run(f.ctx, cp);
+          i += l;
+      }
+  }
+
+  pub fn String__filter(s: []const u8, f: anytype) []const u8 {
+      var out = std.ArrayList(u21).empty;
+      var i: usize = 0;
+      while (i < s.len) {
+          const l = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+          const cp = std.unicode.utf8Decode(s[i..i + l]) catch 0xFFFD;
+          if (f.run(f.ctx, cp)) {
+              out.append(elemAlloc(u21), cp) catch @panic("out of memory");
+          }
+          i += l;
+      }
+      return runesSliceToString(out.items);
+  }
 """

@@ -61,6 +61,8 @@ assignedNames: mut Set(String)
     localTypes: mut Map(String, IrTypeRef)
   narrowedNames: mut Map(String, String)
  narrowedTypes: mut Map(String, IrTypeRef)
+// zig emitted name for a niva name that had to be renamed to avoid shadowing
+  emittedNames: mut Map(String, String)
  unitReturnValue: Bool
         atEntry: Bool
 receiverTypeRefHolder: mut List(IrTypeRef)
@@ -72,6 +74,7 @@ receiverTypeRefHolder: mut List(IrTypeRef)
 constructor ZigScope new -> ZigScope = [
   ^ ZigScope locals: #()! pointerLocals: #()! mutLocals: #()! implicitFields: #()!
     assignedNames: #()! localTypes: #{}! narrowedNames: #{}! narrowedTypes: #{}!
+    emittedNames: #{}!
     unitReturnValue: false atEntry: false receiverTypeRefHolder: {}!
     returnTypeHolder: {}! lambdaRetLabels: {}! lambdaRetTypes: #{}!
     capturedPtrs: #{}!
@@ -86,6 +89,7 @@ ZigScope copy -> ZigScope = [
   newLocalTypes::mut Map(String, IrTypeRef) = #{}!
   newNarrowedNames::mut Map(String, String) = #{}!
   newNarrowedTypes::mut Map(String, IrTypeRef) = #{}!
+  newEmittedNames::mut Map(String, String) = #{}!
   newReceiverTypeRefHolder::mut List(IrTypeRef) = {}!
   newReceiverTypeRefHolder addAll: receiverTypeRefHolder
   newReturnTypeHolder::mut List(IrTypeRef) = {}!
@@ -103,10 +107,12 @@ ZigScope copy -> ZigScope = [
   newAssignedNames addAll: assignedNames
   localTypes forEach: [k, v -> newLocalTypes at: k put: v]
   narrowedNames forEach: [k, v -> newNarrowedNames at: k put: v]
+  emittedNames forEach: [k, v -> newEmittedNames at: k put: v]
   narrowedTypes forEach: [k, v -> newNarrowedTypes at: k put: v]
   ^ ZigScope locals: newLocals pointerLocals: newPointers mutLocals: newMutLocals
     implicitFields: newImplicitFields assignedNames: newAssignedNames localTypes: newLocalTypes
-    narrowedNames: newNarrowedNames narrowedTypes: newNarrowedTypes unitReturnValue: unitReturnValue
+    narrowedNames: newNarrowedNames narrowedTypes: newNarrowedTypes emittedNames: newEmittedNames
+    unitReturnValue: unitReturnValue
     atEntry: atEntry
     receiverTypeRefHolder: newReceiverTypeRefHolder
     returnTypeHolder: newReturnTypeHolder
@@ -191,8 +197,10 @@ ZigContext zigLambdaPairNameFor(sig): ZigFnSignature -> String = [
 ]
 
 // one new closure pair type definition
+// dedup stays keyed by the full zig signature
+// the name escapes every char that is not a valid zig identifier char
 ZigContext registerLambdaPair(sig): ZigFnSignature -> String = [
-  name = "__NivaFn_" + ((sig key) sanitizeGoIdent)
+  name = "__NivaFn_" + (((sig key) sanitizeGoIdent) toZigTypeSafeName)
   lambdaPairDefs add: ("const " + name + " = struct { ctx: ?*anyopaque, run: *const fn(?*anyopaque" + (sig params) + ") " + (sig ret) + ", };")
   lambdaPairNames at: (sig key) put: name
   ^ name
@@ -209,7 +217,7 @@ ZigContext registerZigCaptureDef(captures): List(ZigCapture) -> String = [
 
 ZigContext registerNewCaptureDef(captures): List(ZigCapture) key(k): String -> String = [
   cleanKey = ((((k replace: ":" with: "_") replace: "," with: "_") replace: " " with: "_") replace: "(" with: "_") replace: ")" with: "_"
-  name = "__NivaCap_" + (cleanKey sanitizeGoIdent)
+  name = "__NivaCap_" + ((cleanKey sanitizeGoIdent) toZigTypeSafeName)
   fields = captures map: [((it fieldName) + ": " + (it fieldType) + ",")]
   captureDefs add: ("const " + name + " = struct { " + (fields joinWith: " ") + " };")
   captureNames at: k put: name

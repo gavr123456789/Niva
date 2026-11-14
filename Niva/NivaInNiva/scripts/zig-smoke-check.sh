@@ -1566,6 +1566,109 @@ Unit main -> Unit = [
 () main
 PROGEOF
 
+cat > "$tmp_dir/expected.lambdaStringCapture" <<'EOF'
+hi
+true
+false
+EOF
+check_case lambdaStringCapture "$tmp_dir/expected.lambdaStringCapture" <<'PROGEOF'
+Unit main -> Unit = [
+  sep = "!"
+  wrap::[String -> String] = [s::String -> s]
+  (wrap s: "hi") echo
+  tagged::[String -> Bool] = [s::String -> s == sep]
+  (tagged s: "!") echo
+  (tagged s: "x") echo
+  ()
+]
+
+() main
+PROGEOF
+
+cat > "$tmp_dir/expected.lambdaNestedSameArg" <<'EOF'
+103
+10
+EOF
+check_case lambdaNestedSameArg "$tmp_dir/expected.lambdaNestedSameArg" <<'PROGEOF'
+Unit main -> Unit = [
+  base = 100
+  f::[Int -> [Int -> Int]] = [a::Int -> [a::Int -> a + base]]
+  g = f a: 5
+  (g a: 3) echo
+  h::[Int -> Int] = [a::Int -> [a::Int -> a + 1] a: a]
+  (h a: 9) echo
+  ()
+]
+
+() main
+PROGEOF
+
+cat > "$tmp_dir/expected.listCallbacks" <<'EOF'
+6
+2
+3
+1
+3
+true
+6
+6
+3,1,2
+2
+1
+3
+EOF
+check_case listCallbacks "$tmp_dir/expected.listCallbacks" <<'PROGEOF'
+Unit main -> Unit = [
+  xs = {3 1 2}
+  doubled = xs map: [it -> it * 2]
+  (doubled at: 0) echo
+  big = xs filter: [it -> it > 1]
+  (big count) echo
+  desc = xs sortedWith: [x, y -> y - x]
+  (desc at: 0) echo
+  (desc at: 2) echo
+  asc = xs sortedBy: [it -> 0 - it]
+  (asc at: 0) echo
+  (xs any: [it -> it > 2]) echo
+  n = xs inject: 0 into: [acc, it -> acc + it]
+  n echo
+  m = xs reduce: [acc, it -> acc * it]
+  m echo
+  (xs joinWith: "," transform: [it -> it toString]) echo
+  parts = xs partition: [it -> it > 1]
+  ((parts at: 0) count) echo
+  ((parts at: 1) count) echo
+  o = xs find: [it -> it > 2]
+  r = | o
+    | null => [0]
+    |=> [o orPANIC]
+  r echo
+  ()
+]
+
+() main
+PROGEOF
+
+cat > "$tmp_dir/expected.stringCallbacks" <<'EOF'
+heo
+h
+e
+l
+l
+o
+EOF
+check_case stringCallbacks "$tmp_dir/expected.stringCallbacks" <<'PROGEOF'
+Unit main -> Unit = [
+  s = "hello"
+  t = s filter: [c::Char -> (c code) != 108]
+  t echo
+  s forEach: [c::Char -> c echo]
+  ()
+]
+
+() main
+PROGEOF
+
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "$failures smoke cases failed"
   exit 1
