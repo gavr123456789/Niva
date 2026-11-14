@@ -11,6 +11,7 @@ constructor Assert nivaToZig: String containsAll: List(String) containsNone: Lis
   result = ResolverHelper resolve: #{"main" nivaToZig} entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
   zig = ZigBackend fullFromIrModule: (result toIrModuleForZig)
+  zig echo
   zig assertZigContents: containsAll excludes: containsNone
 ]
 
@@ -1865,5 +1866,192 @@ Test zigIntCharRangeHelperCalls = [
     "core.Char__rangeTo(c, core.String__first(\"c\"))"
     "core.CharRange__contains(cr, core.String__first(\"b\"))"
     "core.CharRange__isEmpty(cr)"
+  }
+]
+
+Test zigNestedUnions = [
+  Assert nivaToZig: """
+    union Shape =
+    | Circle radius: Int
+    | Rect width: Int height: Int
+
+    union ColoredShape =
+    | Solid color: String
+    | ^Shape
+
+    ColoredShape describe -> String =
+    | this
+    | Circle => "circle " + (radius toString)
+    | Rect => "rect"
+    | Solid => "solid " + color
+
+    Unit main -> Unit = [
+      a::ColoredShape = Circle radius: 3
+      (a describe) echo
+      b::ColoredShape = Solid color: "red"
+      (b describe) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "const niva_main_ColoredShape = union(enum) {"
+    "niva_main_Solid: niva_main_Solid,"
+    "niva_main_Circle: niva_main_Circle,"
+    "niva_main_Rect: niva_main_Rect,"
+    "const a: niva_main_ColoredShape = niva_main_ColoredShape{ .niva_main_Circle = niva_main_Circle{ .radius = 3 } };"
+    "const b: niva_main_ColoredShape = niva_main_ColoredShape{ .niva_main_Solid = niva_main_Solid{ .color = \"red\" } };"
+    ".niva_main_Circle => |__match_payload| {"
+    "(__match_payload).radius"
+    ".niva_main_Solid => |__match_payload| {"
+    "(__match_payload).color"
+  }
+]
+
+Test zigNestedUnionFieldThroughLevels = [
+  Assert nivaToZig: """
+    union Shape color: String =
+    | Circle radius: Int
+    | Rect width: Int height: Int
+
+    union ColoredShape color: String =
+    | Solid
+    | ^Shape
+
+    ColoredShape label -> String =
+    | this
+    | Circle => "c"
+    | Rect => "r"
+    | Solid => "s"
+
+    Shape area -> Int =
+    | this
+    | Circle => radius
+    | Rect => width * height
+
+    mut ColoredShape recolor(newColor): String -> Unit = [
+      color <- newColor
+    ]
+
+    Unit main -> Unit = [
+      s::Shape = Circle color: "blue" radius: 7
+      c::ColoredShape = s
+      (s color) echo
+      (c color) echo
+      d::mut ColoredShape = Solid color: "red"
+      d recolor: "green"
+      (d color) echo
+      (s area) echo
+      ()
+    ]
+  """ containsAll: {
+    "__lift: {"
+    "const __liftVal = s;"
+    ".niva_main_Circle => |__liftP| break :__lift niva_main_ColoredShape{ .niva_main_Circle = __liftP };"
+    ".niva_main_Rect => |__liftP| break :__lift niva_main_ColoredShape{ .niva_main_Rect = __liftP };"
+    "fn niva_main_ColoredShape__get__color(self: niva_main_ColoredShape) []const u8 {"
+    ".niva_main_Circle => |p| p.color,"
+    ".niva_main_Solid => |p| p.color,"
+    "fn niva_main_ColoredShape__set__color(self: *niva_main_ColoredShape, value: []const u8) void {"
+    ".niva_main_Circle => |*p| p.color = value,"
+    "niva_main_ColoredShape__set__color(this, newColor);"
+    "niva_main_Shape__get__color(s)"
+    "niva_main_ColoredShape__get__color(c)"
+    "niva_main__Shape__area(s)"
+    ".niva_main_Circle => |__match_payload| {"
+    "(__match_payload).radius"
+  }
+]
+
+Test zigNestedUnionMatchOnInnerUnionSubject = [
+  Assert nivaToZig: """
+    union Shape =
+    | Circle radius: Int
+    | Rect width: Int height: Int
+
+    union ColoredShape =
+    | Solid color: String
+    | ^Shape
+
+    Unit main -> Unit = [
+      c::ColoredShape = Solid color: "red"
+      txt = | c
+           | Circle => "circle"
+           | Rect => "rect"
+           | Solid => "solid"
+      txt echo
+      ()
+    ]
+  """ containsAll: {
+    "switch (c) {"
+    ".niva_main_Circle => {"
+    ".niva_main_Rect => {"
+    ".niva_main_Solid => {"
+  }
+]
+
+Test zigConstructorCallThroughIrCall = [
+  Assert nivaToZig: """
+    type Point x: Int y: Int
+
+    constructor Point zero -> Point = [
+      ^ Point x: 0 y: 0
+    ]
+
+    constructor Point shifted(base): Int -> Point = [
+      ^ Point x: base + 1 y: 2
+    ]
+
+    Unit main -> Unit = [
+      p = Point zero
+      q = Point shifted: 5
+      (p x) echo
+      (q x) echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__Point__zero() niva_main_Point {"
+    "return niva_main_Point{ .x = 0, .y = 0 };"
+    "fn niva_main__Point__shifted(base: i64) niva_main_Point {"
+    "return niva_main_Point{ .x = (base + 1), .y = 2 };"
+    "const p: niva_main_Point = niva_main__Point__zero();"
+    "const q: niva_main_Point = niva_main__Point__shifted(5);"
+  }
+]
+
+Test zigGenericErrorBareThrow = [
+  Assert nivaToZig: """
+    Unit risky -> Int! = [
+      Error throw
+      ^ 1
+    ]
+
+    Unit stop -> Unit! = [
+      Error throw
+    ]
+
+    Unit main -> Unit = [
+      v = | () risky
+           | Error => [it toString echo
+                       0]
+           |=> [999]
+      v echo
+      w = | () stop
+           | Error => [1 echo]
+           |=> [2 echo]
+      w echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {
+    "fn niva_main__core_Unit__risky(this: void) struct { value: i64, err: ?[]const u8 } {"
+    "return .{ .value = undefined, .err = \"core_Error\" };"
+    "fn niva_main__core_Unit__stop(this: void) ?[]const u8 {"
+    "return \"core_Error\";"
+    "if ((__matchCall).err) |__matchErr| {"
+    "if (__matchCall_1 != null) {"
   }
 ]

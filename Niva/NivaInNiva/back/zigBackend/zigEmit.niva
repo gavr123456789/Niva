@@ -378,25 +378,31 @@ extend IrExpr [
   ]
 
   // returns union wrapper text when the value must be lifted into a union
-  on zigUnionWrapString(ctx): ZigContext targetType: IrTypeRef valueStr: String -> String? = [
+  // a plain branch value wraps with one tag, an included union value retags
+  on zigUnionWrapString(ctx): ZigContext scope: ZigScope targetType: IrTypeRef valueStr: String -> String? = [
     targetIsCustom = targetType kind == IrTypeRefKind.Custom
     targetIsCustom ifFalse: [^ null]
-    targetIsUnion = ctx isZigUnionType: (targetType typeId)
-    targetIsUnion ifFalse: [^ null]
     sourceIsCustom = typeRef kind == IrTypeRefKind.Custom
     sourceIsCustom ifFalse: [^ null]
     targetId = targetType typeId zigNormalizeTypeId
     sourceId = typeRef typeId zigNormalizeTypeId
     (sourceId == targetId) ifTrue: [^ null]
-    unionDefMaybe = ctx zigUnionDefFor: targetId
-    unionDef::IrUnionDef = unionDefMaybe expect: "union def is missing"
-    isBranch = unionDef branches any: [br ->
-      ((br typeIdFor: (unionDef pkgId)) zigNormalizeTypeId) == sourceId
-    ]
-    isBranch ifFalse: [^ null]
-    branchName = ctx zigGenericTypeCallFor: (this typeRef)
-    ^ (ctx zigGenericTypeCallFor: targetType) + "{ ." + branchName + " = " + valueStr + " }"
+    (ctx isZigUnionType: targetId) ifFalse: [^ null]
+    (ctx symbols zigUnionContainsBranch: targetId branchTypeId: sourceId) ifFalse: [^ null]
+    sourceDefMaybe = ctx zigUnionDefFor: sourceId
+    | sourceDefMaybe
+    | null => [
+        branchName = ctx zigGenericTypeCallFor: typeRef
+        ownerText = ctx zigGenericTypeCallFor: targetType
+        ^ ownerText + "{ ." + branchName + " = " + valueStr + " }"
+      ]
+    |=> [
+        liftMaybe = ctx zigUnionValueLiftText: typeRef targetId: targetId valueStr: valueStr scope: scope
+        ^ liftMaybe
+      ]
   ]
+
+
 
   // value text converted to the expected target type
   on zigCoercedValueTo(ctx): ZigContext scope: ZigScope targetType: IrTypeRef -> String = [
@@ -416,7 +422,7 @@ extend IrExpr [
     ^ | ptrValueMaybe
       | null => [
           valueStr = this toZigValueExpr: ctx :scope
-          wrapMaybe = this zigUnionWrapString: ctx targetType: targetType valueStr: valueStr
+          wrapMaybe = this zigUnionWrapString: ctx scope: scope targetType: targetType valueStr: valueStr
           ^ wrapMaybe orElse: valueStr
         ]
       |=> ptrValueMaybe
@@ -478,7 +484,7 @@ extend IrExpr [
             "(" + exprStr + ").*"
           ] ifFalse: [
             valueStr = this toZigValueExpr: ctx :scope
-            wrapMaybe = this zigUnionWrapString: ctx targetType: paramType valueStr: valueStr
+            wrapMaybe = this zigUnionWrapString: ctx scope: scope targetType: paramType valueStr: valueStr
             wrapMaybe orElse: valueStr
           ]
       ]
@@ -533,6 +539,34 @@ extend IrExpr [
         ^ this callAsStatement: ctx :scope
       ]
     |=> this valueAsStatement: ctx :scope
+]
+
+// retag an included union value into the wider union with a switch
+ZigContext zigUnionValueLiftText(sourceType): IrTypeRef targetId: String valueStr: String scope: ZigScope -> String? = [
+  sourceId = (sourceType typeId) zigNormalizeTypeId
+  (sourceId == targetId) ifTrue: [^ null]
+  (symbols zigUnionContainsBranch: targetId branchTypeId: sourceId) ifFalse: [^ null]
+  sourceDefMaybe = symbols unionDefs at: sourceId
+  | sourceDefMaybe
+  | null => ^ null
+  |=> [
+      sourceDef::IrUnionDef = sourceDefMaybe
+      label = "__lift" uniqueName: scope locals
+      valueName = "__liftVal" uniqueName: scope locals
+      ownerText = this zigUnionSubjectTypeCall: targetId subjectType: sourceType
+      sb = StringBuilder new
+      sb appendLine: (label + ": {")
+      sb appendIndent: 1 line: ("const " + valueName + " = " + valueStr + ";")
+      sb appendIndent: 1 line: ("switch (" + valueName + ") {")
+      entries = this zigFlattenedBranches: sourceDef
+      entries forEach: [entry ->
+        branchName = this zigTypeNameFor: (entry typeId)
+        sb appendIndent: 2 line: ("." + branchName + " => |__liftP| break :" + label + " " + ownerText + "{ ." + branchName + " = __liftP };")
+      ]
+      sb appendIndent: 1 line: "}"
+      sb appendIndent: 1 line: "},"
+      ^ sb toString
+    ]
 ]
 
 // ifTrue: or ifFalse: with one lambda branch as an if statement
@@ -641,9 +675,11 @@ extend IrExpr [
             "(" + recv + ")." + (field toSafeZigIdent)
           ]
         |=> [
-            recvValue = receiver toZigValueExpr: ctx :scope
+            recvValue = receiver toZigValueExpr: ctx scope: scope
+            liftMaybe = receiver zigUnionWrapString: ctx scope: scope targetType: recvType valueStr: recvValue
+            liftedValue = liftMaybe orElse: recvValue
             unionName = ctx zigGenericTypeCallFor: recvType
-            unionName + "__get__" + (field toSafeZigIdent) + "(" + recvValue + ")"
+            unionName + "__get__" + (field toSafeZigIdent) + "(" + liftedValue + ")"
           ]
       ]
     | IrTypeRefExpr => [
@@ -693,8 +729,11 @@ IrOpBin opBinToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
   ^ "(" + l + opStr + r + ")"
 ]
 
-IrNewExpr newExprToZigValue(ctx): ZigContext scope: ZigScope -> String = [
-  baseId = typeId zigNormalizeTypeId
+// field by field struct literal for a record construction, shared by new
+// expressions and constructor calls that have no emitted function
+ZigContext zigRecordLiteralValue(typeRef): IrTypeRef args: List(IrExpr) baseId: String scope: ZigScope -> String = [
+  ctx = this
+  baseId = baseId zigNormalizeTypeId
   (baseId == "core_StringBuilder") ifTrue: [^ "core.StringBuilder__new()"]
   (typeRef kind == IrTypeRefKind.Custom) ifFalse: [
     TO DO: "zig backend can only construct user records"
@@ -746,6 +785,9 @@ IrNewExpr newExprToZigValue(ctx): ZigContext scope: ZigScope -> String = [
   genericParams isNotEmpty ifTrue: [ctx popZigTypeParams]
   ^ typeName + "{ " + (parts joinWith: ", ") + " }"
 ]
+
+IrNewExpr newExprToZigValue(ctx): ZigContext scope: ZigScope -> String =
+  ctx zigRecordLiteralValue: typeRef args: args baseId: typeId scope: scope
 
 IrCollectionLiteral collectionToZigListValue(ctx): ZigContext scope: ZigScope -> String =
   this collectionToZigValue: ctx :scope
@@ -1024,14 +1066,18 @@ IrCall callToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
     declPkgLocal == "core" ifTrue: [
       result <- (this coreCallToZigExpr: ctx :scope)
     ] ifFalse: [
-      isConstructor ifTrue: [TO DO: "zig backend does not support constructor calls yet"]
       funcIdLocal = funcId
       fnId::String = | funcIdLocal
         | null => TO DO: "zig backend: call without function id"
         |=> funcIdLocal
       callKey = this goSymbolKey: fnId
       fn = ctx zigFuncNameFor: callKey
-      fn == "" ifTrue: [TO DO: "zig backend: unknown function " + fnId]
+      fn == "" ifTrue: [
+        // a constructor call without an emitted function becomes a literal
+        isConstructor ifTrue: [
+          ^ this constructorLiteralToZigValue: ctx :scope
+        ] ifFalse: [TO DO: "zig backend: unknown function " + fnId]
+      ]
       argStrs = this zigCallArgs: ctx :scope
       result <- (this zigCallText: ctx fnName: fn argStrs: argStrs)
     ]
@@ -1040,6 +1086,10 @@ IrCall callToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
     | null => TO DO: "zig backend: missing call result"
     |=> result
 ]
+
+// a constructor call with no emitted function falls back to a struct literal
+IrCall constructorLiteralToZigValue(ctx): ZigContext scope: ZigScope -> String =
+  ctx zigRecordLiteralValue: typeRef args: args baseId: (typeRef typeId) scope: scope
 
 // a call whose declaration body is a host binding from a bind file
 IrCall bindCallToZigExpr(bindPlan): IrBind ctx: ZigContext scope: ZigScope -> String = [
@@ -2018,21 +2068,75 @@ ZigContext emitBoolMatchStatement(matchExpr): IrMatchExpr sb: StringBuilder inde
 
 // ---------- type matches ----------
 
-// a branch subject is lifted into its owning union before a zig switch
-IrExpr zigTypeMatchSubjectText(ctx): ZigContext scope: ZigScope -> String = [
+// the union that holds the subject type and every case type, null when none
+ZigContext zigSubjectTargetUnion(subjectId): String caseIds: List(String) -> String? = [
+  baseId = subjectId zigNormalizeTypeId
+  isUnion = (symbols unionDefs at: baseId) != null
+  isBranch = (symbols branchOwners at: baseId) != null
+  (isUnion not && isBranch not) ifTrue: [^ null]
+  candidates::mut List(String) = {}!
+  isUnion ifTrue: [candidates add: baseId]
+  candidates addAll: (symbols zigOwnersOfType: baseId)
+  mut result::String? = null
+  candidates forEach: [candidateId ->
+    (result != null) ifTrue: [] ifFalse: [
+      concrete = symbols zigConcreteBranchTypeIds: candidateId
+      mut covers = true
+      caseIds forEach: [caseId ->
+        (concrete contains: caseId) ifFalse: [covers <- false]
+        ()
+      ]
+      covers ifTrue: [result <- candidateId]
+      ()
+    ]
+  ]
+  ^ result
+]
+
+// all concrete branch ids covered by the cases of a type match
+IrMatchExpr zigAllCaseTypeIds(ctx): ZigContext -> List(String) = [
+  ids::mut List(String) = {}!
+  cases forEach: [c -> ids addAll: (c zigCaseTypeIds: ctx)]
+  ^ ids toList
+]
+
+// a branch or included union subject is lifted into the union that covers
+// every case before a zig switch
+IrExpr zigTypeMatchSubjectText(ctx): ZigContext scope: ZigScope caseIds: List(String) -> String = [
   subjectType = typeRef
-  subjectStr = this toZigValueExpr: ctx :scope
-  ownerMaybe = ctx zigUnionOwnerTypeIdFor: (subjectType typeId)
-  | ownerMaybe
-  | null => subjectStr
+  subjectId = (subjectType typeId) zigNormalizeTypeId
+  subjectStr = this toZigValueExpr: ctx scope: scope
+  targetMaybe = ctx zigSubjectTargetUnion: subjectId caseIds: caseIds
+  | targetMaybe
+  | null => [
+      ownerMaybe = ctx zigUnionOwnerTypeIdFor: subjectId
+      | ownerMaybe
+      | null => subjectStr
+      |=> [
+          ownerText = ctx zigUnionSubjectTypeCall: ownerMaybe subjectType: subjectType
+          branchName = ctx zigTypeNameFor: subjectId
+          ownerText + "{ ." + branchName + " = " + subjectStr + " }"
+        ]
+    ]
   |=> [
-      ownerText = ctx zigUnionSubjectTypeCall: ownerMaybe subjectType: subjectType
-      branchName = ctx zigTypeNameFor: (subjectType typeId)
-      ownerText + "{ ." + branchName + " = " + subjectStr + " }"
+      targetId::String = targetMaybe
+      (targetId == subjectId) ifTrue: [^ subjectStr]
+      subjectDefMaybe = ctx zigUnionDefFor: subjectId
+      | subjectDefMaybe
+      | null => [
+          ownerText = ctx zigUnionSubjectTypeCall: targetId subjectType: subjectType
+          branchName = ctx zigTypeNameFor: subjectId
+          ownerText + "{ ." + branchName + " = " + subjectStr + " }"
+        ]
+      |=> [
+          liftMaybe = ctx zigUnionValueLiftText: subjectType targetId: targetId valueStr: subjectStr scope: scope
+          ^ liftMaybe orElse: subjectStr
+        ]
     ]
 ]
 
-// all branch type ids of one match case
+// all branch type ids of one match case, expanding union type cases into
+// their concrete branches
 IrMatchCase zigCaseTypeIds(ctx): ZigContext -> List(String) = [
   assertedMaybe = assertedTypeRef
   condLocal = condition
@@ -2043,14 +2147,26 @@ IrMatchCase zigCaseTypeIds(ctx): ZigContext -> List(String) = [
         |=> TO DO: "zig backend: type match case without a type"
       ]
     |=> (assertedMaybe typeId zigNormalizeTypeId)
-  ids::mut List(String) = {firstId}!
+  rawIds::mut List(String) = {firstId}!
   additionalConditions forEach: [alt ->
     | alt
     | IrTypeRefExpr => [
-        ids add: (alt ref typeId zigNormalizeTypeId)
+        rawIds add: (alt ref typeId zigNormalizeTypeId)
         ()
       ]
     |=> []
+  ]
+  ids::mut List(String) = {}!
+  seen::mut Set(String) = #()!
+  rawIds forEach: [rawId ->
+    branchIds = ctx symbols zigConcreteBranchTypeIds: rawId
+    branchIds forEach: [bid ->
+      (seen contains: bid) ifFalse: [
+        seen add: bid
+        ids add: bid
+      ]
+      ()
+    ]
   ]
   ^ ids toList
 ]
@@ -2062,26 +2178,22 @@ IrMatchExpr zigTypeMatchNeedsElse(ctx): ZigContext -> Bool = [
   subjectTypeId = (subject typeRef typeId) zigNormalizeTypeId
   ownerMaybe = ctx zigUnionOwnerTypeIdFor: subjectTypeId
   effectiveTypeId = ownerMaybe orElse: subjectTypeId
-  unionDefMaybe = ctx zigUnionDefFor: effectiveTypeId
-  unionDef::IrUnionDef = unionDefMaybe expect: "union def is missing"
+  concreteIds = ctx symbols zigConcreteBranchTypeIds: effectiveTypeId
   covered::mut Set(String) = #()!
   cases forEach: [c ->
     caseIds::List(String) = c zigCaseTypeIds: ctx
     caseIds forEach: [t -> covered add: t]
   ]
-  branches::List(IrUnionBranch) = unionDef branches
-  isCovered = [br::IrUnionBranch ->
-    covered contains: ((br typeIdFor: (unionDef pkgId)) zigNormalizeTypeId)
-  ]
-  ^ (branches any: isCovered) not
+  hasUncovered = concreteIds any: [t -> (covered contains: t) not]
+  ^ hasUncovered
 ]
 
 // emits one case of a type match
 // label null means statement mode where the body result is a statement
+// a case with a used alias and several prongs emits one block per prong
+// because the payload types may differ
 ZigContext emitTypeMatchCase(c): IrMatchCase matchExpr: IrMatchExpr sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope label: String? -> Unit = [
   typeIds = c zigCaseTypeIds: this
-  prongNames = typeIds map: [it -> "." + (this zigTypeNameFor: it)]
-  prongLabel = prongNames joinWith: ", "
   alias = matchExpr matchAliasOrIt
   usedNames::mut Set(String) = #()!
   c body collectUsedNamesInto: usedNames
@@ -2093,6 +2205,50 @@ ZigContext emitTypeMatchCase(c): IrMatchCase matchExpr: IrMatchExpr sb: StringBu
   usesAlias = thisAlias
     ifTrue: [(usedNames contains: "this") || fieldNamesUsed]
     ifFalse: [usedNames contains: alias]
+  // several prongs can share one capture only when the payload shapes match
+  mut needsPerProng = false
+  (usesAlias && (typeIds count > 1)) ifTrue: [
+    firstShape = this zigCasePayloadShape: (typeIds first)
+    typeIds forEach: [t ->
+      ((this zigCasePayloadShape: t) == firstShape) ifFalse: [needsPerProng <- true]
+      ()
+    ]
+  ]
+  needsPerProng ifTrue: [
+    typeIds forEach: [t ->
+      single::mut List(String) = {}!
+      single add: t
+      this emitTypeMatchProngGroup: c matchExpr: matchExpr groupIds: single usesAlias: usesAlias
+        sb: sb indent: indent returnType: returnType scope: scope label: label
+      ()
+    ]
+  ] ifFalse: [
+    this emitTypeMatchProngGroup: c matchExpr: matchExpr groupIds: typeIds usesAlias: usesAlias
+      sb: sb indent: indent returnType: returnType scope: scope label: label
+  ]
+  ()
+]
+
+// the field shape of one union branch payload used to compare prongs
+ZigContext zigCasePayloadShape(typeId): String -> String = [
+  fieldsMaybe = symbols fieldTypesByName at: typeId
+  | fieldsMaybe
+  | null => this zigTypeNameFor: typeId
+  |=> [
+      parts::mut List(String) = {}!
+      fieldsMaybe forEach: [fieldName, fieldType ->
+        parts add: (fieldName + ":" + (fieldType toZigType: this))
+      ]
+      ^ (parts toList sortedBy: [it]) joinWith: ","
+    ]
+]
+
+// one prong group of a type match case with its body block
+ZigContext emitTypeMatchProngGroup(c): IrMatchCase matchExpr: IrMatchExpr groupIds: List(String) usesAlias: Bool sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope label: String? -> Unit = [
+  alias = matchExpr matchAliasOrIt
+  thisAlias = alias == "this"
+  prongNames = groupIds map: [it -> "." + (this zigTypeNameFor: it)]
+  prongLabel = prongNames joinWith: ", "
   caseScope = scope copy
   mut prongLine = prongLabel + " => "
   usesAlias ifTrue: [
@@ -2115,7 +2271,7 @@ ZigContext emitTypeMatchCase(c): IrMatchCase matchExpr: IrMatchExpr sb: StringBu
   c body blockToZigStatements: this scope: caseScope sb: sb indent: (indent + 1) returnType: returnType
   resultMaybe = c body result
   | resultMaybe
-  | null => []
+  | null => ()
   |=> [
       r = resultMaybe
       labelLocal = label
@@ -2133,13 +2289,14 @@ ZigContext emitTypeMatchCase(c): IrMatchCase matchExpr: IrMatchExpr sb: StringBu
         ]
     ]
   sb appendIndent: indent line: "},"
+  ()
 ]
 
 ZigContext emitTypeMatchStatement(matchExpr): IrMatchExpr sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope -> Unit = [
   (matchExpr kind == IrMatchKind.ByType) ifFalse: [
     TO DO: "zig backend supports only boolean and type matches as statements"
   ]
-  subjectStr = matchExpr subject zigTypeMatchSubjectText: this :scope
+  subjectStr = matchExpr subject zigTypeMatchSubjectText: this :scope caseIds: (matchExpr zigAllCaseTypeIds: this)
   sb appendIndent: indent line: ("switch (" + subjectStr + ") {")
   matchExpr cases forEach: [c ->
     this emitTypeMatchCase: c matchExpr: matchExpr sb: sb indent: (indent + 1) returnType: returnType scope: scope label: null
@@ -2173,7 +2330,7 @@ IrMatchExpr matchToZigValueExpr(ctx): ZigContext scope: ZigScope retType: IrType
     | IrMatchKind.ByType => [
               label = "__niva_match" uniqueName: scope locals
         innerScope = scope copy
-        subjectStr = subject zigTypeMatchSubjectText: ctx scope: innerScope
+        subjectStr = subject zigTypeMatchSubjectText: ctx scope: innerScope caseIds: (this zigAllCaseTypeIds: ctx)
         sb = StringBuilder new
         sb appendIndent: 1 line: ("switch (" + subjectStr + ") {")
         cases forEach: [c ->
@@ -2848,7 +3005,7 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
           ]
         | IrNewExpr => [
             lit = valueExpr newExprToZigValue: ctx :scope
-            wrapMaybe = valueExpr zigUnionWrapString: ctx targetType: typeRef valueStr: lit
+            wrapMaybe = valueExpr zigUnionWrapString: ctx scope: scope targetType: typeRef valueStr: lit
             litStr = wrapMaybe orElse: lit
             emitStateOrLocalDecl rhs: ("core.newPtr(" + (concreteRef toZigType: ctx) + ", " + litStr + ")") declType: cellType
           ]
@@ -2944,7 +3101,7 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
           ]
         | IrNewExpr => [
             lit = valueExpr newExprToZigValue: ctx :scope
-            wrapMaybe = valueExpr zigUnionWrapString: ctx targetType: localType valueStr: lit
+            wrapMaybe = valueExpr zigUnionWrapString: ctx scope: scope targetType: localType valueStr: lit
             litStr = wrapMaybe orElse: lit
             sb appendIndent: indent line:
               (targetName + " = core.newPtr(" + (localType toZigType: ctx) + ", " + litStr + ");")
@@ -2987,8 +3144,10 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
         ]
       |=> [
           recvIsPtr = receiver isZigPointerValue: ctx :scope
+          recvValueStr = receiver toZigValueExpr: ctx :scope
+          liftMaybe = receiver zigUnionWrapString: ctx scope: scope targetType: recvType valueStr: recvValueStr
           recvStr = recvIsPtr ifTrue: [receiver toZigExpr: ctx :scope] ifFalse: [
-            "&(" + (receiver toZigValueExpr: ctx :scope) + ")"
+            "&(" + (liftMaybe orElse: recvValueStr) + ")"
           ]
           valueStr = value zigCoercedValueTo: ctx :scope targetType: fieldType
           unionName = ctx zigGenericTypeCallFor: recvType
@@ -3161,15 +3320,22 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
       (returnType errors isNotEmpty) ifFalse: [
         TO DO: "zig backend: throw outside an error function"
       ]
+      throwExpr = errExpr
+      (returnType isZigGenericError) ifTrue: [
+          // generic errors travel as a message pointer so the throw is a string
+          errValue = | throwExpr
+            | IrTypeRefExpr => "\"" + ((throwExpr ref typeId zigNormalizeTypeId)) + "\""
+            |=> throwExpr toZigValueExpr: ctx :scope
+          sb appendIndent: indent line: (returnType zigErrorReturn: errValue :ctx)
+        ] ifFalse: [
       domainId = returnType zigErrorTypeId: ctx
       domainName = ctx zigTypeNameFor: domainId
-      throwExpr = errExpr
       sourceId = (throwExpr typeRef typeId) zigNormalizeTypeId
       errValue = | throwExpr
         | IrTypeRefExpr => [
             typeId = throwExpr ref typeId zigNormalizeTypeId
             (typeId == "core_Error") ifTrue: [
-              TO DO: "zig backend does not support generic error throws yet"
+              TO DO: "zig backend does not support generic error throws in domain functions"
             ] ifFalse: [
               branchValue = (ctx zigTypeNameFor: (throwExpr ref typeId)) + "{}"
               (typeId == domainId) ifTrue: [branchValue] ifFalse: [
@@ -3187,6 +3353,7 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
           ]
       errPtr = "core.newPtr(" + domainName + ", " + errValue + ")"
       sb appendIndent: indent line: (returnType zigErrorReturn: errPtr :ctx)
+        ]
     ]
 ]
 
