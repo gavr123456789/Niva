@@ -60,6 +60,7 @@ type ZigScope
 assignedNames: mut Set(String)
     localTypes: mut Map(String, IrTypeRef)
   narrowedNames: mut Map(String, String)
+ narrowedTypes: mut Map(String, IrTypeRef)
  unitReturnValue: Bool
         atEntry: Bool
 receiverTypeRefHolder: mut List(IrTypeRef)
@@ -70,7 +71,7 @@ receiverTypeRefHolder: mut List(IrTypeRef)
 
 constructor ZigScope new -> ZigScope = [
   ^ ZigScope locals: #()! pointerLocals: #()! mutLocals: #()! implicitFields: #()!
-    assignedNames: #()! localTypes: #{}! narrowedNames: #{}!
+    assignedNames: #()! localTypes: #{}! narrowedNames: #{}! narrowedTypes: #{}!
     unitReturnValue: false atEntry: false receiverTypeRefHolder: {}!
     returnTypeHolder: {}! lambdaRetLabels: {}! lambdaRetTypes: #{}!
     capturedPtrs: #{}!
@@ -84,6 +85,7 @@ ZigScope copy -> ZigScope = [
   newAssignedNames::mut Set(String) = #()!
   newLocalTypes::mut Map(String, IrTypeRef) = #{}!
   newNarrowedNames::mut Map(String, String) = #{}!
+  newNarrowedTypes::mut Map(String, IrTypeRef) = #{}!
   newReceiverTypeRefHolder::mut List(IrTypeRef) = {}!
   newReceiverTypeRefHolder addAll: receiverTypeRefHolder
   newReturnTypeHolder::mut List(IrTypeRef) = {}!
@@ -101,9 +103,10 @@ ZigScope copy -> ZigScope = [
   newAssignedNames addAll: assignedNames
   localTypes forEach: [k, v -> newLocalTypes at: k put: v]
   narrowedNames forEach: [k, v -> newNarrowedNames at: k put: v]
+  narrowedTypes forEach: [k, v -> newNarrowedTypes at: k put: v]
   ^ ZigScope locals: newLocals pointerLocals: newPointers mutLocals: newMutLocals
     implicitFields: newImplicitFields assignedNames: newAssignedNames localTypes: newLocalTypes
-    narrowedNames: newNarrowedNames unitReturnValue: unitReturnValue
+    narrowedNames: newNarrowedNames narrowedTypes: newNarrowedTypes unitReturnValue: unitReturnValue
     atEntry: atEntry
     receiverTypeRefHolder: newReceiverTypeRefHolder
     returnTypeHolder: newReturnTypeHolder

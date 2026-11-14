@@ -1947,8 +1947,8 @@ Test zigNestedUnionFieldThroughLevels = [
   """ containsAll: {
     "__lift: {"
     "const __liftVal = s;"
-    ".niva_main_Circle => |__liftP| break :__lift niva_main_ColoredShape{ .niva_main_Circle = __liftP };"
-    ".niva_main_Rect => |__liftP| break :__lift niva_main_ColoredShape{ .niva_main_Rect = __liftP };"
+    ".niva_main_Circle => |__liftP| { break :__lift niva_main_ColoredShape{ .niva_main_Circle = __liftP }; },"
+    ".niva_main_Rect => |__liftP| { break :__lift niva_main_ColoredShape{ .niva_main_Rect = __liftP }; },"
     "fn niva_main_ColoredShape__get__color(self: niva_main_ColoredShape) []const u8 {"
     ".niva_main_Circle => |p| p.color,"
     ".niva_main_Solid => |p| p.color,"

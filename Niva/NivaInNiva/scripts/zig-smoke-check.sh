@@ -1328,6 +1328,129 @@ Unit main -> Unit = [
 () main
 EOF
 
+cat > "$tmp_dir/expected.nestedUnion" <<'EOF'
+circle
+red
+10
+rect
+blue
+solid
+grey
+is circle
+EOF
+check_case nestedUnion "$tmp_dir/expected.nestedUnion" <<'PROGEOF'
+union Shape color: String =
+| Circle radius: Int
+| Rect width: Int height: Int
+
+union ColoredShape color: String =
+| Solid
+| ^Shape
+
+ColoredShape kind -> String =
+| this
+| Circle => "circle"
+| Rect => "rect"
+| Solid => "solid"
+
+Shape area -> Int =
+| this
+| Circle => radius
+| Rect => width * height
+
+Unit main -> Unit = [
+  a::ColoredShape = Circle color: "red" radius: 3
+  (a kind) echo
+  (a color) echo
+  s::Shape = Rect color: "blue" width: 2 height: 5
+  (s area) echo
+  c::ColoredShape = s
+  (c kind) echo
+  (c color) echo
+  b::ColoredShape = Solid color: "grey"
+  (b kind) echo
+  (b color) echo
+  k = | a
+     | Circle => "is circle"
+     | Rect => "is rect"
+     | Solid => "is solid"
+  k echo
+  ()
+]
+
+() main
+PROGEOF
+
+cat > "$tmp_dir/expected.ctorCall" <<'EOF'
+0
+6
+7
+0
+EOF
+check_case ctorCall "$tmp_dir/expected.ctorCall" <<'PROGEOF'
+type Point x: Int y: Int
+
+constructor Point zero -> Point = [
+  ^ Point x: 0 y: 0
+]
+
+constructor Point shifted(base): Int -> Point = [
+  ^ Point x: base + 1 y: 2
+]
+
+type Counter base: Int value: mut Int
+
+constructor Counter make(base): Int -> Counter = [
+  ^ Counter base: base value: 0
+]
+
+Unit main -> Unit = [
+  p = Point zero
+  (p x) echo
+  q = Point shifted: 5
+  (q x) echo
+  c = Counter make: 7
+  (c base) echo
+  (c value) echo
+  ()
+]
+
+() main
+PROGEOF
+
+cat > "$tmp_dir/expected.generrThrow" <<'EOF'
+core_Error
+0
+stopped
+1
+EOF
+check_case generrThrow "$tmp_dir/expected.generrThrow" <<'PROGEOF'
+Unit risky -> Int! = [
+  Error throw
+  ^ 1
+]
+
+Unit stop -> Unit! = [
+  Error throw
+]
+
+Unit main -> Unit = [
+  v = | () risky
+       | Error => [it toString echo
+                   0]
+       |=> [999]
+  v echo
+  w = | () stop
+       | Error => ["stopped" echo
+                   1]
+       |=> [2 echo]
+  w echo
+  ()
+]
+
+() main
+PROGEOF
+
 if [ "$failures" -ne 0 ]; then
   printf '%s\n' "$failures smoke cases failed"
   exit 1
