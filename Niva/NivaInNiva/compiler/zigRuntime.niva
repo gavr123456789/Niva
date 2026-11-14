@@ -913,4 +913,35 @@ constructor ZigRuntimeSources coreSource -> String = """
   pub fn bind_fs_exists(path: []const u8) bool {
       if (std.Io.Dir.cwd().access(app_io, path, .{})) |_| return true else |_| return false;
   }
+
+  // read a file as an error union so bind results can map host failures
+  pub fn bind_fs_readFileSafe(path: []const u8) anyerror![]const u8 {
+      return std.Io.Dir.cwd().readFileAlloc(app_io, path, alloc, .limited(1 << 26));
+  }
+
+  // sha256 digest as lowercase hex in gc memory
+  pub fn bind_hash_sha256(text: []const u8) []const u8 {
+      var digest: [32]u8 = undefined;
+      std.crypto.hash.sha2.Sha256.hash(text, &digest, .{});
+      const hex = allocAtomic.alloc(u8, 64) catch @panic("out of memory");
+      const digits = "0123456789abcdef";
+      for (digest, 0..) |byte, i| {
+          hex[i * 2] = digits[byte >> 4];
+          hex[(i * 2) + 1] = digits[byte & 15];
+      }
+      return hex;
+  }
+
+  // run a child process and return its exit code
+  // signals map to 128 plus the signal number like shell conventions
+  pub fn bind_process_run(cmd: []const []const u8) anyerror!i64 {
+      if (cmd.len == 0) return error.EmptyCommand;
+      const result = std.process.run(alloc, app_io, .{ .argv = cmd }) catch |e| return e;
+      return switch (result.term) {
+          .exited => |code| @as(i64, code),
+          .signal => |sig| @as(i64, 128) + @as(i64, @intFromEnum(sig)),
+          .stopped => |sig| @as(i64, 128) + @as(i64, @intFromEnum(sig)),
+          .unknown => error.UnknownTerm,
+      };
+  }
 """

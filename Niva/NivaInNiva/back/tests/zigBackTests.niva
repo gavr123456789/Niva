@@ -1603,6 +1603,7 @@ constructor Assert nivaZigFiles: Map(String, String) containsAll: List(String) c
   result = ResolverHelper resolve: nivaZigFiles entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
   zig = ZigBackend fullFromIrModule: (result toIrModuleForZig)
+  zig echo
   zig assertZigContents: containsAll excludes: containsNone
 ]
 
@@ -1721,4 +1722,129 @@ Test zigBindEmitNeedsNoRuntimeHelper = [
       Bind imports: #("std") emit: "std.Io.Dir.cwd().writeFile(core.app_io, .{ .sub_path = $0, .data = $1 }) catch @panic(\"write failed\")"
     """
   } containsAll: {"std.Io.Dir.cwd().writeFile(core.app_io, .{ .sub_path = \"a.txt\", .data = \"hi\" }) catch @panic(\"write failed\")"}
+]
+Test zigBindByNameErrorResult = [
+  Assert nivaZigFiles: #{
+    "main" """
+    r = | (Files readRaw: "in.txt")
+         | ReadError => [it message echo
+                         0]
+         |=> [1]
+    r echo
+    """
+    "binds.bind" """
+    errordomain FsError =
+| ReadError message: String
+
+    type Files
+
+    constructor Files readRaw(path): String -> String!{ReadError} = Bind pkg: "fs" name: "readFileSafe"
+    """
+  } containsAll: {
+    "core.bind_fs_readFileSafe(\"in.txt\") catch |__bindErr| break :__nivaBind"
+    ".err = niva_binds_FsError{ .niva_binds_ReadError = niva_binds_ReadError{ .message = @errorName(__bindErr) } }"
+    ".err = null"
+  }
+]
+
+// unit bind with errors maps failures to an error pointer and success to null
+Test zigBindByNameUnitErrorResult = [
+  Assert nivaZigFiles: #{
+    "main" """
+    r = | (Files dropRaw: "in.txt")
+         | ReadError => [0]
+         |=> [1]
+    r echo
+    """
+    "binds.bind" """
+    errordomain FsError =
+| ReadError message: String
+
+    type Files
+
+    constructor Files dropRaw(path): Unit -> Unit!{ReadError} = Bind pkg: "fs" name: "readFileSafe"
+    """
+  } containsAll: {
+    "core.bind_fs_readFileSafe(\"in.txt\") catch |__bindErr| break :__nivaBind"
+    "@as(?*niva_binds_FsError, core.newPtr("
+    "@as(?*niva_binds_FsError, null)"
+  }
+]
+
+// generic error binds carry the zig error name as the message
+Test zigBindByNameGenericErrorResult = [
+  Assert nivaZigFiles: #{
+    "main" """
+    r = | (Files readRaw: "in.txt")
+         | Error => [0]
+         |=> [1]
+    r echo
+    """
+    "binds.bind" """
+    type Files
+
+    constructor Files readRaw(path): String! = Bind pkg: "fs" name: "readFileSafe"
+    """
+  } containsAll: {
+    "core.bind_fs_readFileSafe(\"in.txt\") catch |__bindErr| break :__nivaBind"
+    ".err = @errorName(__bindErr) }"
+    ".value = __bindRes, .err = null }"
+  }
+]
+
+// asString is a no op because zig helpers already return strings
+Test zigBindByNameAsString = [
+  Assert nivaZigFiles: #{
+    "main" """
+    text = (Files readRaw: "in.txt") try
+    text echo
+    """
+    "binds.bind" """
+    type Files
+
+    constructor Files readRaw(path): String -> String = Bind pkg: "fs" name: "readFileSafe" asString: true
+    """
+  } containsAll: {"core.bind_fs_readFileSafe(\"in.txt\")"} containsNone: {"asString"}
+]
+
+// asExitCode wraps the template error union into the exit code result struct
+Test zigBindEmitExitCode = [
+  Assert nivaZigFiles: #{
+    "main" """
+    code = | (ProcessRunner run: {"echo"})
+            | RunError => [1]
+            |=> [it]
+    code echo
+    """
+    "process.bind" """
+    errordomain ProcessError =
+| RunError message: String
+
+    type ProcessRunner
+
+    constructor ProcessRunner run(command): List(String) -> Int!{ProcessError} =
+      Bind imports: #("std") asExitCode: true emit: "core.bind_process_run($0.items)"
+    """
+  } containsAll: {
+    "core.bind_process_run("
+    ".items) catch |__bindErr| break :__nivaBind"
+    ".value = __bindRes, .err = null"
+    ".err = core.newPtr(ProcessError, ProcessError{ .RunError = RunError{ .message = @errorName(__bindErr) } })"
+  }
+]
+
+// asExitCode without errors casts the template result to int
+Test zigBindEmitExitCodeNoErrors = [
+  Assert nivaZigFiles: #{
+    "main" """
+    code = ProcessRunner run: {"echo"}
+    code echo
+    """
+    "process.bind" """
+    type ProcessRunner
+
+    constructor ProcessRunner run(command): List(String) -> Int =
+      Bind imports: #("std") asExitCode: true emit: "core.bind_process_run($0.items)"
+    """
+  } containsAll: {"@intCast(core.bind_process_run("}
 ]

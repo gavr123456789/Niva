@@ -1043,6 +1043,10 @@ IrCall callToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
 IrCall bindCallToZigExpr(bindPlan): IrBind ctx: ZigContext scope: ZigScope -> String = [
   supportError = bindPlan zigBindSupportError
   (supportError isEmpty) ifFalse: [TO DO: supportError]
+  declaredMaybe = bindPlan declaredTypeRef
+  declaredType::IrTypeRef = | declaredMaybe
+    | null => this typeRef
+    |=> declaredMaybe
   | bindPlan
   | IrBindEmit => [
       // zig templates use std and core directly so imports stay unused
@@ -1050,7 +1054,9 @@ IrCall bindCallToZigExpr(bindPlan): IrBind ctx: ZigContext scope: ZigScope -> St
         paramType = paramTypes at: i
         it toZigArgExpr: ctx :scope paramType: paramType
       ]
-      ^ bindPlan template bindApply0: emitArgVals
+      callText = bindPlan template bindApply0: emitArgVals
+      ^ this zigBindResultText: callText declaredType: declaredType :ctx :scope
+          asExitCode: bindPlan asExitCode
     ]
   | IrBindByName => [
       // by name binds map to a host helper in the zig runtime
@@ -1062,8 +1068,44 @@ IrCall bindCallToZigExpr(bindPlan): IrBind ctx: ZigContext scope: ZigScope -> St
         paramType = paramTypes at: (i + firstParam)
         it toZigArgExpr: ctx :scope paramType: paramType
       ], zigJoinArgs
-      ^ "core." + bindFn + "(" + bindArgStrs + ")"
+      callText = "core." + bindFn + "(" + bindArgStrs + ")"
+      // asString is a no op because zig runtime helpers already return strings
+      ^ this zigBindResultText: callText declaredType: declaredType :ctx :scope asExitCode: false
     ]
+]
+
+// wrap a bind call so host failures map to the first declared error branch
+// the host helper or template must return a zig error union when errors
+// are declared and a plain i64 for asExitCode without errors
+IrCall zigBindResultText(callText): String declaredType: IrTypeRef ctx: ZigContext
+  scope: ZigScope asExitCode: Bool -> String = [
+  hasErrors = declaredType errors isNotEmpty
+  hasErrors ifFalse: [
+    asExitCode ifTrue: [^ "@intCast(" + callText + ")"]
+    ^ callText
+  ]
+  resultType = declaredType toZigResultType: ctx
+  isGeneric = declaredType isZigGenericError
+  isUnit = declaredType isZigUnitType
+  label = "__nivaBind" uniqueName: scope locals
+  resName = "__bindRes" uniqueName: scope locals
+  errName = "__bindErr" uniqueName: scope locals
+  errValue = isGeneric
+    ifTrue: ["@errorName(" + errName + ")"]
+    ifFalse: [ctx zigHostFailureValue: (declaredType errors first) errName: errName]
+  failText = isUnit
+    ifTrue: ["@as(" + resultType + ", " + errValue + ")"]
+    ifFalse: ["@as(" + resultType + ", .{ .value = undefined, .err = " + errValue + " })"]
+  okText = isUnit
+    ifTrue: ["@as(" + resultType + ", null)"]
+    ifFalse: ["@as(" + resultType + ", .{ .value = " + resName + ", .err = null })"]
+  sb = StringBuilder new
+  sb appendLine: (label + ": {")
+  sb appendIndent: 1 line: ("const " + resName + " = " + callText + " catch |" + errName +
+    "| break :" + label + " " + failText + ";")
+  sb appendIndent: 1 line: ("break :" + label + " " + okText + ";")
+  sb appendLine: "}"
+  ^ sb toString
 ]
 
 IrCall isZigTryCall -> Bool = [

@@ -1,0 +1,4 @@
+type Sha256
+
+constructor Sha256 digest(text): String -> String =
+  Bind pkg: "hash" name: "sha256"

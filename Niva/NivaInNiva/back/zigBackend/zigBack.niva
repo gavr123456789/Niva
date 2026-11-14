@@ -249,6 +249,38 @@ ZigContext zigUnionOwnerTypeIdFor(typeId): String -> String? = [
   ^ symbols branchOwners at: (typeId zigNormalizeTypeId)
 ]
 
+// a host failure value for one error branch
+// string fields get the zig error name and other fields stay undefined
+ZigContext zigHostFailureValue(errorRef): IrTypeRef errName: String -> String = [
+  branchId = (errorRef typeId) zigNormalizeTypeId
+  domainId = this zigErrorDomainTypeId: branchId
+  branchName = this zigTypeNameFor: branchId
+  defMaybe = this zigUnionDefFor: domainId
+  def::IrUnionDef = | defMaybe
+    | null => TO DO: "zig backend: bind error domain not found for " + branchId
+    |=> defMaybe
+  branchMaybe = def branches find: [((it typeIdFor: (def pkgId)) zigNormalizeTypeId) == branchId]
+  branch::IrUnionBranch = | branchMaybe
+    | null => TO DO: "zig backend: bind error branch not found for " + branchId
+    |=> branchMaybe
+  parts::mut List(String) = {}!
+  branch fields forEach: [f ->
+    fieldBase = (f typeRef typeId) zigNormalizeTypeId
+    valueText = | fieldBase
+      | "core_String" => "@errorName(" + errName + ")"
+      | "core_Int" | "core_Long" | "core_Int64" => "0"
+      | "core_Double" | "core_Float" => "0.0"
+      | "core_Bool" => "false"
+      | "core_Unit" => "{}"
+      |=> "undefined"
+    parts add: ("." + ((f name) toSafeZigIdent) + " = " + valueText)
+    ()
+  ]
+  branchValue = branchName + "{ " + (parts joinWith: ", ") + " }"
+  (domainId == branchId) ifTrue: [^ branchValue]
+  ^ (this zigTypeNameFor: domainId) + "{ ." + branchName + " = " + branchValue + " }"
+]
+
 // error branches are stored in ir error lists so find their domain union
 ZigContext zigErrorDomainTypeId(typeId): String -> String = [
   baseId = typeId zigNormalizeTypeId
@@ -950,23 +982,24 @@ String zigBindCoreNameFor(name): String -> String =
 
 // empty text when the backend can emit this bind and an error text when not
 IrBind zigBindSupportError -> String = [
-  declaredMaybe = declaredTypeRef
-  hasErrors = | declaredMaybe
-    | null => false
-    |=> declaredMaybe errors isNotEmpty
   | this
   | IrBindEmit => [
-      asExitCode ifTrue: [^ "zig backend does not support asExitCode on bind emit templates yet"]
-      hasErrors ifTrue: [
-        ^ "zig backend does not support error results on bind emit templates yet"
-      ]
+      asExitCode ifTrue: [
+          declaredMaybe = declaredTypeRef
+          | declaredMaybe
+          | null => ^ "zig backend asExitCode needs a declared result type"
+          |=> [
+              isInt = (declaredMaybe typeId zigNormalizeTypeId) == "core_Int"
+              isInt ifFalse: [^ "zig backend asExitCode needs an Int result type"]
+              ^ ""
+            ]
+        ]
+      // error results wrap the template in a catch so failures map to the
+      // first declared error branch
       ^ ""
     ]
   | IrBindByName => [
-      asString ifTrue: [^ "zig backend does not support asString on bind calls yet"]
-      hasErrors ifTrue: [
-        ^ "zig backend does not support error results on bind calls yet"
-      ]
+      // asString is a no op because zig runtime helpers already return strings
       bindFn = pkg zigBindCoreNameFor: name
       supported = (ZigRuntimeSources coreSource) contains: ("pub fn " + bindFn + "(")
       supported ifTrue: [^ ""]
