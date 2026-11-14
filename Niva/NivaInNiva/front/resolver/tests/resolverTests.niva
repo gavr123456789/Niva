@@ -217,6 +217,25 @@ Test bindFileTopLevelExpressionIsRecorded = [
   errors first msg contains: "no top level expressions", assertTrue
 ]
 
+Test duplicateTypeInAnotherPackageIsRecorded = [
+  fileMain = "type Person name: String"
+  bindFile = "type Person"
+
+  result = ResolverHelper resolve: #{"main" fileMain "other.bind" bindFile} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  Assert that: (errors first msg) equals: "type Person is already declared in package other"
+]
+
+Test duplicateTypeInSamePackageIsRecorded = [
+  source = "type Person name: String\ntype Person age: Int"
+
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  Assert that: (errors first msg) equals: "type Person is already declared"
+]
+
 Test tryRethrowsIntoEnclosingFunctionAndUnwrapsVariable = [
   fileMain = """
     Int sas -> Int! = [
