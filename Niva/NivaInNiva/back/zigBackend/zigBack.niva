@@ -33,6 +33,12 @@ type ZigFnSignature
   params: String
   ret: String
 
+// one concrete branch of a union after expanding included unions
+type ZigBranchEntry
+  branch: IrUnionBranch
+  ownerDef: IrUnionDef
+  typeId: String
+
 // one outer value a lambda captures from its defining scope
 // readExpr is the text that replaces reads of the captured name
 // hasSlot marks captures that hold the address of the outer storage slot
@@ -54,6 +60,7 @@ type ZigScope
 assignedNames: mut Set(String)
     localTypes: mut Map(String, IrTypeRef)
   narrowedNames: mut Map(String, String)
+ narrowedTypes: mut Map(String, IrTypeRef)
  unitReturnValue: Bool
         atEntry: Bool
 receiverTypeRefHolder: mut List(IrTypeRef)
@@ -64,7 +71,7 @@ receiverTypeRefHolder: mut List(IrTypeRef)
 
 constructor ZigScope new -> ZigScope = [
   ^ ZigScope locals: #()! pointerLocals: #()! mutLocals: #()! implicitFields: #()!
-    assignedNames: #()! localTypes: #{}! narrowedNames: #{}!
+    assignedNames: #()! localTypes: #{}! narrowedNames: #{}! narrowedTypes: #{}!
     unitReturnValue: false atEntry: false receiverTypeRefHolder: {}!
     returnTypeHolder: {}! lambdaRetLabels: {}! lambdaRetTypes: #{}!
     capturedPtrs: #{}!
@@ -78,6 +85,7 @@ ZigScope copy -> ZigScope = [
   newAssignedNames::mut Set(String) = #()!
   newLocalTypes::mut Map(String, IrTypeRef) = #{}!
   newNarrowedNames::mut Map(String, String) = #{}!
+  newNarrowedTypes::mut Map(String, IrTypeRef) = #{}!
   newReceiverTypeRefHolder::mut List(IrTypeRef) = {}!
   newReceiverTypeRefHolder addAll: receiverTypeRefHolder
   newReturnTypeHolder::mut List(IrTypeRef) = {}!
@@ -95,9 +103,10 @@ ZigScope copy -> ZigScope = [
   newAssignedNames addAll: assignedNames
   localTypes forEach: [k, v -> newLocalTypes at: k put: v]
   narrowedNames forEach: [k, v -> newNarrowedNames at: k put: v]
+  narrowedTypes forEach: [k, v -> newNarrowedTypes at: k put: v]
   ^ ZigScope locals: newLocals pointerLocals: newPointers mutLocals: newMutLocals
     implicitFields: newImplicitFields assignedNames: newAssignedNames localTypes: newLocalTypes
-    narrowedNames: newNarrowedNames unitReturnValue: unitReturnValue
+    narrowedNames: newNarrowedNames narrowedTypes: newNarrowedTypes unitReturnValue: unitReturnValue
     atEntry: atEntry
     receiverTypeRefHolder: newReceiverTypeRefHolder
     returnTypeHolder: newReturnTypeHolder
@@ -291,6 +300,88 @@ ZigContext zigHostFailureValue(errorRef): IrTypeRef errName: String -> String = 
   ^ (this zigTypeNameFor: domainId) + "{ ." + branchName + " = " + branchValue + " }"
 ]
 
+// concrete branch type ids of a union, expanding included unions
+ZigSymbolTable zigConcreteBranchTypeIds(typeId): String -> List(String) = [
+  baseId = typeId zigNormalizeTypeId
+  unionDefMaybe = unionDefs at: baseId
+  | unionDefMaybe
+  | null => {baseId}
+  |=> [
+      ids::mut List(String) = {}!
+      seen::mut Set(String) = #()!
+      addToIds = [id::String ->
+        (seen contains: id) ifFalse: [seen add: id
+         ids add: id]
+        ()
+      ]
+      unionDefMaybe branches forEach: [br ->
+        branchTypeId = (br typeIdFor: (unionDefMaybe pkgId)) zigNormalizeTypeId
+        br isInclude
+          ifTrue: [(this zigConcreteBranchTypeIds: branchTypeId) forEach: [inner -> addToIds id: inner]]
+          ifFalse: [addToIds id: branchTypeId]
+        ()
+      ]
+      ^ ids toList
+    ]
+]
+
+// true when the union holds the type as a concrete branch through includes
+ZigSymbolTable zigUnionContainsBranch(unionId): String branchTypeId(branch): String -> Bool = [
+  unionIdLocal = unionId zigNormalizeTypeId
+  branchId = branch zigNormalizeTypeId
+  (unionIdLocal == branchId) ifTrue: [^ false]
+  unionDefMaybe = unionDefs at: unionIdLocal
+  | unionDefMaybe
+  | null => ^ false
+  |=> [
+      mut found = false
+      unionDefMaybe branches forEach: [br ->
+        found ifTrue: [] ifFalse: [
+          branchTypeId = (br typeIdFor: (unionDefMaybe pkgId)) zigNormalizeTypeId
+          br isInclude
+            ifTrue: [
+              (branchTypeId == branchId) ifTrue: [found <- true] ifFalse: [
+                (this zigUnionContainsBranch: branchTypeId branchTypeId: branchId) ifTrue: [found <- true]
+              ]
+            ]
+            ifFalse: [(branchTypeId == branchId) ifTrue: [found <- true]]
+          ()
+        ]
+        ()
+      ]
+      ^ found
+    ]
+]
+
+// every union that holds this type as a branch or an included union
+ZigSymbolTable zigOwnersOfType(typeId): String -> List(String) = [
+  baseId = typeId zigNormalizeTypeId
+  owners::mut List(String) = {}!
+  seen::mut Set(String) = #()!
+  unionDefs forEach: [defId, def ->
+    def branches forEach: [br ->
+      brTypeId = (br typeIdFor: (def pkgId)) zigNormalizeTypeId
+      mut holds = false
+      br isInclude
+        ifTrue: [
+          (brTypeId == baseId) ifTrue: [holds <- true] ifFalse: [
+            (this zigUnionContainsBranch: brTypeId branchTypeId: baseId) ifTrue: [holds <- true]
+          ]
+        ]
+        ifFalse: [(brTypeId == baseId) ifTrue: [holds <- true]]
+      holds ifTrue: [
+        (seen contains: defId) ifFalse: [
+          seen add: defId
+          owners add: defId
+        ]
+        ()
+      ]
+      ()
+    ]
+  ]
+  ^ owners toList
+]
+
 // error branches are stored in ir error lists so find their domain union
 ZigContext zigErrorDomainTypeId(typeId): String -> String = [
   baseId = typeId zigNormalizeTypeId
@@ -393,8 +484,9 @@ ZigContext emitZigUnionFieldAccess(def): IrUnionDef field: IrField sb: StringBui
   setterName = baseName + "__set__" + fieldName
   sb appendLine: ("fn " + getterName + "(" + paramDecl + "self: " + selfType + ") " + fieldType + " {")
   sb appendIndent: 1 line: "return switch (self) {"
-  def branches forEach: [br ->
-    branchName = this zigTypeNameFor: (br typeIdFor: (def pkgId))
+  entries = this zigFlattenedBranches: def
+  entries forEach: [entry ->
+    branchName = this zigTypeNameFor: (entry typeId)
     sb appendIndent: 2 line: ("." + branchName + " => |p| p." + fieldName + ",")
   ]
   sb appendIndent: 1 line: "};"
@@ -402,8 +494,8 @@ ZigContext emitZigUnionFieldAccess(def): IrUnionDef field: IrField sb: StringBui
   sb appendLine: ""
   sb appendLine: ("fn " + setterName + "(" + paramDecl + "self: *" + selfType + ", value: " + setterValueType + ") void {")
   sb appendIndent: 1 line: "switch ((self).*) {"
-  def branches forEach: [br ->
-    branchName = this zigTypeNameFor: (br typeIdFor: (def pkgId))
+  entries forEach: [entry ->
+    branchName = this zigTypeNameFor: (entry typeId)
     // the capture must be a pointer so the write reaches the stored payload
     sb appendIndent: 2 line: ("." + branchName + " => |*p| p." + storeExpr + ",")
   ]
@@ -412,6 +504,37 @@ ZigContext emitZigUnionFieldAccess(def): IrUnionDef field: IrField sb: StringBui
   sb appendLine: ""
   (params isNotEmpty) ifTrue: [this popZigTypeParams]
   ()
+]
+
+// concrete branch entries of a union with included unions expanded
+ZigContext collectZigFlattenedBranches(def): IrUnionDef into: mut List(ZigBranchEntry) seen: mut Set(String) -> Unit = [
+  def branches forEach: [br ->
+    br isInclude
+      ifTrue: [
+        innerTypeId = (br typeIdFor: (def pkgId)) zigNormalizeTypeId
+        innerMaybe = symbols unionDefs at: innerTypeId
+        | innerMaybe
+        | null => ()
+        |=> this collectZigFlattenedBranches: innerMaybe into: into seen: seen
+      ]
+      ifFalse: [
+        branchTypeId = (br typeIdFor: (def pkgId)) zigNormalizeTypeId
+        (seen contains: branchTypeId) ifFalse: [
+          seen add: branchTypeId
+          into add: (ZigBranchEntry branch: br ownerDef: def typeId: branchTypeId)
+        ]
+        ()
+      ]
+    ()
+  ]
+  ()
+]
+
+ZigContext zigFlattenedBranches(def): IrUnionDef -> List(ZigBranchEntry) = [
+  entries::mut List(ZigBranchEntry) = {}!
+  seen::mut Set(String) = #()!
+  this collectZigFlattenedBranches: def into: entries seen: seen
+  ^ entries toList
 ]
 
 // one generic parameter name used by a type reference
@@ -617,7 +740,7 @@ constructor ZigBackend [
   on emitUnionDef(def): IrUnionDef ctx: ZigContext sb: StringBuilder -> Unit = [
     unionParams = def zigUnionTypeParams
     def branches forEach: [br ->
-      (br isInclude) ifTrue: [TO DO: "zig backend does not support nested unions yet"]
+      (br isInclude) ifFalse: [
       branchTypeId = br typeIdFor: (def pkgId)
       branchName = ctx zigTypeNameFor: branchTypeId
       branchFields::List(IrField) = def commonFields + br fields
@@ -648,6 +771,8 @@ constructor ZigBackend [
         sb appendLine: "};"
         sb appendLine: ""
       ]
+      ]
+      ()
     ]
     name = ctx zigTypeNameFor: def id
     (unionParams isNotEmpty) ifTrue: [
@@ -660,16 +785,13 @@ constructor ZigBackend [
       sb appendLine: ("const " + name + " = union(enum) {")
       ()
     ]
-    def branches forEach: [br ->
-      (br isInclude) ifTrue: []
-      ifFalse: [
-        branchTypeId = br typeIdFor: (def pkgId)
-        branchName = ctx zigTypeNameFor: branchTypeId
-        branchFields::List(IrField) = def commonFields + br fields
-        branchParams = branchFields zigTypeParamsFromFields
-        payloadTypeName = (ctx zigGenericTypeCall: branchName params: branchParams)
-        sb appendIndent: 1 line: (branchName + ": " + payloadTypeName + ",")
-      ]
+    entries = ctx zigFlattenedBranches: def
+    entries forEach: [entry ->
+      branchName = ctx zigTypeNameFor: (entry typeId)
+      branchFields::List(IrField) = (entry ownerDef commonFields) + (entry branch fields)
+      branchParams = branchFields zigTypeParamsFromFields
+      payloadTypeName = (ctx zigGenericTypeCall: branchName params: branchParams)
+      sb appendIndent: 1 line: (branchName + ": " + payloadTypeName + ",")
     ]
     sb appendLine: "};"
     (unionParams isNotEmpty) ifTrue: [
@@ -905,15 +1027,6 @@ constructor ZigBackend [
 
   on validateZigIr(ir): IrModule -> List(String) = [
     errors::mut List(String) = {}!
-    ir packages forEach: [pkg ->
-      pkg unions forEach: [def ->
-        def branches forEach: [br ->
-          (br isInclude) ifTrue: [
-            errors add: "zig backend does not support nested unions yet"
-          ]
-        ]
-      ]
-    ]
     bindErrors = ZigBackend validateZigBinds: ir
     errors addAll: bindErrors
     ^ errors toList
