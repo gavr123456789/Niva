@@ -1,40 +1,41 @@
 // zig provider of the lsp stdio bindings
-// the lsp server code is part of the self hosted compiler binary
+// same interface as the go provider, every call maps to a
+// core bind helper in the zig runtime by name
 
 constructor LspStdio readFrame -> String =
-  Bind imports: #("std") emit: "core.bind_lsp_readFrame()"
+  Bind pkg: "lsp" name: "readFrame"
 
 constructor LspStdio writeFrame::String -> Unit =
-  Bind imports: #("std") emit: "core.bind_lsp_writeFrame($0)"
+  Bind pkg: "lsp" name: "writeFrame"
 
 constructor LspStdio exitWith::Int -> Unit =
-  Bind imports: #("std") emit: "std.process.exit(@intCast($0))"
+  Bind pkg: "lsp" name: "exitWith"
 
 extend String [
   on lspUtf8Length -> Int =
-    Bind imports: #("std") emit: "core.bind_lsp_utf8Length($0)"
+    Bind pkg: "lsp" name: "utf8Length"
 
   on lspUtf16Length -> Int =
-    Bind imports: #("std") emit: "core.bind_lsp_utf16Length($0)"
+    Bind pkg: "lsp" name: "utf16Length"
 
   on lspValidJson -> Bool =
-    Bind imports: #("std") emit: "core.bind_lsp_validJson($0)"
+    Bind pkg: "lsp" name: "validJson"
 
   on lspLogStderr -> Unit =
-    Bind imports: #("std") emit: "core.bind_lsp_logStderr($0)"
+    Bind pkg: "lsp" name: "logStderr"
 ]
 
 extend String [
   on lspRealPath -> String =
-    Bind imports: #("std") emit: "core.bind_lsp_realPath(core.alloc, $0)"
+    Bind pkg: "lsp" name: "realPath"
 ]
 
 extend String [
   on lspStripAnsi -> String =
-    Bind imports: #("std") emit: "core.bind_lsp_stripAnsi(core.alloc, $0)"
+    Bind pkg: "lsp" name: "stripAnsi"
 ]
 
 extend String [
   on lspSafeText -> String =
-    Bind imports: #("std") emit: "core.bind_lsp_safeText(core.alloc, $0)"
+    Bind pkg: "lsp" name: "safeText"
 ]

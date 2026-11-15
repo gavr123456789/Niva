@@ -35,6 +35,25 @@ TypeDeclVisitor
   unionIncludes::mut Map(String, mut List(Tuple(String, Token))) = #{}!
   unionRoots::mut Set(String) = #()!
 
+  // one stub per type name, a second declaration of the same name is
+  // an error because simple name lookup can not tell the two apart
+  registerTypeStub = [stub::TypeT tok::Token ->
+    existingMaybe = noFieldsTypes at: (stub name)
+    | existingMaybe
+    | null => noFieldsTypes at: (stub name) put: stub
+    |=> [
+      (existingMaybe pkgName == stub pkgName) ifTrue: [
+        db addErrorMessage: (LazyError tok: tok
+          msg: "type " + stub name + " is already declared")
+      ] ifFalse: [
+        db addErrorMessage: (LazyError tok: tok
+          msg: "type " + stub name + " is already declared in package " + (existingMaybe pkgName))
+      ]
+      noFieldsTypes at: (stub name) put: stub
+      ()
+    ]
+  ]
+
   // collect union roots before processing branches
   fileToStatements forEach: [file, statements ->
     statements forEach: [
@@ -76,7 +95,7 @@ TypeDeclVisitor
         isBind ifTrue: [
           db markBindTypeId: (noFieldsType toMangledName)
         ]
-        noFieldsTypes at: it name put: noFieldsType
+        registerTypeStub stub: noFieldsType tok: it token
         pkgTotypeDecls2 add: (Tuple x: pkgName y: it)
         ()
       ]
@@ -110,7 +129,7 @@ TypeDeclVisitor
         isBind ifTrue: [
           db markBindTypeId: (rootStub toMangledName)
         ]
-        noFieldsTypes at: rootDecl name put: rootStub
+        registerTypeStub stub: rootStub tok: rootDecl token
         pkgTotypeDecls2 add: (Tuple x: pkgName y: rootDecl)
 
         branchNames::mut List(String) = {}!
@@ -154,7 +173,7 @@ TypeDeclVisitor
             isBind ifTrue: [
               db markBindTypeId: (noFieldsType toMangledName)
             ]
-            noFieldsTypes at: fullDecl name put: noFieldsType
+            registerTypeStub stub: noFieldsType tok: fullDecl token
             pkgTotypeDecls2 add: (Tuple x: pkgName y: fullDecl)
             ()
           ]
@@ -167,7 +186,7 @@ TypeDeclVisitor
       ]
       | EnumDecl => [
         noFieldsType = TypeT noFieldsWithName: it name :pkgName
-        noFieldsTypes at: it name put: noFieldsType
+        registerTypeStub stub: noFieldsType tok: it token
         db addNewType: noFieldsType inPkg: pkgName
         db registerTypeDeclaration: noFieldsType token: it token declNameToken: it declNameToken
         db addNewConstructor: noFieldsType generateDefaultConstructor forType: noFieldsType
@@ -181,7 +200,7 @@ TypeDeclVisitor
           ()
         ] ifTrue: [
           hostType = TypeT noFieldsWithName: it name :pkgName
-          noFieldsTypes at: it name put: hostType
+          registerTypeStub stub: hostType tok: it token
           // host types behave like bind types so no record ctor is generated
           db markBindTypeId: (hostType toMangledName)
           hostDecl = TypeDecl token: it token name: it name declNameToken: it declNameToken genericParams: {} fields: {}

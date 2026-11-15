@@ -1,65 +1,66 @@
-// zig provider of the io binds
-// the templates call helpers from the zig runtime core
+// zig provider of the okio bindings
+// same interface as the go provider, every call maps to a
+// core bind helper in the zig runtime by name
 
 extend Path [
   on normalized -> Path =
-    Bind imports: #("std") emit: "niva_libs_binds_io_Path{ .value = core.pathClean(core.alloc, $0.value) }"
+    Bind pkg: "path" name: "normalized"
 
   on segments -> List(String) =
-    Bind imports: #("std") emit: "core.bind_path_segments($0.value)"
+    Bind pkg: "path" name: "segments"
 
   on name -> String =
-    Bind imports: #("std") emit: "core.pathBasename($0.value)"
+    Bind pkg: "path" name: "name"
 
   on parent -> Path =
-    Bind imports: #("std") emit: "niva_libs_binds_io_Path{ .value = core.pathParent(core.alloc, $0.value) }"
+    Bind pkg: "path" name: "parent"
 
   on root -> Path? =
-    Bind imports: #("std") emit: """blk: { if (std.fs.path.isAbsolute($0.value)) break :blk core.newPtr(niva_libs_binds_io_Path, niva_libs_binds_io_Path{ .value = "/" }); break :blk @as(?*niva_libs_binds_io_Path, null); }"""
+    Bind pkg: "path" name: "root"
 
   on volumeLetter -> Char? =
-    Bind imports: #("std") emit: """blk: { const v = $0.value; if (v.len < 2 or v[1] != ':') break :blk @as(?u21, null); break :blk @as(?u21, v[0]); }"""
+    Bind pkg: "path" name: "volumeLetter"
 
   on / x: String -> Path =
-    Bind imports: #("std") emit: "niva_libs_binds_io_Path{ .value = core.pathJoin(core.alloc, &.{ $0.value, $1 }) }"
-
+    Bind pkg: "path" name: "join"
 ]
 
 constructor FileSystem read::Path -> String =
-  Bind imports: #("std") emit: "core.bind_fs_readFile($0.value)"
+  Bind pkg: "fs" name: "readFile"
 
 constructor FileSystem write::Path content::String -> Unit =
-  Bind imports: #("std") emit: "core.bind_fs_writeFile($0.value, $1)"
+  Bind pkg: "fs" name: "writeFile"
 
 constructor FileSystem metadata::Path -> FileMetadata =
-  Bind imports: #("std") emit: "core.bind_fs_metadata(niva_libs_binds_io_FileMetadata, niva_libs_binds_io_Path, $0.value)"
+  Bind pkg: "fs" name: "metadata"
 
 constructor FileSystem exists::Path -> Bool =
-  Bind imports: #("std") emit: "core.bind_fs_exists($0.value)"
+  Bind pkg: "fs" name: "exists"
 
 constructor FileSystem list::Path -> List(Path) =
-  Bind imports: #("std") emit: "core.bind_fs_list(niva_libs_binds_io_Path, $0.value)"
+  Bind pkg: "fs" name: "list"
 
 constructor FileSystem listRecursively::Path -> List(Path) =
-  Bind imports: #("std") emit: "core.bind_fs_listRecursive(niva_libs_binds_io_Path, $0.value)"
+  Bind pkg: "fs" name: "listRecursively"
 
 constructor FileSystem delete::Path -> Unit =
-  Bind imports: #("std") emit: "core.bind_fs_remove($0.value)"
+  Bind pkg: "fs" name: "delete"
 
 constructor FileSystem deleteRecursively::Path -> Unit =
-  Bind imports: #("std") emit: "core.bind_fs_deleteTree($0.value)"
+  Bind pkg: "fs" name: "deleteRecursively"
 
 constructor FileSystem createDirectory::Path -> Unit =
-  Bind imports: #("std") emit: "core.bind_fs_mkdir($0.value)"
+  Bind pkg: "fs" name: "createDirectory"
 
 constructor FileSystem createDirectories::Path -> Unit =
-  Bind imports: #("std") emit: "core.bind_fs_mkdirAll($0.value)"
+  Bind pkg: "fs" name: "createDirectories"
 
 constructor FileSystem copyFrom::Path to::Path -> Unit =
-  Bind imports: #("std") emit: "core.bind_fs_copyFile($0.value, $1.value)"
+  Bind pkg: "fs" name: "copy"
 
 constructor FileSystem moveFrom::Path to::Path -> Unit =
-  Bind imports: #("std") emit: "core.bind_fs_rename($0.value, $1.value)"
+  Bind pkg: "fs" name: "move"
 
+// run a child process and map its exit code like the go provider
 constructor ProcessRunner run::List(String) dir::String? -> Int =
-  Bind imports: #("std") emit: "@intCast((core.bind_process_run_dir($0.items, $1)) catch @panic(\"process bind failed\"))"
+  Bind pkg: "process" name: "runWithDir"
