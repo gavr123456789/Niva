@@ -665,10 +665,15 @@ extend IrExpr [
         narrowedMaybe = scope narrowedNames at: name
         | narrowedMaybe
         | null => [
-            zigName = name toSafeZigIdent
-            isLocal = scope locals contains: name
-            isImplicitField = (scope implicitFields contains: name) && (isLocal not)
-            ^ isImplicitField ifTrue: ["this." + zigName] ifFalse: [zigName]
+            emittedMaybe = scope emittedNames at: name
+            | emittedMaybe
+            | null => [
+                zigName = name toSafeZigIdent
+                isLocal = scope locals contains: name
+                isImplicitField = (scope implicitFields contains: name) && (isLocal not)
+                ^ isImplicitField ifTrue: ["this." + zigName] ifFalse: [zigName]
+              ]
+            |=> emittedMaybe
           ]
         |=> narrowedMaybe
       ]
@@ -1544,7 +1549,12 @@ IrLambda zigOuterCapturesInto(captures): mut List(ZigCapture) scope: ZigScope ct
   ]
   usedNames forEach: [n ->
     isBound = boundNames contains: n
-    isImplicit = (scope implicitFields contains: n) && ((scope locals contains: n) not)
+    // a field read without a local of that name reaches the receiver
+    // localTypes decides because locals may also hold inner lambda arg names
+    hasLocalType = | (scope localTypes at: n)
+      | null => false
+      |=> true
+    isImplicit = (scope implicitFields contains: n) && (hasLocalType not)
     isOuter = isImplicit || ((scope locals contains: n) || (n == "this"))
     ((isBound not) && isOuter) ifTrue: [
       isImplicit ifTrue: [addThis do]
@@ -1573,8 +1583,10 @@ IrLambda zigOuterCapturesInto(captures): mut List(ZigCapture) scope: ZigScope ct
 ]
 
 // one captured local with its type and the value it holds at creation
+// a renamed run fn arg is read through its emitted name
 IrLambda zigOneLocalCapture(n): String scope: ZigScope ctx: ZigContext capAlias: String -> ZigCapture = [
   safeName = n toSafeZigIdent
+  outerName = (scope emittedNames at: n) orElse: safeName
   localTypeMaybe = scope localTypes at: n
   localType::IrTypeRef = | localTypeMaybe
     | null => TO DO: "zig backend lambda capture needs a local type"
@@ -1585,22 +1597,23 @@ IrLambda zigOneLocalCapture(n): String scope: ZigScope ctx: ZigContext capAlias:
       // mutable scalars live in a plain var so capture the address of the slot
       // reads go through the pointer so both sides see the same storage
       ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: false
-        fieldType: ("*const " + (localType toZigType: ctx)) valueExpr: ("&" + safeName)
+        fieldType: ("*const " + (localType toZigType: ctx)) valueExpr: ("&" + outerName)
         readExpr: (capAlias + "." + safeName + ".*") hasSlot: false
     ]
   isCell ifTrue: [
       ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: true
-        fieldType: ("*" + (localType toZigType: ctx)) valueExpr: safeName
+        fieldType: ("*" + (localType toZigType: ctx)) valueExpr: outerName
         readExpr: (capAlias + "." + safeName) hasSlot: false
     ]
   ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: false
-    fieldType: (localType toZigType: ctx) valueExpr: safeName
+    fieldType: (localType toZigType: ctx) valueExpr: outerName
     readExpr: (capAlias + "." + safeName) hasSlot: false
 ]
 
 // one capture of a local the lambda assigns so writes reach the outer slot
 IrLambda zigAssignedLocalCapture(n): String scope: ZigScope ctx: ZigContext capAlias: String -> ZigCapture = [
   safeName = n toSafeZigIdent
+  outerName = (scope emittedNames at: n) orElse: safeName
   localTypeMaybe = scope localTypes at: n
   localType::IrTypeRef = | localTypeMaybe
     | null => TO DO: "zig backend lambda capture needs a local type"
@@ -1613,13 +1626,13 @@ IrLambda zigAssignedLocalCapture(n): String scope: ZigScope ctx: ZigContext capA
       (scope mutLocals contains: n) ifFalse:
         [TO DO: "zig backend lambda cannot rebind a captured parameter"]
       ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: true
-        fieldType: ("**" + (localType toZigType: ctx)) valueExpr: ("&" + safeName)
+        fieldType: ("**" + (localType toZigType: ctx)) valueExpr: ("&" + outerName)
         readExpr: (capAlias + "." + safeName + ".*") hasSlot: true
     ]
   |=> [
       // mutable scalars live in a plain var so capture the slot address
       ^ ZigCapture rawName: n fieldName: safeName typeRef: localType isCell: false
-        fieldType: ("*" + (localType toZigType: ctx)) valueExpr: ("&" + safeName)
+        fieldType: ("*" + (localType toZigType: ctx)) valueExpr: ("&" + outerName)
         readExpr: (capAlias + "." + safeName + ".*") hasSlot: true
     ]
 ]
@@ -1702,7 +1715,9 @@ IrCall zigInlineLambdaCallToZigExpr(ctx): ZigContext scope: ZigScope -> String =
   sb = StringBuilder new
   sb appendLine: (label + ": {")
   lambda args forEachIndexed: [i, lambdaArg ->
-    ctx emitZigIterBinding: sb name: (lambdaArg name toSafeZigIdent)
+    bindingName = ctx zigBindCallbackName: (lambdaArg name) scope: scope
+    innerScope emittedNames at: (lambdaArg name) put: bindingName
+    ctx emitZigIterBinding: sb name: bindingName
       rawName: (lambdaArg name) valueExpr: (argParts at: i)
       lambda: lambda indent: 1
     ()
@@ -1710,8 +1725,8 @@ IrCall zigInlineLambdaCallToZigExpr(ctx): ZigContext scope: ZigScope -> String =
   usedLambdaNames::mut Set(String) = #()!
   lambda body collectUsedNamesInto: usedLambdaNames
   lambda args forEach: [a ->
-    ((usedLambdaNames contains: a name) not) ifTrue:
-      [sb appendIndent: 1 line: ("_ = " + (a name toSafeZigIdent) + ";")]
+    ((usedLambdaNames contains: (a name)) not) ifTrue:
+      [sb appendIndent: 1 line: ("_ = " + ((innerScope emittedNames at: (a name)) orElse: ((a name) toSafeZigIdent)) + ";")]
     ()
   ]
   innerScope pushLambdaReturn: label retType: retType
@@ -1758,9 +1773,15 @@ IrLambda zigLambdaFunctionPointerText(ctx): ZigContext scope: ZigScope expectedT
   pairName = ctx zigLambdaPairNameFor: (sigType zigFunctionSignature: ctx)
   retStr = (retType isZigUnitType) && (retType errors isEmpty)
     ifTrue: ["void"] ifFalse: [retType toZigResultType: ctx]
+  // each run fn arg gets a zig name that does not shadow any outer binding
+  runArgNames::mut Map(String, String) = #{}!
+  args forEach: [a ->
+    runArgNames at: (a name) put: (((a name) toSafeZigIdent) uniqueName: scope locals)
+    ()
+  ]
   argParts = args mapIndexed: [i, a ->
     paramType = lambdaType args at: i
-    (a name toSafeZigIdent) + ": " + (paramType toZigParamType: ctx)
+    ((runArgNames at: (a name)) orElse: "") + ": " + (paramType toZigParamType: ctx)
   ]
   runParams = argParts joinWith: "" transform: [", " + it]
   argsStr = argParts joinWith: ", "
@@ -1783,20 +1804,31 @@ IrLambda zigLambdaFunctionPointerText(ctx): ZigContext scope: ZigScope expectedT
   sb appendLine: ": {"
   this zigLambdaFunctionBodyInto: sb ctx: ctx scope: scope
     indent: 1 retType: retType retLabel: retLabel captures: captures capName: capName
-    runCtx: runCtxName capAlias: capAlias
+    runCtx: runCtxName capAlias: capAlias argNames: runArgNames
   sb appendLine: "}; } }.run }"
   ^ sb toString
 ]
 
 // body of a closure pair run fn with returns as labeled breaks
-IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: ZigScope indent: Int retType: IrTypeRef retLabel: String captures: List(ZigCapture) capName(capNameMaybe): String? runCtx(runCtxName): String capAlias: String -> Unit = [
+// argNames maps each niva arg name to the uniquified zig name of the run fn
+IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: ZigScope indent: Int retType: IrTypeRef retLabel: String captures: List(ZigCapture) capName(capNameMaybe): String? runCtx(runCtxName): String capAlias: String argNames: Map(String, String) -> Unit = [
   innerScope = ZigScope new
   innerScope locals add: runCtxName
   innerScope locals add: capAlias
   innerScope returnTypeHolder add: retType
-  args forEach: [
-    innerScope addZigArg: it :ctx
-    innerScope localTypes at: it name put: it typeRef
+  args forEach: [a ->
+    innerScope addZigArg: a :ctx
+    innerScope localTypes at: (a name) put: (a typeRef)
+    emittedMaybe = argNames at: (a name)
+    | emittedMaybe
+    | null => ()
+    |=> [
+        innerScope emittedNames at: (a name) put: emittedMaybe
+        // the emitted name is the real zig binding of this arg so inner
+        // lambdas must not reuse it
+        innerScope locals add: emittedMaybe
+        ()
+      ]
     ()
   ]
   captures forEach: [
@@ -1823,7 +1855,7 @@ IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: Zig
   body collectUsedNamesInto: usedNames
   args forEach: [
     ((usedNames contains: it name) not) ifTrue:
-      [sb appendIndent: indent line: ("_ = " + (it name toSafeZigIdent) + ";")]
+      [sb appendIndent: indent line: ("_ = " + ((argNames at: (it name)) orElse: ((it name) toSafeZigIdent)) + ";")]
     ()
   ]
   innerScope pushLambdaReturn: retLabel retType: retType
@@ -1862,9 +1894,17 @@ ZigContext newZigIterNames(scope): ZigScope prefix: String -> List(String) = [
 ]
 
 // callback body spliced with returns turned into a labeled break
-IrLambda zigLambdaBodyInto(sb): StringBuilder ctx: ZigContext scope: ZigScope indent: Int retType: IrTypeRef retLabel: String -> Unit = [
+// argNames maps callback arg names to the uniquified binding names
+IrLambda zigLambdaBodyInto(sb): StringBuilder ctx: ZigContext scope: ZigScope indent: Int retType: IrTypeRef retLabel: String argNames: Map(String, String) -> Unit = [
   innerScope = scope copy
-  args forEach: [arg -> innerScope addZigArg: arg :ctx]
+  args forEach: [arg ->
+    innerScope addZigArg: arg :ctx
+    emittedMaybe = argNames at: (arg name)
+    | emittedMaybe
+    | null => ()
+    |=> [innerScope emittedNames at: (arg name) put: emittedMaybe]
+    ()
+  ]
   innerScope pushLambdaReturn: retLabel retType: retType
   body blockToZigStatements: ctx scope: innerScope sb: sb indent: indent returnType: retType
   resultMaybe = body result
@@ -1932,6 +1972,14 @@ IrExpr zigExprContainsReturn -> Bool =
   | IrNewExpr => args any: [it -> it zigExprContainsReturn]
   |=> false
 
+// pick a zig name for one callback binding so it does not shadow
+// an outer binding with the same name
+// the mapping lands in the scope the callback body is emitted with
+ZigContext zigBindCallbackName(rawName): String scope: ZigScope -> String = [
+  emitted = ((rawName toSafeZigIdent) uniqueName: scope locals)
+  ^ emitted
+]
+
 // one callback binding with an unused marker when the body ignores it
 ZigContext emitZigIterBinding(sb): StringBuilder name: String rawName: String valueExpr: String lambda: IrLambda indent: Int -> Unit = [
   sb appendIndent: indent line: ("const " + name + " = " + valueExpr + ";")
@@ -1952,9 +2000,11 @@ IrCall zigSetForEachToZigExpr(ctx): ZigContext scope: ZigScope lambda: IrLambda 
   entryName = names at: 1
   retType = lambda zigLambdaReturnType
   rawArgName = lambda args first name
-  argName = rawArgName toSafeZigIdent
   hasCallbackReturn = lambda zigLambdaBodyHasReturn
   retLabel = hasCallbackReturn ifTrue: [("__setRet" uniqueName: scope locals)] ifFalse: [""]
+
+  argNames::mut Map(String, String) = #{}!
+  argNames at: rawArgName put: (ctx zigBindCallbackName: rawArgName scope: scope)
 
   sb = StringBuilder new
   sb appendLine: "{"
@@ -1963,9 +2013,10 @@ IrCall zigSetForEachToZigExpr(ctx): ZigContext scope: ZigScope lambda: IrLambda 
   sb appendIndent: 2 line: ("const " + entryName + " = " + iterName + ".next() orelse break;")
   hasCallbackReturn ifTrue: [sb appendIndent: 2 line: (retLabel + ": {")] ifFalse: []
   bindIndent = hasCallbackReturn ifTrue: [3] ifFalse: [2]
-  ctx emitZigIterBinding: sb name: argName rawName: rawArgName
+  ctx emitZigIterBinding: sb name: ((argNames at: rawArgName) orElse: "") rawName: rawArgName
     valueExpr: (entryName + ".key_ptr.*") lambda: lambda indent: bindIndent
   lambda zigLambdaBodyInto: sb ctx: ctx scope: scope indent: bindIndent retType: retType retLabel: retLabel
+    argNames: argNames
   hasCallbackReturn ifTrue: [sb appendIndent: 2 line: "}"] ifFalse: []
   sb appendIndent: 1 line: "}"
   sb appendLine: "}"
@@ -1989,7 +2040,8 @@ IrCall zigSetFilterToZigExpr(ctx): ZigContext scope: ZigScope lambda: IrLambda -
   lambda args forEach: [arg -> innerScope addZigArg: arg :ctx]
   innerScope pushLambdaReturn: retLabel retType: retType
   rawArgName = lambda args first name
-  argName = rawArgName toSafeZigIdent
+  argName = ctx zigBindCallbackName: rawArgName scope: scope
+  innerScope emittedNames at: rawArgName put: argName
 
   predSb = StringBuilder new
   predSb appendLine: (retLabel + ": {")
@@ -2032,8 +2084,11 @@ IrCall zigMapForEachToZigExpr(ctx): ZigContext scope: ZigScope lambda: IrLambda 
   retType = lambda zigLambdaReturnType
   rawKeyName = (lambda args at: 0) name
   rawValueName = (lambda args at: 1) name
-  keyName = rawKeyName toSafeZigIdent
-  valueName = rawValueName toSafeZigIdent
+  keyName = ctx zigBindCallbackName: rawKeyName scope: scope
+  valueName = ctx zigBindCallbackName: rawValueName scope: scope
+  argNames::mut Map(String, String) = #{}!
+  argNames at: rawKeyName put: keyName
+  argNames at: rawValueName put: valueName
   hasCallbackReturn = lambda zigLambdaBodyHasReturn
   retLabel = hasCallbackReturn ifTrue: [("__mapRet" uniqueName: scope locals)] ifFalse: [""]
 
@@ -2049,6 +2104,7 @@ IrCall zigMapForEachToZigExpr(ctx): ZigContext scope: ZigScope lambda: IrLambda 
   ctx emitZigIterBinding: sb name: valueName rawName: rawValueName
     valueExpr: (entryName + ".value_ptr.*") lambda: lambda indent: bindIndent
   lambda zigLambdaBodyInto: sb ctx: ctx scope: scope indent: bindIndent retType: retType retLabel: retLabel
+    argNames: argNames
   hasCallbackReturn ifTrue: [sb appendIndent: 2 line: "}"] ifFalse: []
   sb appendIndent: 1 line: "}"
   sb appendLine: "}"
@@ -3588,7 +3644,11 @@ IrExpr collectUsedExprNames(names): mut Set(String) -> Unit =
   | IrLiteralExpr => []
   | IrTypeRefExpr => []
   | IrBlockExpr => block collectUsedNamesInto: names
-  | IrLambda => body collectUsedNamesInto: names
+  | IrLambda => [
+      // lambda args bind their own body so they are not free names here
+      body collectUsedNamesInto: names
+      args forEach: [a -> names remove: (a name)]
+    ]
   | IrMatchExpr => [
       subject collectUsedExprNames: names
       cases forEach: [c ->
