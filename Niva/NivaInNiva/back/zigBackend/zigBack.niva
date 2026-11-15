@@ -23,6 +23,8 @@ type ZigContext
   captureDefs: mut List(String)
   // top level mutable state names and the module var declarations they need
   stateNames: mut Set(String)
+  // every emitted block label so nested blocks never repeat one
+  blockLabels: mut Set(String)
   stateVarLines: mut List(String)
   stateDeclared: mut Set(String)
   stateTypes: mut Map(String, IrTypeRef)
@@ -174,6 +176,18 @@ ZigContext zigTypeNameFor(typeId): String -> String = [
   baseId = typeId zigNormalizeTypeId
   existing = symbols typeNames at: baseId
   ^ existing orElse: ""
+]
+
+// a block label that no other emitted block uses
+ZigContext newZigBlockLabel -> String = [
+  mut i = 0
+  mut candidate = "__niva_blk"
+  [blockLabels contains: candidate] whileTrue: [
+    i <- i + 1
+    candidate <- "__niva_blk_" + (i toString)
+  ]
+  blockLabels add: candidate
+  ^ candidate
 ]
 
 // a result value boxed into a mutable cell target
@@ -667,13 +681,9 @@ extend ZigContext [
               | null => TO DO: "bug: zig emitResult: missing result for non void return"
               |=> [
                 result token printGoLine-intoSb: sb
-                result zigNeedsStatements ifTrue: [
-                  TO DO: "zig backend: match as function result must be an if expression"
-                  ()
-                ] ifFalse: [
-                  exprStr = result toZigValueExpr: this :scope
-                  sb appendIndent: indent line: ("return " + exprStr + ";")
-                ]
+                // a statement match still has a value form: a labeled block
+                exprStr = result toZigValueExpr: this :scope
+                sb appendIndent: indent line: ("return " + exprStr + ";")
               ]
             ]
         ]
@@ -1071,7 +1081,7 @@ constructor ZigBackend [
     symbols = ZigBackend planZigSymbols: ir
     ctx = ZigContext :symbols typeParams: #{}! typeParamStack: {}!
       lambdaPairNames: #{}! lambdaPairDefs: {}! captureNames: #{}! captureDefs: {}!
-      stateNames: #()! stateVarLines: {}! stateDeclared: #()! stateTypes: #{}!
+      stateNames: #()! blockLabels: #()! stateVarLines: {}! stateDeclared: #()! stateTypes: #{}!
     ir packages forEach: [pkg ->
       pkg stateDefs forEach: [st ->
         ctx stateNames add: st name

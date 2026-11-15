@@ -6,10 +6,10 @@
 static JvmReloadHost start(projectRoot): String generatedDir: String
     entryNamespace: String runtime: String repl: Bool initialReady: Bool
     onChange: [ -> Unit] onTick: [ -> Unit] -> Unit =
-  Bind pkg: "host" name: "reloadStart"
+  Bind imports: #() emit: "@panic(\"host reloadStart is only used by watch\")"
 
 static JvmReloadHost runProtected(cb): [ -> Unit] -> Unit =
-  Bind pkg: "host" name: "runProtected"
+  Bind imports: #() emit: "__hostProt: { const __hp = $0; break :__hostProt (__hp.run)(__hp.ctx); }"
 
 static JvmReloadHost captureError(cb): [ -> String] -> String =
-  Bind pkg: "host" name: "captureError"
+  Bind imports: #() emit: "core.hostCaptureErrorText($0)"

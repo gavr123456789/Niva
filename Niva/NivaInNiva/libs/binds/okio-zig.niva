@@ -4,16 +4,16 @@
 
 extend Path [
   on normalized -> Path =
-    Bind pkg: "path" name: "normalized"
+    Bind imports: #() emit: "niva_libs_binds_io_Path{ .value = core.pathClean(core.alloc, $0.value) }"
 
   on segments -> List(String) =
     Bind pkg: "path" name: "segments"
 
   on name -> String =
-    Bind pkg: "path" name: "name"
+    Bind imports: #() emit: "core.pathBasename($0.value)"
 
   on parent -> Path =
-    Bind pkg: "path" name: "parent"
+    Bind imports: #() emit: "niva_libs_binds_io_Path{ .value = core.pathParent(core.alloc, $0.value) }"
 
   on root -> Path? =
     Bind pkg: "path" name: "root"
@@ -32,35 +32,35 @@ constructor FileSystem write::Path content::String -> Unit =
   Bind pkg: "fs" name: "writeFile"
 
 constructor FileSystem metadata::Path -> FileMetadata =
-  Bind pkg: "fs" name: "metadata"
+  Bind imports: #() emit: "core.bind_fs_metadata(niva_libs_binds_io_FileMetadata, niva_libs_binds_io_Path, $0.value)"
 
 constructor FileSystem exists::Path -> Bool =
   Bind pkg: "fs" name: "exists"
 
 constructor FileSystem list::Path -> List(Path) =
-  Bind pkg: "fs" name: "list"
+  Bind imports: #() emit: "core.bind_fs_list(niva_libs_binds_io_Path, $0.value)"
 
 constructor FileSystem listRecursively::Path -> List(Path) =
-  Bind pkg: "fs" name: "listRecursively"
+  Bind imports: #() emit: "core.bind_fs_listRecursive(niva_libs_binds_io_Path, $0.value)"
 
 constructor FileSystem delete::Path -> Unit =
-  Bind pkg: "fs" name: "delete"
+  Bind imports: #() emit: "core.bind_fs_remove($0.value)"
 
 constructor FileSystem deleteRecursively::Path -> Unit =
-  Bind pkg: "fs" name: "deleteRecursively"
+  Bind imports: #() emit: "core.bind_fs_deleteTree($0.value)"
 
 constructor FileSystem createDirectory::Path -> Unit =
   Bind pkg: "fs" name: "createDirectory"
 
 constructor FileSystem createDirectories::Path -> Unit =
-  Bind pkg: "fs" name: "createDirectories"
+  Bind imports: #() emit: "core.bind_fs_mkdirAll($0.value)"
 
 constructor FileSystem copyFrom::Path to::Path -> Unit =
   Bind pkg: "fs" name: "copy"
 
 constructor FileSystem moveFrom::Path to::Path -> Unit =
-  Bind pkg: "fs" name: "move"
+  Bind imports: #() emit: "core.bind_fs_rename($0.value, $1.value)"
 
 // run a child process and map its exit code like the go provider
 constructor ProcessRunner run::List(String) dir::String? -> Int =
-  Bind pkg: "process" name: "runWithDir"
+  Bind imports: #() emit: "@intCast(core.bind_process_run_dir($0, $1) catch @panic(\"process run failed\"))"

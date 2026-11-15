@@ -9,7 +9,7 @@ constructor LspStdio writeFrame::String -> Unit =
   Bind pkg: "lsp" name: "writeFrame"
 
 constructor LspStdio exitWith::Int -> Unit =
-  Bind pkg: "lsp" name: "exitWith"
+  Bind imports: #() emit: "std.process.exit(@intCast($0))"
 
 extend String [
   on lspUtf8Length -> Int =

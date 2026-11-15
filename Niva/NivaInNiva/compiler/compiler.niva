@@ -80,9 +80,18 @@ String toNivaBindingProvider -> NivaBindingProvider = [
 
 String parseNivaBindingManifest -> List(NivaBindingProvider) = [
   providers::mut List(NivaBindingProvider) = {}!
+  // a duplicated row would put one provider file in the source set twice and
+  // its methods would be registered twice so keep the first row only
+  seen::mut Set(String) = #()!
   (this split: "\n") forEach: [line ->
     trimmed = line
-    trimmed isEmpty ifFalse: [providers add: (trimmed toNivaBindingProvider)]
+    trimmed isEmpty ifFalse: [
+      (seen contains: trimmed) ifFalse: [
+        seen add: trimmed
+        providers add: (trimmed toNivaBindingProvider)
+      ]
+      ()
+    ]
   ]
   ^ providers toList
 ]

@@ -9,6 +9,15 @@ extend String [
     "usingnamespace" "var" "volatile" "while"
   ) contains: this
 
+  // a builtin zig type name cannot be used as a local or field name
+  on isZigPrimitiveName -> Bool = #(
+    "bool" "void" "noreturn" "type" "anyopaque" "anytype" "comptime_int"
+    "comptime_float" "isize" "usize" "u1" "u2" "u3" "u4" "u5" "u6" "u7" "u8"
+    "u16" "u32" "u64" "u128" "i1" "i2" "i3" "i4" "i5" "i6" "i7" "i8"
+    "i16" "i32" "i64" "i128" "f16" "f32" "f64" "f80" "f128" "c_char" "c_int"
+    "c_long" "c_short" "c_uint" "c_ulong" "c_ushort"
+  ) contains: this
+
   // zig identifier after the niva prefix so keywords and digits are safe
   on toSafeZigIdent -> String = [
     mut s = this sanitizeGoIdent
@@ -17,6 +26,7 @@ extend String [
       first isDigit ifTrue: [s <- "_" + s]
     ]
     s isZigKeyword ifTrue: [s <- s + "_"]
+    s isZigPrimitiveName ifTrue: [s <- "_" + s]
     ^ s
   ]
 

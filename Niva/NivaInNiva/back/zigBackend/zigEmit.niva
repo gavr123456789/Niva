@@ -97,6 +97,9 @@ extend IrTypeRef [
         | "core_Char"    => "u21"
         | "core_Error"   => "[]const u8"
         | "core_Unit"    => "void"
+        // Nothing is the never type so a void slot stands in for it
+        | "core_Nothing" => "void"
+        | "core_Null"    => "void"
         | "core_Compiler" => "void"
         | "core_List"    => [
             elem = args isNotEmpty
@@ -194,10 +197,15 @@ extend IrTypeRef [
       ]
 
   // parameter type for function signatures
+  // Any is anytype so a parameter can accept any value, like the go backend
   on toZigParamType(ctx): ZigContext -> String =
-    this needsZigPointerFor,
-      ifTrue: ["*" + (this toZigType: ctx)]
-      ifFalse: [this toZigType: ctx]
+    (this kind == IrTypeRefKind.Builtin) && ((this typeId zigNormalizeTypeId) == "core_Any"),
+      ifTrue: ["anytype"]
+      ifFalse: [
+        this needsZigPointerFor,
+          ifTrue: ["*" + (this toZigType: ctx)]
+          ifFalse: [this toZigType: ctx]
+      ]
 
   // struct field declaration type boxes mut values and unions into pointers
   on isZigBoxFieldType(ctx): ZigContext -> Bool =
@@ -714,6 +722,15 @@ extend IrExpr [
     | IrCollectionLiteral => this collectionToZigListValue: ctx :scope
 ]
 
+// a receiver that can be written through, a mut this or a pointer value
+IrExpr zigWritableReceiverPointerValue(ctx): ZigContext scope: ZigScope -> Bool = [
+  ^ | this
+    | IrThisRef => scope pointerLocals contains: "this"
+    | IrVarRef => (scope pointerLocals contains: name) ||
+        (this isZigPointerValue: ctx :scope)
+    |=> this isZigPointerValue: ctx :scope
+]
+
 IrOpBin opBinToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
   l = left toZigValueExpr: ctx :scope
   r = right toZigValueExpr: ctx :scope
@@ -886,6 +903,7 @@ extend IrBlock [
   // statements plus a final value, as a zig block expression
   on blockToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
     retType = resultType
+    label = ctx newZigBlockLabel
     innerScope = scope copyWithUnitReturnValue: true
     sb = StringBuilder new
     this blockToZigStatements: ctx scope: innerScope :sb indent: 1 returnType: retType
@@ -894,18 +912,18 @@ extend IrBlock [
     mut resultStr::String? = null
     isUnit ifTrue: [
       ctx emitResult: result :sb indent: 1 retType: retType scope: innerScope
-      resultStr <- ("__niva_blk: {\n" + (sb toString) + "}")
+      resultStr <- (label + ": {\n" + (sb toString) + "}")
     ] ifFalse: [
       resultMaybe = result
       | resultMaybe
       | null => [
-          trailingReturn ifTrue: [resultStr <- ("__niva_blk: {\n" + (sb toString) + "}")] ifFalse: [
+          trailingReturn ifTrue: [resultStr <- (label + ": {\n" + (sb toString) + "}")] ifFalse: [
             TO DO: "zig backend: block expression without a value"
           ]
         ]
       |=> [
           resultExpr = resultMaybe zigCoercedValueTo: ctx scope: innerScope targetType: retType
-          resultStr <- ("__niva_blk: {\n" + (sb toString) + "break :__niva_blk " + resultExpr + ";\n}")
+          resultStr <- (label + ": {\n" + (sb toString) + "break :" + label + " " + resultExpr + ";\n}")
         ]
     ]
     ^ | resultStr
@@ -932,49 +950,41 @@ IrMatchExpr matchToZigIfExpr(ctx): ZigContext scope: ZigScope -> String = [
     TO DO: "zig backend supports only boolean matches in expressions"
   ]
   subjectExpr = subject toZigValueExpr: ctx :scope
-  mut trueCase::IrMatchCase? = null
-  mut falseCase::IrMatchCase? = null
+  elseBranchMaybe = elseBranch
+  // a case condition that is literally true or false refers to the subject
+  // any other condition is itself the boolean expression to test
+  condTexts::mut List(String) = {}!
+  bodyTexts::mut List(String) = {}!
   cases forEach: [branchCase ->
     conditionStr = branchCase condition toZigExpr: ctx :scope
-    conditionStr == "true" ifTrue: [trueCase <- branchCase]
-    conditionStr == "false" ifTrue: [falseCase <- branchCase]
+    cond = | conditionStr
+      | "true" => subjectExpr
+      | "false" => "(!(" + subjectExpr + "))"
+      |=> conditionStr
+    condTexts add: cond
+    bodyTexts add: (branchCase body zigValueBlockText: ctx :scope retType: typeRef)
     ()
   ]
-  trueCaseMaybe = trueCase
-  falseCaseMaybe = falseCase
-  elseBranchMaybe = elseBranch
-  mut result::String? = null
-  trueCaseMaybe == null ifTrue: [
-    falseCaseMaybe == null ifTrue: [
-      TO DO: "zig backend: boolean match without true or false case"
-    ]
-    falseBranchCase::IrMatchCase = | falseCaseMaybe
-      | null => TO DO: "zig backend: missing false case"
-      |=> falseCaseMaybe
-    falseStr = falseBranchCase body zigValueBlockText: ctx :scope retType: typeRef
-    result <- ("if ((!(" + subjectExpr + "))) " + falseStr)
-  ] ifFalse: [
-    trueBranchCase::IrMatchCase = | trueCaseMaybe
-      | null => TO DO: "zig backend: missing true case"
-      |=> trueCaseMaybe
-    trueStr = trueBranchCase body zigValueBlockText: ctx :scope retType: typeRef
-    falseCaseMaybe == null ifTrue: [
-      elseBlock::IrBlock = | elseBranchMaybe
-        | null => TO DO: "zig backend: boolean match without else branch"
-        |=> elseBranchMaybe
-      elseStr = elseBlock zigValueBlockText: ctx :scope retType: typeRef
-      result <- ("if ((" + subjectExpr + ")) " + trueStr + " else " + elseStr)
-    ] ifFalse: [
-      falseBranchCase::IrMatchCase = | falseCaseMaybe
-        | null => TO DO: "zig backend: missing false case"
-        |=> falseCaseMaybe
-      falseStr = falseBranchCase body zigValueBlockText: ctx :scope retType: typeRef
-      result <- ("if ((" + subjectExpr + ")) " + trueStr + " else " + falseStr)
-    ]
+  conds = condTexts toList
+  bodies = bodyTexts toList
+  conds isEmpty ifTrue: [
+    elseBlock::IrBlock = | elseBranchMaybe
+      | null => TO DO: "zig backend: boolean match without cases"
+      |=> elseBranchMaybe
+    ^ elseBlock zigValueBlockText: ctx :scope retType: typeRef
   ]
-  ^ | result
-    | null => TO DO: "zig backend: missing match result"
-    |=> result
+  elseText = | elseBranchMaybe
+    | null => "else @panic(\"unmatched bool\")"
+    |=> "else " + (elseBranchMaybe zigValueBlockText: ctx :scope retType: typeRef)
+  mut result = ""
+  mut i = conds count - 1
+  [i >= 0] whileTrue: [
+    head = i == 0 ifTrue: ["if "] ifFalse: ["else if "]
+    tail = i == (conds count - 1) ifTrue: [" " + elseText] ifFalse: [result]
+    result <- head + "((" + (conds at: i) + ")) " + (bodies at: i) + tail
+    i <- i - 1
+  ]
+  ^ result
 ]
 
 extend IrExpr [
@@ -999,6 +1009,7 @@ extend IrExpr [
 extend IrBlock [
   // block text that yields a value with break, for if expressions
   on zigValueBlockText(ctx): ZigContext scope: ZigScope retType: IrTypeRef -> String = [
+    label = ctx newZigBlockLabel
     innerScope = scope copyWithUnitReturnValue: true
     sb = StringBuilder new
     this blockToZigStatements: ctx scope: innerScope :sb indent: 1 returnType: retType
@@ -1006,15 +1017,15 @@ extend IrBlock [
     resultMaybe = result
     | resultMaybe
     | null => [
-        trailingReturn ifTrue: ["__niva_blk: { " + (sb toString) + " }"] ifFalse: [
-          retType isZigUnitType ifTrue: ["__niva_blk: { " + (sb toString) + " }"] ifFalse: [
+        trailingReturn ifTrue: [label + ": { " + (sb toString) + " }"] ifFalse: [
+          retType isZigUnitType ifTrue: [label + ": { " + (sb toString) + " }"] ifFalse: [
             TO DO: "zig backend: branch without a value"
           ]
         ]
       ]
     |=> [
         resultStr = resultMaybe zigCoercedValueTo: ctx scope: innerScope targetType: retType
-        "__niva_blk: { " + (sb toString) + "break :__niva_blk " + resultStr + "; }"
+        label + ": { " + (sb toString) + "break :" + label + " " + resultStr + "; }"
       ]
   ]
 ]
@@ -1046,9 +1057,11 @@ IrCall callToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
             | IrVarRef | IrThisRef | IrFieldGet => true
             |=> false
           calleeStr = calleeExpr toZigExpr: ctx :scope
+          // a multi line closure pair text cannot be repeated inline so hoist it
+          calleeInline = calleeIsSimple && ((calleeStr contains: "\n") not)
           argsStr = this zigCallArgs: ctx :scope
           argsPart = (argsStr isEmpty) ifTrue: [""] ifFalse: [", " + argsStr]
-          ^ calleeIsSimple
+          ^ calleeInline
               ifTrue: ["(" + calleeStr + ".run)(" + calleeStr + ".ctx" + argsPart + ")"]
               ifFalse: [
                   // hoist the computed callee into a temp so it evaluates once
@@ -1555,7 +1568,10 @@ IrLambda zigOuterCapturesInto(captures): mut List(ZigCapture) scope: ZigScope ct
       | null => false
       |=> true
     isImplicit = (scope implicitFields contains: n) && (hasLocalType not)
-    isOuter = isImplicit || ((scope locals contains: n) || (n == "this"))
+    // a name with no recorded type is module level state or an already
+    // inlined binding so it is read directly instead of captured
+    isTypedLocal = hasLocalType || (n == "this")
+    isOuter = isImplicit || ((scope locals contains: n) && isTypedLocal)
     ((isBound not) && isOuter) ifTrue: [
       isImplicit ifTrue: [addThis do]
       ifFalse: [
@@ -1589,7 +1605,7 @@ IrLambda zigOneLocalCapture(n): String scope: ZigScope ctx: ZigContext capAlias:
   outerName = (scope emittedNames at: n) orElse: safeName
   localTypeMaybe = scope localTypes at: n
   localType::IrTypeRef = | localTypeMaybe
-    | null => TO DO: "zig backend lambda capture needs a local type"
+    | null => TO DO: "zig backend lambda capture needs a local type for " + n
     |=> localTypeMaybe
   isCell = (scope pointerLocals contains: n) && ((localType isZigNullablePointer: ctx) not)
   isMutScalar = (scope mutLocals contains: n) && (isCell not)
@@ -2127,72 +2143,42 @@ ZigContext emitBoolMatchStatement(matchExpr): IrMatchExpr sb: StringBuilder inde
     TO DO: "zig backend supports only boolean matches as statements"
   ]
   subjectExpr = matchExpr subject toZigValueExpr: this :scope
-  mut trueCase::IrMatchCase? = null
-  mut falseCase::IrMatchCase? = null
-  matchExpr cases forEach: [branchCase ->
+  elseBranchMaybe = matchExpr elseBranch
+  cases = matchExpr cases
+  cases isEmpty ifTrue: [
+    elseBranchMaybe ifNotNull: [elseBlock -> elseBlock blockToZigStatements: this scope: (scope copy) :sb indent: indent :returnType]
+    ^ ()
+  ]
+  cases forEachIndexed: [i, branchCase ->
+    // a literal true or false condition tests the subject itself
     conditionStr = branchCase condition toZigExpr: this :scope
-    conditionStr == "true" ifTrue: [trueCase <- branchCase]
-    conditionStr == "false" ifTrue: [falseCase <- branchCase]
+    cond = | conditionStr
+      | "true" => subjectExpr
+      | "false" => "(!(" + subjectExpr + "))"
+      |=> conditionStr
+    head = i == 0 ifTrue: ["if "] ifFalse: ["} else if "]
+    sb appendIndent: indent line: (head + "((" + cond + ")) {")
+    this emitBoolMatchBranch: branchCase :sb indent: (indent + 1) :returnType :scope
     ()
   ]
-  trueCaseMaybe = trueCase
-  falseCaseMaybe = falseCase
-  elseBranchMaybe = matchExpr elseBranch
-  trueCaseMaybe == null ifTrue: [
-    falseCaseMaybe == null ifTrue: [
-      TO DO: "zig backend: boolean match without true or false case"
-    ]
-    falseBranchCase::IrMatchCase = | falseCaseMaybe
-      | null => TO DO: "zig backend: missing false case"
-      |=> falseCaseMaybe
-    sb appendIndent: indent line: ("if (!(" + subjectExpr + ")) {")
-    this emitBoolMatchBranch: falseBranchCase :sb indent: (indent + 1) :returnType :scope
-    elseBranchMaybe == null ifTrue: [] ifFalse: [
-      elseBlock::IrBlock = | elseBranchMaybe
-        | null => TO DO: "zig backend: missing else branch"
-        |=> elseBranchMaybe
-      sb appendIndent: indent line: "} else {"
-      elseScope = scope copy
-      elseBlock blockToZigStatements: this scope: elseScope :sb indent: (indent + 1) :returnType
-      elseResultMaybe = elseBlock result
-      | elseResultMaybe
-      | null => []
-      |=> elseResultMaybe zigEmitAsStmt: this scope: elseScope :sb indent: (indent + 1) :returnType
-    ]
+  elseBranchMaybe == null ifTrue: [
     sb appendIndent: indent line: "}"
   ] ifFalse: [
-    trueBranchCase::IrMatchCase = | trueCaseMaybe
-      | null => TO DO: "zig backend: missing true case"
-      |=> trueCaseMaybe
-    sb appendIndent: indent line: ("if ((" + subjectExpr + ")) {")
-    this emitBoolMatchBranch: trueBranchCase :sb indent: (indent + 1) :returnType :scope
-    falseCaseMaybe == null ifTrue: [
-      elseBranchMaybe == null ifTrue: [] ifFalse: [
-        elseBlock2::IrBlock = | elseBranchMaybe
-          | null => TO DO: "zig backend: missing else branch"
-          |=> elseBranchMaybe
-        sb appendIndent: indent line: "} else {"
-        elseScope = scope copy
-        elseBlock2 blockToZigStatements: this scope: elseScope :sb indent: (indent + 1) :returnType
-        elseResultMaybe = elseBlock2 result
-        | elseResultMaybe
-        | null => []
-        |=> elseResultMaybe zigEmitAsStmt: this scope: elseScope :sb indent: (indent + 1) :returnType
-      ]
-    ] ifFalse: [
-      falseBranchCase::IrMatchCase = | falseCaseMaybe
-        | null => TO DO: "zig backend: missing false case"
-        |=> falseCaseMaybe
-      sb appendIndent: indent line: "} else {"
-      this emitBoolMatchBranch: falseBranchCase :sb indent: (indent + 1) :returnType :scope
-    ]
+    sb appendIndent: indent line: "} else {"
+    elseScope = scope copy
+    elseBlock::IrBlock = | elseBranchMaybe
+      | null => TO DO: "zig backend: missing else branch"
+      |=> elseBranchMaybe
+    elseBlock blockToZigStatements: this scope: elseScope :sb indent: (indent + 1) :returnType
+    elseResultMaybe = elseBlock result
+    | elseResultMaybe
+    | null => []
+    |=> elseResultMaybe zigEmitAsStmt: this scope: elseScope :sb indent: (indent + 1) :returnType
     sb appendIndent: indent line: "}"
   ]
 ]
 
-// ---------- type matches ----------
 
-// the union that holds the subject type and every case type, null when none
 ZigContext zigSubjectTargetUnion(subjectId): String caseIds: List(String) -> String? = [
   baseId = subjectId zigNormalizeTypeId
   isUnion = (symbols unionDefs at: baseId) != null
@@ -2565,6 +2551,13 @@ ZigContext emitValueMatch(matchExpr): IrMatchExpr sb: StringBuilder indent: Int 
 // value match as a plain if chain
 // label null means statement mode where a branch value is a statement
 // subjectName overrides the subject text after a temp binding
+// equality text for a value match condition, strings compare by value
+ZigContext zigValueMatchEquals(left): String right(right): String isString(isString): Bool -> String = [
+  ^ isString
+    ifTrue: ["core.String__eq(" + left + ", " + right + ")"]
+    ifFalse: [left + " == " + right]
+]
+
 ZigContext emitValueMatchPlain(matchExpr): IrMatchExpr sb: StringBuilder indent: Int returnType: IrTypeRef scope: ZigScope label: String? subjectName: String? -> Unit = [
   subjectMaybe = matchExpr subject
   boundName = subjectName orElse: ""
@@ -2582,6 +2575,8 @@ ZigContext emitValueMatchPlain(matchExpr): IrMatchExpr sb: StringBuilder indent:
   elseBranchMaybe = matchExpr elseBranch
   hasElse = elseBranchMaybe != null
   casesCount = matchExpr cases count
+  subjectIsString = (subjectMaybe typeRef typeId zigNormalizeTypeId) == "core_String"
+  // strings compare by value so the plain == operator is not enough
   matchExpr cases forEachIndexed: [i, c ->
     isFirst = i == 0
     isLast = i == (casesCount - 1)
@@ -2589,10 +2584,10 @@ ZigContext emitValueMatchPlain(matchExpr): IrMatchExpr sb: StringBuilder indent:
     additional = c additionalConditions
     fullCond = additional isNotEmpty ifTrue: [
         more = additional joinWith: " || " transform: [alt ->
-          "(" + subjectStr + " == " + (alt toZigExpr: this :scope) + ")"
+          "(" + (this zigValueMatchEquals: subjectStr right: (alt toZigExpr: this :scope) isString: subjectIsString) + ")"
         ]
-        "((" + subjectStr + " == " + condStr + ") || " + more + ")"
-      ] ifFalse: ["(" + subjectStr + " == " + condStr + ")"]
+        "((" + (this zigValueMatchEquals: subjectStr right: condStr isString: subjectIsString) + ") || " + more + ")"
+      ] ifFalse: ["(" + (this zigValueMatchEquals: subjectStr right: condStr isString: subjectIsString) + ")"]
     keyword = isFirst ifTrue: ["if "] ifFalse: ["} else if "]
     sb appendIndent: indent line: (keyword + fullCond + " {")
     caseScope = scope copy
@@ -2883,6 +2878,8 @@ ZigContext emitGenericErrorMatch(matchExpr): IrMatchExpr sb: StringBuilder inden
         valueName = "__matchValue" uniqueName: elseScope locals
         sb appendIndent: (indent + 1) line: ("const " + valueName + " = (" + resultName + ").value;")
         elseScope locals add: alias
+        // the alias holds the subject value so lambdas can capture it
+        elseScope localTypes at: alias put: (matchExpr subject typeRef)
         elseScope narrowedNames at: alias put: valueName
       ]
       elseBranchMaybe blockToZigStatements: this scope: elseScope sb: sb indent: (indent + 1) returnType: returnType
@@ -3010,6 +3007,8 @@ ZigContext emitDomainErrorMatch(matchExpr): IrMatchExpr sb: StringBuilder indent
         valueName = "__matchValue" uniqueName: elseScope locals
         sb appendIndent: (indent + 1) line: ("const " + valueName + " = (" + resultName + ").value;")
         elseScope locals add: alias
+        // the alias holds the subject value so lambdas can capture it
+        elseScope localTypes at: alias put: (matchExpr subject typeRef)
         elseScope narrowedNames at: alias put: valueName
       ]
       elseBranchMaybe blockToZigStatements: this scope: elseScope sb: sb indent: (indent + 1) returnType: returnType
@@ -3071,6 +3070,8 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
           ]
         |=> [
             sb appendIndent: indent line: (keyword + " " + goName + ": " + declType + " = " + rhs + ";")
+            // a var only written through a captured pointer looks unmutated to zig
+            keyword == "var" ifTrue: [sb appendIndent: indent line: ("_ = &" + goName + ";")] ifFalse: []
           ]
       ]
       valueLocal = value
@@ -3134,8 +3135,14 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
         valueExpr::IrExpr = | valueExprMaybe
           | null => TO DO: "zig backend: mut cell needs an initial value"
           |=> valueExprMaybe
+        // a statement valued initializer becomes a labeled block temp
         valueExpr zigNeedsStatements ifTrue: [
-          TO DO: "zig backend: match value for a mut cell is not supported"
+          cellTmp = "__cellInit" uniqueName: scope locals
+          tmpStr = valueExpr toZigValueExpr: ctx :scope
+          sb appendIndent: indent line: ("const " + cellTmp + ": " + (concreteRef toZigType: ctx) + " = " + tmpStr + ";")
+          emitStateOrLocalDecl rhs: ("core.newPtr(" + (concreteRef toZigType: ctx) + ", " + cellTmp + ")") declType: cellType
+          isStateLet ifFalse: [(isUsed ifFalse: [sb appendIndent: indent line: ("_ = " + goName + ";")])]
+          ^ ()
         ]
         | valueExpr
         | IrCollectionLiteral => [
@@ -3271,15 +3278,25 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
       | null => [
           fieldIsBoxed = ftMaybe ifSome: [it -> it isZigBoxFieldType: ctx]
           fieldIsBoxed ifFalse: [
-            TO DO: "zig backend: assignment to immutable field " + field
+            // a mut receiver may write a plain field even when the field
+            // type itself is not mut, which is how the lexer stores ch
+            recvIsPointer = receiver zigWritableReceiverPointerValue: ctx :scope
+            recvIsPointer ifFalse: [
+              TO DO: "zig backend: assignment to immutable field " + field
+            ]
+            recvStr = receiver toZigExpr: ctx :scope
+            valueStr = value zigCoercedValueTo: ctx :scope targetType: fieldType
+            sb appendIndent: indent line:
+              ("(" + recvStr + ")." + (field toSafeZigIdent) + " = " + valueStr + ";")
+          ] ifTrue: [
+            recvStr = receiver toZigExpr: ctx :scope
+            isMutBox = fieldType isZigMutBoxType: ctx
+            valueStr = isMutBox
+              ifTrue: [value toZigValueExpr: ctx :scope]
+              ifFalse: [value toZigBoxedCoercedValue: ctx :scope targetType: fieldType]
+            sb appendIndent: indent line:
+              ("(" + recvStr + ")." + (field toSafeZigIdent) + ".* = " + valueStr + ";")
           ]
-          recvStr = receiver toZigExpr: ctx :scope
-          isMutBox = fieldType isZigMutBoxType: ctx
-          valueStr = isMutBox
-            ifTrue: [value toZigValueExpr: ctx :scope]
-            ifFalse: [value toZigBoxedCoercedValue: ctx :scope targetType: fieldType]
-          sb appendIndent: indent line:
-            ("(" + recvStr + ")." + (field toSafeZigIdent) + ".* = " + valueStr + ";")
         ]
       |=> [
           recvIsPtr = receiver isZigPointerValue: ctx :scope

@@ -1513,6 +1513,11 @@ constructor ZigRuntimeSources coreSource -> String = """
       };
   }
 
+  // run a closure pair that yields text and keep a host failure as its text
+  pub fn hostCaptureErrorText(f: anytype) []const u8 {
+      return f.run(f.ctx) catch "bind error";
+  }
+
   // marked host templates report a precise error through the bind validator
   pub fn zigBindTodo(msg: []const u8) noreturn {
       std.debug.panic("zig bind todo: {s}", .{msg});
@@ -1771,6 +1776,8 @@ constructor ZigRuntimeSources coreSource -> String = """
       const len = content_length orelse return "";
       if (len > 8388608) return "";
       return r.readAllocAll(alloc, len) catch return "";
+  }
+
   // ---- callback helpers ----
   // lambdas travel as closure pair values so every helper here is generic
   // over the pair type and calls pair.run(pair.ctx, ...)
