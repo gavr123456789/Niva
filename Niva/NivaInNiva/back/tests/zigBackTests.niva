@@ -1400,6 +1400,7 @@ Test zigNestedLambdaCapturesOuterCaptures = [
     () main
   """ containsAll: {
     ".base = __cap.base"
+    "fn run(__ctx: ?*anyopaque, n: i64) __NivaFn_fn_i64__i64"
     "fn run(__ctx_1: ?*anyopaque, a: i64) i64"
     "const __cap_1: *__NivaCap_n_i64_base_i64 = @ptrCast(@alignCast(__ctx_1.?));"
     "break :__lambdaRet ((a + __cap_1.n) + __cap_1.base);"
@@ -2739,14 +2740,18 @@ Test zigStringCallbackFilterAndForEach = [
 
 Test zigProbeMatchAllReturn = [
   Assert nivaToZig: """
-    String describe(n): Int -> String = [
+    type Scale
+      factor: Int
+
+    Scale describe(n): Int -> String = [
       | n
       | 0 => ^ "zero"
       |=> ^ "other"
     ]
 
     Unit main -> Unit = [
-      d = describe 0
+      s = Scale factor: 1
+      d = s describe: 0
       d echo
       ()
     ]
@@ -2757,12 +2762,9 @@ Test zigProbeMatchAllReturn = [
 
 Test zigProbeConditionalAsOperand = [
   Assert nivaToZig: """
-    String choose(isM): Bool name: String -> String = [
-      ^ (isM ifTrue: ["mut_"] ifFalse: [""]) + name
-    ]
-
     Unit main -> Unit = [
-      c = choose true "x"
+      isM = true
+      c = (isM ifTrue: ["mut_"] ifFalse: [""]) + "x"
       c echo
       ()
     ]

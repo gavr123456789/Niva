@@ -630,6 +630,10 @@ constructor ZigRuntimeSources coreSource -> String = """
       return copy;
   }
 
+  pub fn String__concat(a: []const u8, b: []const u8) []const u8 {
+      return std.mem.concat(alloc, u8, &.{ a, b }) catch @panic("out of memory");
+  }
+
   pub fn String__eq(a: []const u8, b: []const u8) bool {
       return std.mem.eql(u8, a, b);
   }
@@ -1497,6 +1501,10 @@ constructor ZigRuntimeSources coreSource -> String = """
       return bind_process_run_dir(cmd, null);
   }
 
+  pub fn bind_process_run_list(cmd: std.ArrayList([]const u8), dir: ?[]const u8) anyerror!i64 {
+      return bind_process_run_dir(cmd.items, dir);
+  }
+
   pub fn bind_process_run_dir(cmd: []const []const u8, dir: ?[]const u8) anyerror!i64 {
       if (cmd.len == 0) return error.EmptyCommand;
       const result = std.process.run(alloc, app_io, .{
@@ -1536,6 +1544,19 @@ constructor ZigRuntimeSources coreSource -> String = """
   pub fn pathParent(a: std.mem.Allocator, p: []const u8) []const u8 {
       const cleaned = pathClean(a, p);
       return std.fs.path.dirname(cleaned) orelse ".";
+  }
+
+  pub fn pathRoot(a: std.mem.Allocator, p: []const u8) ?[]const u8 {
+      if (!std.fs.path.isAbsolute(p)) return null;
+      const vol = std.fs.path.diskDesignatorWindows(a, p) catch return null;
+      return vol;
+  }
+
+  pub fn pathVolumeLetter(p: []const u8) ?u21 {
+      if (std.fs.path.isAbsolute(p) and p.len >= 2 and p[1] == ':') {
+          return p[0];
+      }
+      return null;
   }
 
   pub fn pathBasename(p: []const u8) []const u8 {
