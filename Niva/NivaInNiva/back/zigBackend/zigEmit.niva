@@ -1614,11 +1614,22 @@ IrLambda zigOuterCapturesInto(captures): mut List(ZigCapture) scope: ZigScope ct
   ()
 ]
 
+// the text a read of this local emits, honoring a renames from shadowing
+ZigScope zigLocalReadText(n): String -> String = [
+  emittedMaybe = emittedNames at: n
+  narrowedMaybe = narrowedNames at: n
+  ^ | emittedMaybe
+    | null => | narrowedMaybe
+      | null => (n toSafeZigIdent)
+      |=> narrowedMaybe
+    |=> emittedMaybe
+]
+
 // one captured local with its type and the value it holds at creation
-// a renamed run fn arg is read through its emitted name
+// a renamed run fn arg or a narrowed match alias is read through its own text
 IrLambda zigOneLocalCapture(n): String scope: ZigScope ctx: ZigContext capAlias: String -> ZigCapture = [
   safeName = n toSafeZigIdent
-  outerName = (scope emittedNames at: n) orElse: safeName
+  outerName = scope zigLocalReadText: n
   localTypeMaybe = scope localTypes at: n
   localType::IrTypeRef = | localTypeMaybe
     | null => TO DO: "zig backend lambda capture needs a local type for " + n
@@ -1645,7 +1656,7 @@ IrLambda zigOneLocalCapture(n): String scope: ZigScope ctx: ZigContext capAlias:
 // one capture of a local the lambda assigns so writes reach the outer slot
 IrLambda zigAssignedLocalCapture(n): String scope: ZigScope ctx: ZigContext capAlias: String -> ZigCapture = [
   safeName = n toSafeZigIdent
-  outerName = (scope emittedNames at: n) orElse: safeName
+  outerName = scope zigLocalReadText: n
   localTypeMaybe = scope localTypes at: n
   localType::IrTypeRef = | localTypeMaybe
     | null => TO DO: "zig backend lambda capture needs a local type"
@@ -1846,6 +1857,13 @@ IrLambda zigLambdaFunctionPointerText(ctx): ZigContext scope: ZigScope expectedT
 // argNames maps each niva arg name to the uniquified zig name of the run fn
 IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: ZigScope indent: Int retType: IrTypeRef retLabel: String captures: List(ZigCapture) capName(capNameMaybe): String? runCtx(runCtxName): String capAlias: String argNames: Map(String, String) -> Unit = [
   innerScope = ZigScope new
+  // the run fn is a fresh zig scope but the enclosing names stay visible so
+  // keep them taken when a nested binding needs a shadow free name
+  // a field name is left out so an implicit read still reaches the receiver
+  scope locals forEach: [n ->
+    ((scope implicitFields contains: n) not) ifTrue: [innerScope locals add: n]
+    ()
+  ]
   innerScope locals add: runCtxName
   innerScope locals add: capAlias
   innerScope returnTypeHolder add: retType
@@ -3071,16 +3089,24 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
   token printGoLine-intoSb: sb
   | this
   | IrLet => [
-      goName = name toSafeZigIdent
+      safeGoName = name toSafeZigIdent
+      // zig has no shadowing so a name already used by an enclosing binding
+      // is emitted fresh and every read goes through the emitted names map
+      isShadowed = (scope locals contains: name) || ((scope emittedNames at: name) != null)
+      goName = isShadowed ifTrue: [safeGoName uniqueName: scope locals] ifFalse: [safeGoName]
+      isShadowed ifTrue: [scope emittedNames at: name put: goName]
       isStateLet = ctx stateNames contains: name
-      // top level state gets a module level var so it is never a local
-      isStateLet ifFalse: [scope locals add: name]
-      scope localTypes at: name put: typeRef
       mut targetIsMutCell = (isMut || typeRef isMut) && (typeRef isZigMutBoxType: ctx)
       keyword = (scope assignedNames contains: name) ifTrue: ["var"] ifFalse: ["const"]
       concreteRef = typeRef zigConcreteLetType: ctx valueMaybe: value
       // top level state gets a module level var and an assignment here
+      // the binding only counts as a local once its own initializer is built
+      // so a lambda in the initializer cannot capture the name it defines
       emitStateOrLocalDecl = [rhs::String, declType::String ->
+        isStateLet ifFalse: [
+          scope locals add: name
+          scope localTypes at: name put: typeRef
+        ]
         | isStateLet
         | true => [
             stateVarLine = "var " + goName + ": " + declType + " = undefined;"
@@ -3206,7 +3232,7 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
       ]
     ]
   | IrSetLocal => [
-      goName = name toSafeZigIdent
+      goName = (scope emittedNames at: name) orElse: (name toSafeZigIdent)
       narrowedMaybe = scope narrowedNames at: name
       isCaptureAssign = | narrowedMaybe
         | null => false
@@ -3343,7 +3369,11 @@ IrStmt toZigStmt(ctx): ZigContext scope: ZigScope sb: StringBuilder indent: Int 
       recvType = value typeRef
       unionDefMaybe = ctx zigUnionDefFor: (recvType typeId zigNormalizeTypeId)
       bindings forEach: [b ->
-        bName = b name toSafeZigIdent
+        safeBName = b name toSafeZigIdent
+        // a destructured name may collide with an enclosing binding
+        bShadowed = (scope locals contains: (b name)) || ((scope emittedNames at: (b name)) != null)
+        bName = bShadowed ifTrue: [safeBName uniqueName: scope locals] ifFalse: [safeBName]
+        bShadowed ifTrue: [scope emittedNames at: (b name) put: bName]
         scope locals add: b name
         scope localTypes at: b name put: b typeRef
         baseFieldStr = | unionDefMaybe
