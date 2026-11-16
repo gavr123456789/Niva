@@ -2736,3 +2736,37 @@ Test zigStringCallbackFilterAndForEach = [
     "core.String__forEach(s, __NivaFn_fn_u21__void{"
   }
 ]
+
+Test zigProbeMatchAllReturn = [
+  Assert nivaToZig: """
+    String describe(n): Int -> String = [
+      | n
+      | 0 => ^ "zero"
+      |=> ^ "other"
+    ]
+
+    Unit main -> Unit = [
+      d = describe 0
+      d echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {}
+]
+
+Test zigProbeConditionalAsOperand = [
+  Assert nivaToZig: """
+    String choose(isM): Bool name: String -> String = [
+      ^ (isM ifTrue: ["mut_"] ifFalse: [""]) + name
+    ]
+
+    Unit main -> Unit = [
+      c = choose true "x"
+      c echo
+      ()
+    ]
+
+    () main
+  """ containsAll: {}
+]

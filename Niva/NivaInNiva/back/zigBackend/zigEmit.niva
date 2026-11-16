@@ -1,3 +1,16 @@
+// ---------- labeled blocks ----------
+
+extend String [
+  // zig rejects a label that nothing breaks to so drop it when unused
+  // the block text decides because only the body knows if it breaks out
+  on zigLabelledBlock(body): String -> String = [
+    labelPrefix = "break :" + this
+    isBroken = (body contains: (labelPrefix + " ")) ||
+      (body contains: (labelPrefix + ";"))
+    ^ isBroken ifTrue: [this + ": " + body] ifFalse: [body]
+  ]
+]
+
 // ---------- type mapping ----------
 
 extend IrTypeRef [
@@ -912,18 +925,18 @@ extend IrBlock [
     mut resultStr::String? = null
     isUnit ifTrue: [
       ctx emitResult: result :sb indent: 1 retType: retType scope: innerScope
-      resultStr <- (label + ": {\n" + (sb toString) + "}")
+      resultStr <- (label zigLabelledBlock: ("{\n" + (sb toString) + "}"))
     ] ifFalse: [
       resultMaybe = result
       | resultMaybe
       | null => [
-          trailingReturn ifTrue: [resultStr <- (label + ": {\n" + (sb toString) + "}")] ifFalse: [
+          trailingReturn ifTrue: [resultStr <- (label zigLabelledBlock: ("{\n" + (sb toString) + "}"))] ifFalse: [
             TO DO: "zig backend: block expression without a value"
           ]
         ]
       |=> [
           resultExpr = resultMaybe zigCoercedValueTo: ctx scope: innerScope targetType: retType
-          resultStr <- (label + ": {\n" + (sb toString) + "break :" + label + " " + resultExpr + ";\n}")
+          resultStr <- (label zigLabelledBlock: ("{\n" + (sb toString) + "break :" + label + " " + resultExpr + ";\n}"))
         ]
     ]
     ^ | resultStr
@@ -942,7 +955,9 @@ IrCall boolConditionalToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
   falseBranch = isFalseFirst ifTrue: [args at: 1] ifFalse: [args at: 2]
   trueStr = trueBranch zigBranchBlockText: ctx :scope retType: typeRef
   falseStr = falseBranch zigBranchBlockText: ctx :scope retType: typeRef
-  ^ "if ((" + condition + ")) " + trueStr + " else " + falseStr
+  // the whole chain is parenthesised since an operand position would
+  // otherwise bind the following operator to the last else branch
+  ^ "(if ((" + condition + ")) " + trueStr + " else " + falseStr + ")"
 ]
 
 IrMatchExpr matchToZigIfExpr(ctx): ZigContext scope: ZigScope -> String = [
@@ -984,7 +999,8 @@ IrMatchExpr matchToZigIfExpr(ctx): ZigContext scope: ZigScope -> String = [
     result <- head + "((" + (conds at: i) + ")) " + (bodies at: i) + tail
     i <- i - 1
   ]
-  ^ result
+  // parenthesised so a following operator cannot bind to the last branch
+  ^ "(" + result + ")"
 ]
 
 extend IrExpr [
@@ -1017,15 +1033,15 @@ extend IrBlock [
     resultMaybe = result
     | resultMaybe
     | null => [
-        trailingReturn ifTrue: [label + ": { " + (sb toString) + " }"] ifFalse: [
-          retType isZigUnitType ifTrue: [label + ": { " + (sb toString) + " }"] ifFalse: [
+        trailingReturn ifTrue: [label zigLabelledBlock: ("{ " + (sb toString) + " }")] ifFalse: [
+          retType isZigUnitType ifTrue: [label zigLabelledBlock: ("{ " + (sb toString) + " }")] ifFalse: [
             TO DO: "zig backend: branch without a value"
           ]
         ]
       ]
     |=> [
         resultStr = resultMaybe zigCoercedValueTo: ctx scope: innerScope targetType: retType
-        label + ": { " + (sb toString) + "break :" + label + " " + resultStr + "; }"
+        label zigLabelledBlock: ("{ " + (sb toString) + "break :" + label + " " + resultStr + "; }")
       ]
   ]
 ]
@@ -1816,12 +1832,13 @@ IrLambda zigLambdaFunctionPointerText(ctx): ZigContext scope: ZigScope expectedT
   sb append: (pairName + "{ .ctx = " + ctxExpr + ", .run = &struct { fn run(" + runCtxName + ": ?*anyopaque" + runParams + ") ")
   sb append: retStr
   sb append: " { return "
-  sb append: retLabel
-  sb appendLine: ": {"
-  this zigLambdaFunctionBodyInto: sb ctx: ctx scope: scope
+  // the ret label only survives when a body path breaks out to it
+  bodySb = StringBuilder new
+  this zigLambdaFunctionBodyInto: bodySb ctx: ctx scope: scope
     indent: 1 retType: retType retLabel: retLabel captures: captures capName: capName
     runCtx: runCtxName capAlias: capAlias argNames: runArgNames
-  sb appendLine: "}; } }.run }"
+  sb append: (retLabel zigLabelledBlock: ("{\n" + (bodySb toString) + "}"))
+  sb appendLine: "; } }.run }"
   ^ sb toString
 ]
 
@@ -1862,20 +1879,18 @@ IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: Zig
     ()
   ]
   ctx addZigStateNamesToScope: innerScope
-  captures isEmpty ifTrue: [sb appendIndent: indent line: ("_ = " + runCtxName + ";")]
-  ifFalse: [
-      sb appendIndent: indent line:
-        ("const " + capAlias + ": *" + (capNameMaybe orElse: "") + " = @ptrCast(@alignCast(" + runCtxName + ".?));")
-    ]
+  // the body is built first so the capture alias is only declared when a
+  // capture actually reads through it since zig rejects an unused const
+  bodySb = StringBuilder new
   usedNames::mut Set(String) = #()!
   body collectUsedNamesInto: usedNames
   args forEach: [
     ((usedNames contains: it name) not) ifTrue:
-      [sb appendIndent: indent line: ("_ = " + ((argNames at: (it name)) orElse: ((it name) toSafeZigIdent)) + ";")]
+      [bodySb appendIndent: indent line: ("_ = " + ((argNames at: (it name)) orElse: ((it name) toSafeZigIdent)) + ";")]
     ()
   ]
   innerScope pushLambdaReturn: retLabel retType: retType
-  body blockToZigStatements: ctx scope: innerScope sb: sb indent: indent returnType: retType
+  body blockToZigStatements: ctx scope: innerScope sb: bodySb indent: indent returnType: retType
   trailingReturn = body zigHasTrailingReturn
   resultMaybe = body result
   | retType isZigUnitType
@@ -1883,8 +1898,8 @@ IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: Zig
       trailingReturn ifFalse: [
         | resultMaybe
         | null => []
-        |=> resultMaybe zigEmitAsStmt: ctx scope: innerScope sb: sb indent: indent returnType: retType
-        sb appendIndent: indent line: ("break :" + retLabel + ";")
+        |=> resultMaybe zigEmitAsStmt: ctx scope: innerScope sb: bodySb indent: indent returnType: retType
+        bodySb appendIndent: indent line: ("break :" + retLabel + ";")
       ]
     ]
   |=> [
@@ -1892,9 +1907,17 @@ IrLambda zigLambdaFunctionBodyInto(sb): StringBuilder ctx: ZigContext scope: Zig
         | null => TO DO: "zig backend lambda needs a result value"
         |=> resultMaybe
       valueStr = result zigCoercedValueTo: ctx scope: innerScope targetType: retType
-      sb appendIndent: indent line: ("break :" + retLabel + " " + valueStr + ";")
+      bodySb appendIndent: indent line: ("break :" + retLabel + " " + valueStr + ";")
     ]
   innerScope popLambdaReturn
+  bodyText = bodySb toString
+  captures isEmpty ifTrue: [sb appendIndent: indent line: ("_ = " + runCtxName + ";")] ifFalse: [
+      sb appendIndent: indent line:
+        ("const " + capAlias + ": *" + (capNameMaybe orElse: "") + " = @ptrCast(@alignCast(" + runCtxName + ".?));")
+      ((bodyText contains: (capAlias + ".")) not) ifTrue:
+        [sb appendIndent: indent line: ("_ = " + capAlias + ";")]
+    ]
+  sb append: bodyText
   ()
 ]
 
@@ -2487,7 +2510,7 @@ IrMatchExpr matchToZigValueExpr(ctx): ZigContext scope: ZigScope retType: IrType
             ]
         ]
         sb appendIndent: 1 line: "}"
-        label + ": {\n" + (sb toString) + "}"
+        label zigLabelledBlock: ("{\n" + (sb toString) + "}")
       ]
     | IrMatchKind.ByValue => [
         label = "__niva_match" uniqueName: scope locals
@@ -2496,7 +2519,7 @@ IrMatchExpr matchToZigValueExpr(ctx): ZigContext scope: ZigScope retType: IrType
         (subjectMaybe typeRef errors isNotEmpty) ifTrue: [
             sb = StringBuilder new
             ctx emitValueMatchWithErrors: this sb: sb indent: 1 returnType: retType scope: innerScope label: label
-            ^ label + ": {\n" + (sb toString) + "}"
+            ^ label zigLabelledBlock: ("{\n" + (sb toString) + "}")
           ]
         subjectVarName = | subjectMaybe
           | IrVarRef => subjectMaybe name
@@ -2516,7 +2539,7 @@ IrMatchExpr matchToZigValueExpr(ctx): ZigContext scope: ZigScope retType: IrType
         isLocalSubject ifTrue: [subjectForEmit <- subjectVarName]
         ctx emitValueMatch: this sb: sb indent: 1 returnType: retType scope: innerScope
           label: label subjectName: subjectForEmit
-        label + ": {\n" + (sb toString) + "}"
+        label zigLabelledBlock: ("{\n" + (sb toString) + "}")
       ]
     |=> TO DO: "zig backend does not support this match kind yet"
 ]
@@ -3039,7 +3062,7 @@ IrMatchExpr errorMatchToZigValueExpr(ctx): ZigContext scope: ZigScope retType: I
   label = "__niva_errmatch" uniqueName: scope locals
   sb = StringBuilder new
   ctx emitErrorMatch: this sb: sb indent: 1 returnType: retType scope: scope label: label
-  ^ label + ": {\n" + (sb toString) + "}"
+  ^ label zigLabelledBlock: ("{\n" + (sb toString) + "}")
 ]
 
 // ---------- statements ----------
