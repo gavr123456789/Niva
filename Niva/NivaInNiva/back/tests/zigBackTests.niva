@@ -839,6 +839,8 @@ Test zigGenericTypesAndFunctions = [
     "fn niva_main__T__pick(comptime T: type, this: T, other: T) T {"
     "const b: niva_main_Box(i64) = niva_main_Box(i64){ .value = 42 };"
     "const x: i64 = niva_main__T__pick(i64, 5, 7);"
+    "const b: niva_main_Box(i64) = niva_main_Box(i64){ .value = 42 };"
+    "const x: i64 = niva_main__T__pick(i64, 5, 7);"
   }
 ]
 

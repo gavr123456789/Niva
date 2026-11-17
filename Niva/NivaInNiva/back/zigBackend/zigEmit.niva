@@ -1115,7 +1115,30 @@ IrCall callToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
 
   this isBoolConditional ifTrue: [^ this boolConditionalToZigExpr: ctx :scope]
 
+
+
   receiverTypeMaybe = receiverType
+  // the generic maybe helpers take ?*T but scalar nullables are ?T so
+  // orElse ifNotNull ifSome and expect inline as plain zig forms when the
+  // callback is a literal lambda
+  // funcId resolved calls may carry a null msgName so fall back to the
+  // last dot segment of the function id
+  mut fidText::String = ""
+  funcId ifNotNull: [fid -> fidText <- fid]
+  ()
+  bareName = (msgNameForTry isEmpty)
+    ifTrue: [fidText substringAfterLast: "."]
+    ifFalse: [msgNameForTry substringBeforeLast: ":"]
+  isMaybe = (bareName == "orElse") || (bareName == "expect") ||
+    (bareName == "ifNotNull") || (bareName == "ifSome")
+  firstIsLambdaMaybe = args isEmpty ifTrue: [false] ifFalse: [
+      | (args first)
+        | IrLambda => true
+        |=> false
+    ]
+  isMaybe && ((bareName == "orElse") || (bareName == "expect") || firstIsLambdaMaybe) ifTrue: [
+      ^ this maybeInlineToZigExpr: ctx :scope msgName: bareName
+    ] ifFalse: []
   isStaticCoreReceiver = receiverTypeMaybe ifSome: [it ->
     ((it typeId zigNormalizeTypeId) == "core_Error") ||
     ((it typeId zigNormalizeTypeId) == "core_Compiler")
@@ -1317,6 +1340,59 @@ IrCall zigCallArgs(ctx): ZigContext scope: ZigScope -> String = [
   ^ parts joinWith: ", "
 ]
 
+// orElse ifNotNull ifSome and expect as plain zig forms over the receiver
+IrCall maybeInlineToZigExpr(ctx): ZigContext scope: ZigScope msgName(name): String -> String = [
+  | name
+  | "orElse" => [
+      (args count == 1) ifFalse: [TO DO: "zig backend: orElse needs one arg"]
+      ^ "((" + ((args first) toZigValueExpr: ctx :scope) + ") orelse " +
+        ((args at: 1) toZigValueExpr: ctx :scope) + ")"
+    ]
+  | "expect" => [
+      ^ "((" + ((args first) toZigValueExpr: ctx :scope) + ") orelse " +
+        "@panic(" + ((args at: 1) toZigValueExpr: ctx :scope) + "))"
+    ]
+  |=> [
+      lambda::IrLambda = (args first) zigAsLambda
+      lambdaRetType = lambda zigLambdaReturnType
+      recvStr = (args first) toZigValueExpr: ctx :scope
+      alias = "maybeVal" uniqueName: scope locals
+      sb = StringBuilder new
+      sb append: ("if ((" + recvStr + ")) |" + alias + "| ")
+      innerScope = scope copy
+      innerScope locals add: (lambda args first name)
+      innerScope localTypes at: (lambda args first name) put: (lambda args first typeRef)
+      innerScope emittedNames at: (lambda args first name) put: alias
+      innerScope returnTypeHolder add: lambdaRetType
+      innerScope pushLambdaReturn: "__maybeRet" retType: lambdaRetType
+      sb appendLine: ("__maybeRet: {")
+      lambda body blockToZigStatements: ctx scope: innerScope sb: sb indent: 1
+        returnType: lambdaRetType
+      resultMaybe = lambda body result
+      | lambdaRetType isZigUnitType
+      | true => [
+          (lambda body zigHasTrailingReturn) ifFalse: [
+              | resultMaybe
+              | null => []
+              |=> resultMaybe zigEmitAsStmt: ctx scope: innerScope sb: sb indent: 1 returnType: lambdaRetType
+              sb appendIndent: 1 line: "break :__maybeRet;"
+            ]
+        ]
+      |=> [
+          result::IrExpr = | resultMaybe
+            | null => TO DO: "zig backend: maybe callback needs a value"
+            |=> resultMaybe
+          valueStr = result zigCoercedValueTo: ctx scope: innerScope targetType: lambdaRetType
+          sb appendIndent: 1 line: ("break :__maybeRet " + valueStr + ";")
+        ]
+      innerScope popLambdaReturn
+      sb appendLine: "}"
+      ^ (name == "ifSome")
+          ifTrue: ["(" + (sb toString) + ") or false"]
+          ifFalse: [(sb toString) + " else {}"]
+    ]
+]
+
 IrCall coreCallToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
   msgNameMaybe = msgName
   msgNameLocal = msgNameMaybe orElse: ""
@@ -1335,6 +1411,7 @@ IrCall coreCallToZigExpr(ctx): ZigContext scope: ZigScope -> String = [
     (args isNotEmpty) && lastIsLambda &&
     ((recvId == "core_Set") || (recvId == "core_Map"))
   isInlineIter ifTrue: [^ this zigInlineIterationToZigExpr: ctx :scope]
+
   isStaticErrorRecv = (recvId == "core_Error") || (recvId == "core_Compiler")
   parts::mut List(String) = {}!
   isAnyCall = baseCoreFn startsWith: "Any__"

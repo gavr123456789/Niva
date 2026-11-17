@@ -1526,6 +1526,19 @@ constructor ZigRuntimeSources coreSource -> String = """
       return f.run(f.ctx) catch "bind error";
   }
 
+  // watch mode is not wired for zig yet; take the args so callers keep type
+  pub fn bind_host_reloadStart(project_root: []const u8, generated_dir: []const u8, entry_namespace: []const u8, runtime: []const u8, repl: bool, initial_ready: bool, on_change: anytype, on_tick: anytype) noreturn {
+      _ = project_root;
+      _ = generated_dir;
+      _ = entry_namespace;
+      _ = runtime;
+      _ = repl;
+      _ = initial_ready;
+      _ = on_change;
+      _ = on_tick;
+      @panic("host reloadStart is only used by watch");
+  }
+
   // marked host templates report a precise error through the bind validator
   pub fn zigBindTodo(msg: []const u8) noreturn {
       std.debug.panic("zig bind todo: {s}", .{msg});

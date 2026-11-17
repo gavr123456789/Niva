@@ -16,6 +16,8 @@ type ZigContext
   // active type parameter names while a generic function or type is emitted
   typeParams: mut Map(String, String)
   typeParamStack: mut List(Map(String, String))
+  // true while a free generic function body is emitted so its params are anytype
+  freeGenericHolder: mut List(Bool)
   // named closure pair types for function values, keyed by zig signature
   lambdaPairNames: mut Map(String, String)
   lambdaPairDefs: mut List(String)
@@ -200,6 +202,16 @@ ZigContext zigBoxedResultValueTo(targetType): IrTypeRef valueStr: String -> Stri
     ] ifFalse: [
       "core.newPtr(" + (targetType toZigType: this) + ", " + valueStr + ")"
     ]
+]
+
+ZigContext pushZigFreeGeneric(v): Bool -> Unit = [
+  freeGenericHolder clear
+  freeGenericHolder add: v
+  ()
+]
+
+ZigContext zigFreeGenericFlag -> Bool = [
+  ^ freeGenericHolder isEmpty not && (freeGenericHolder first)
 ]
 
 // the named closure pair type for one function signature, registered once
@@ -837,15 +849,21 @@ constructor ZigBackend [
 
   on emitFunction(fn): IrFunction ctx: ZigContext sb: StringBuilder -> Unit = [
     (fn generics isNotEmpty) ifTrue: [ctx pushZigTypeParamNames: fn generics] ifFalse: []
+    // a method of a generic type keeps monomorphic param types per
+    // instantiation, only a free generic function goes anytype
     name = ctx zigFuncNameForFn: fn
     paramDecls = (fn generics map: [g -> "comptime " + (g toSafeZigIdent) + ": type"]) +
       (fn args map: [a ->
         (a name toSafeZigIdent) + ": " + (a typeRef toZigParamType: ctx)
       ])
     argsStr = paramDecls joinWith: ", "
-    retStr = fn returnType isZigUnitType && (fn returnType errors isEmpty)
-      ifTrue: ["void"]
-      ifFalse: [fn returnType toZigResultType: ctx]
+    // a free generic function gets anytype params and a @TypeOf return so
+    // one signature serves scalar and pointer instantiations; a method of a
+    // generic type stays monomorphic per instantiation inside its type fn
+    // the return keeps the generic param name: T is comptime-known per
+    // instantiation while the params stay anytype
+    retStr = (fn returnType isZigUnitType && (fn returnType errors isEmpty))
+      ifTrue: ["void"] ifFalse: [fn returnType toZigResultType: ctx]
     fn token printGoLine-intoSb: sb
     sb appendLine: ("// funcId: " + fn id + " zigName: " + name)
     sb appendLine: ("fn " + name + "(" + argsStr + ") " + retStr + " {")
@@ -877,9 +895,10 @@ constructor ZigBackend [
       (aName == "this") ifTrue: [
         isArgUsed <- isArgUsed || thisUsedViaFields
       ]
-      isArgUsed ifFalse: [
+      (isArgUsed not) ifTrue: [
         sb appendIndent: 1 line: ("_ = " + (aName toSafeZigIdent) + ";")
       ]
+      ()
       ()
     ]
     fn body blockToZigStatements: ctx :scope :sb indent: 1 returnType: fn returnType
@@ -1079,8 +1098,8 @@ constructor ZigBackend [
     ]
 
     symbols = ZigBackend planZigSymbols: ir
-    ctx = ZigContext :symbols typeParams: #{}! typeParamStack: {}!
-      lambdaPairNames: #{}! lambdaPairDefs: {}! captureNames: #{}! captureDefs: {}!
+    mut ctx::ZigContext = ZigContext :symbols typeParams: #{}! typeParamStack: {}!
+      freeGenericHolder: {}! lambdaPairNames: #{}! lambdaPairDefs: {}! captureNames: #{}! captureDefs: {}!
       stateNames: #()! blockLabels: #()! stateVarLines: {}! stateDeclared: #()! stateTypes: #{}!
     ir packages forEach: [pkg ->
       pkg stateDefs forEach: [st ->
