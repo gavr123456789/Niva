@@ -8,7 +8,7 @@ Test typeFieldCanReferenceTypeDeclaredLater = [
     x = Box a: (Kek b: 42)
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 
   box = (result db findByTypeName: "Box" inPkg: "main") asTypeT
@@ -28,7 +28,7 @@ Test constructorReturnType = [
     x + "111"
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAst = result entryPointExpressions
 
@@ -58,7 +58,7 @@ Test errorEffectsMismatch = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   Assert that: db listOfErrors count equals: 1
 ]
@@ -72,7 +72,7 @@ Test unitReturnTypeDiscardsLastExpression = [
     () fooBar
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -85,7 +85,7 @@ Test declaredReturnTypeMustMatchLastExpression = [
     1 fooBar
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 1
 ]
 
@@ -99,7 +99,7 @@ Test nothingReturnMatchesDeclaredReturnType = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -111,7 +111,7 @@ Test errorEffectsDeclared = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -132,7 +132,7 @@ Test errorEffectsInferFromBang = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -151,7 +151,7 @@ Test declaredErrorEffectsRequireBodyErrors = [
     Unit explicitButClean -> Int!Error = [42]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
 
   Assert that: errors count equals: 2
@@ -195,7 +195,7 @@ Test tryRethrowsIntoEnclosingFunctionAndUnwrapsVariable = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 
   statementsMaybe = result fileToStatements at: "main"
@@ -217,7 +217,7 @@ Test callbackErrorsPropagateToEnclosingDeclarationAndMatch = [
     |=> [1]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 
   typedMatch = result entryPointExpressions last asMatchT
@@ -238,7 +238,7 @@ Test errorEffectsPropagateFromCall = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 1
@@ -256,7 +256,7 @@ Test errorableReceiverOnlyAllowsAnyMethods = [
     text + " new text!"
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 1
 ]
 
@@ -265,7 +265,7 @@ Test tryRequiresErrorableOrNullableReceiver = [
     value = 42 try
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   err = errors first asErrorInvalidTry
@@ -285,7 +285,7 @@ Test errorDomainDeclaredErrors = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -304,7 +304,7 @@ Test errorDomainDeclaredRoot = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -323,7 +323,7 @@ Test errorDomainDeclaredCoreError = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -350,7 +350,7 @@ Test errorDomainMatch = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -376,7 +376,7 @@ Test errorDomainMatchByCoreError = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -389,7 +389,7 @@ Test findingGenericRoot = [
     1 > 2 ifTrue: [Ses new] ifFalse: [Sis new]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAst = result entryPointExpressions
 
@@ -404,7 +404,7 @@ Test ifTrueIfFalseEmptyListInfer = [
               ifFalse: [{}]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAst = result entryPointExpressions
 
@@ -428,7 +428,7 @@ Test constructorInfersNestedGenerics = [
     y = x meow at: 0 + 2
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAst = result entryPointExpressions
 
@@ -456,7 +456,7 @@ Test unionIncludeMismatchFields = [
       | Truck
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 1
@@ -473,7 +473,7 @@ Test unionIncludeOk = [
       | Truck
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -488,7 +488,7 @@ Test unionIncludeNonUnion = [
       | Plane
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 1
@@ -514,7 +514,7 @@ Test unionIncludeMatchExhaustive = [
     | Ship => "slow" echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -530,7 +530,7 @@ Test genericsReceiverAndKwArg = [
     res = box tGeneric: 1
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAst = result entryPointExpressions
 
@@ -556,7 +556,7 @@ Test genericReceiverMissingParams = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 1
@@ -617,7 +617,7 @@ Test unionBranchesCanBeCollectionElements = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -629,7 +629,7 @@ Test charLiteralAndProtocol = [
     ch foo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -641,7 +641,7 @@ Test nestedCollectionsAndExprInBracketsTypes = [
     emptyNested::List(List(Int)) = {{} {}}
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAst = result entryPointExpressions
 
@@ -679,7 +679,7 @@ Test listMapFilterForEachChain = [
     list map: [it * 2], filter: [it > 2], forEach: [it echo]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAst = result entryPointExpressions
 
@@ -704,7 +704,7 @@ Test collectionLiteralOfBranchesTakesExpectedUnion = [
     u = {(Num v: 1)}
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   typedAst = result entryPointExpressions
   Assert that: result db listOfErrors count equals: 0
 
@@ -728,7 +728,7 @@ Test matchBranchesWrappingNarrowedValueTakeReturnType = [
     | Sym => {this}
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   // each {this} is a List(Expr), not a List(Num) and a List(Sym) that don't merge
   Assert that: result db listOfErrors count equals: 0
 ]
@@ -741,7 +741,7 @@ Test stringsAreOrdered = [
     "x" >= "y"
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   result entryPointExpressions forEach: [Assert that: it typeInfo t name equals: "Bool"]
 ]
@@ -751,7 +751,7 @@ Test listSortedWithComparator = [
     {3 1 2} sortedWith: [a, b -> a - b]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   t = result entryPointExpressions first typeInfo t asListT
   Assert that: t t name equals: "Int"
@@ -765,7 +765,7 @@ Test inlineForEachAllowsNonLocalReturn = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -781,7 +781,7 @@ Test userInlineMethodAllowsNonLocalReturn = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -797,7 +797,7 @@ Test plainMethodRejectsNonLocalReturnInCallback = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "non-local return requires an inline function", assertTrue
@@ -813,7 +813,7 @@ Test nestedInlineBranchAllowsNonLocalReturn = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -825,7 +825,7 @@ Test nonInlineMapRejectsNonLocalReturn = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "non-local return requires an inline function", assertTrue
@@ -842,7 +842,7 @@ Test nestedInlineReturnInsideNonInlineMapIsRejected = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "non-local return requires an inline function", assertTrue
@@ -881,7 +881,7 @@ Test matchBranchEndingWithReturnDoesNotDecideItsType = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -907,7 +907,7 @@ Test matchBranchEndingWithReturnDoesNotDecideItsType = [
     k = c add: 2
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   typedAst = result entryPointExpressions
 
   checkConstructor = [
@@ -945,7 +945,7 @@ Test returnWithExprInBracketsKeepsDeclaredReturnType = [
     1 sas
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -963,7 +963,7 @@ Test codeblockReturnType = [
 
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
 
 
   db = result db
@@ -995,7 +995,7 @@ Test wrongArgTypeError = [
   """
 
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
   typedAst = typedAstMaybe expect: "Missing main statements"
@@ -1017,7 +1017,7 @@ Test scopeVariables = [
   """
 
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
   typedAst = typedAstMaybe expect: "Missing main statements"
@@ -1035,7 +1035,7 @@ Test destructAssignDefinesVars = [
     name echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -1055,7 +1055,7 @@ Test destructAssignAliasesDefineVars = [
     a echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -1072,7 +1072,7 @@ Test constructorCall = [
   """
 
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
   typedAst = typedAstMaybe expect: "Missing main statements"
@@ -1091,7 +1091,7 @@ Test constructorOnCoreType = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   typedAstMaybe = result fileToStatements at: "main"
   typedAst = typedAstMaybe expect: "Missing main statements"
   msgDecl = typedAst at: 1, asMessageDeclT
@@ -1113,7 +1113,7 @@ Test getter = [
   """
 
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
   typedAst = typedAstMaybe expect: "Missing main statements"
@@ -1188,7 +1188,7 @@ Test checkGenerics = [
     res = box tGeneric: 1
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   typedAst = result entryPointExpressions
 
   // 1) check 'box' type
@@ -1219,7 +1219,7 @@ Test testGenericsMethodWithTwoGenerics = [
     res = box foo: 1 bar: 6
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   typedAst = result entryPointExpressions
 
   // check 'res' type
@@ -1237,7 +1237,7 @@ Test nullableMatchExhaustiveNarrows = [
     |=> [(x inc echo) ()]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -1251,7 +1251,7 @@ Test nullableMatchRequiresElse = [
     | null => "meh" echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 1
@@ -1270,7 +1270,7 @@ Test unionMatchVariableNarrowsSubject = [
     | Circle => shape radius
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -1289,7 +1289,7 @@ Test explicitGenericUnionMatchVariableNarrowsSubject = [
     | Baad => [x x echo]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 0
@@ -1312,7 +1312,7 @@ Test mergedMatchPatternsNarrowToCommonAncestor = [
     | Point => "p"
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   // only w exists on the common ancestor so just the merged line can resolve it
@@ -1334,7 +1334,7 @@ Test shadowCopyThisReceiverNoMatch = [
     (q y toString) echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -1355,7 +1355,7 @@ Test shadowCopyInMatchBranch = [
     d color echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -1369,7 +1369,7 @@ Test shadowCopyKind = [
     p2 = p age: 25
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
   typedAst = typedAstMaybe expect: "Missing main statements"
@@ -1390,7 +1390,7 @@ Test shadowCopyAllFieldsError = [
     p2 = p name: "qwf" age: 25
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
 
   Assert that: db listOfErrors count equals: 1
@@ -1408,7 +1408,7 @@ Test immutableNestedCopyUpdateLowersToShadowCopies = [
     updated = person wallet money value <- 13
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
   typedAst = typedAstMaybe expect: "Missing main statements"
@@ -1435,7 +1435,7 @@ Test immutableNestedCopyUpdateRejectsNonGetter = [
     updated = person wallet money same value <- 13
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 1
 ]
 
@@ -1449,7 +1449,7 @@ Test immutableNestedCopyUpdateChecksValueType = [
     updated = person wallet money value <- "wrong"
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 1
 ]
 
@@ -1467,7 +1467,7 @@ Test nullableReceiverMessageDecl = [
     w = z orDefault: "nope"
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   Assert that: db listOfErrors count equals: 0
 
@@ -1497,7 +1497,7 @@ Test nullableReceiverMessageDeclForConcreteType = [
     z = x isNil
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   Assert that: db listOfErrors count equals: 0
 
@@ -1527,7 +1527,7 @@ Test nullableReceiverExactTypeWinsOverGeneric = [
     fromExact = y orDefaultOrPanic
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   Assert that: db listOfErrors count equals: 0
 
@@ -1551,7 +1551,7 @@ Test setProtocolMethods = [
     set + #(4)
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   Assert that: db listOfErrors count equals: 0
 
@@ -1587,7 +1587,7 @@ Test structureInfoMarkdownAndTypePath = [
     Person greet -> String = "hello"
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 
   allInfo = result db structureInfo
@@ -1620,7 +1620,7 @@ Test compileTimeInfoMessage = [
     p infoFull
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 
   infoExpr = result entryPointExpressions last asUnitExprT
@@ -1637,7 +1637,7 @@ Test compileTimeInfoOnBuiltinType = [
     n info
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 
   infoExpr = result entryPointExpressions last asUnitExprT
@@ -1654,7 +1654,7 @@ Test interpolatedStringResolvesToStringConcat = [
   dollar = "$"
   quote = (34 toChar) toString
   fileMain = "type Point\n  x: Int\n\nn = 5\np = Point x: 1\nt = " + quote + dollar + "[n + 1] of " + dollar + "[p]" + quote + "\n"
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 
   tDecl = result entryPointExpressions at: 2, asVarDeclarationT
@@ -1670,7 +1670,7 @@ Test unknownMethodSuggestsClosestName = [
     x = 1 duble
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "did you mean double", assertTrue
@@ -1684,7 +1684,7 @@ Test unknownTypeSuggestsClosestName = [
     x = Persn name: "a"
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "did you mean Person", assertTrue
@@ -1698,7 +1698,7 @@ Test unknownLocalNameSuggestsClosestName = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "did you mean value", assertTrue
@@ -1724,7 +1724,7 @@ Test matchAsValueMustBeExhaustive = [
       | 3 => 4
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "must be exhaustive", assertTrue
@@ -1738,7 +1738,7 @@ Test matchAsStatementMayStayPartial = [
     y = 1
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 0
 ]
@@ -1750,7 +1750,7 @@ Test boolMatchAsValueMustCoverBothSides = [
       | true => 1
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "must be exhaustive", assertTrue
@@ -1764,7 +1764,7 @@ Test boolMatchAsValueWithBothSidesIsFine = [
       | false => 2
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -1776,7 +1776,7 @@ Test matchInReturnIsValueAndMustBeExhaustive = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "must be exhaustive", assertTrue
@@ -1791,7 +1791,7 @@ Test matchAsLastStatementOfUnitMethodMayStayPartial = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -1805,7 +1805,7 @@ Test enumMatchAsValueMustCoverAllValues = [
       | Color.Green => 2
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "missing enum values", assertTrue
@@ -1821,7 +1821,7 @@ Test enumMatchAsValueWithAllValuesIsFine = [
       | Color.Green => 2
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -1836,7 +1836,7 @@ Test multiMatchResolvesAndMergesTypes = [
       |=> 0
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   lastExpr = result entryPointExpressions last
   | lastExpr
@@ -1854,7 +1854,7 @@ Test multiMatchArityMismatchIsError = [
     | 3 => ()
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "condition groups", assertTrue
@@ -1870,7 +1870,7 @@ Test multiMatchAsValueWithoutElseIsError = [
       | 3 & 4 => 20
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "must be exhaustive", assertTrue
@@ -1886,7 +1886,7 @@ Test multiMatchAsStatementMayStayPartial = [
     ()
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]
 
@@ -1902,6 +1902,6 @@ Test multiBoolMatchAsValueFullCoverageIsFine = [
       | false & false => 4
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]

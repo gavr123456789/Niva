@@ -173,13 +173,7 @@ GoContext emitResult: IrExpr? sb: StringBuilder indent: Int retType: IrTypeRef s
 ]
 
 extend String [
-  on goNormalizeTypeId -> String = [
-    hasGeneric = this contains: "__"
-    result = hasGeneric
-        ifTrue: [this substringBefore: "__"]
-       ifFalse: [this]
-    ^ result
-  ]
+  on goNormalizeTypeId -> String = this typeIdBeforeGenerics
 
 ]
 
@@ -296,12 +290,10 @@ GoContext goTypeNameFor(typeId): String -> String = [
 ]
 
 GoContext goFieldNamesFor(typeId): String -> Set(String) = [
-  resultFields::mut Set(String) = #()!
-  normalizedTypeId = typeId goNormalizeTypeId
-  symbols fieldNames forEach: [key, names ->
-    (key == normalizedTypeId) ifTrue: [resultFields addAll: names]
-  ]
-  ^ resultFields toSet
+  namesMaybe = symbols fieldNames at: (typeId goNormalizeTypeId)
+  ^ | namesMaybe
+    | null => #()
+    |=> namesMaybe
 ]
 
 GoContext isGoUnionType(typeId): String -> Bool =
@@ -342,7 +334,7 @@ GoSymbolTable branchFieldTypeOf(unionDef): IrUnionDef field(fieldName): String -
   mut result::IrTypeRef? = null
   unionDef branches forEach: [branch ->
     (result == null) ifTrue: [
-      branchKey = ((unionDef pkgId + "_" + branch name) goNormalizeTypeId)
+      branchKey = ((branch typeIdFor: (unionDef pkgId)) goNormalizeTypeId)
       fieldMapMaybe = fieldTypesByName at: branchKey
       | fieldMapMaybe
       | null => ()
@@ -364,7 +356,7 @@ GoSymbolTable collectUnionBranchTypes(typeId): String seenUnions: mut Set(String
     | null => [concreteTypes add: normalizedTypeId]
     |=> [
       unionMaybe branches forEach: [branch ->
-        branchTypeId = unionMaybe pkgId + "_" + branch name
+        branchTypeId = branch typeIdFor: (unionMaybe pkgId)
         branch isInclude
           ifTrue: [this collectUnionBranchTypes: branchTypeId :seenUnions :concreteTypes]
           ifFalse: [concreteTypes add: (branchTypeId goNormalizeTypeId)]
@@ -390,7 +382,7 @@ GoSymbolTable firstConcreteUnionBranchTypeId(typeId): String -> String? = [
     mut result::String? = null
     unionMaybe branches forEach: [branch ->
       result == null ifTrue: [
-        branchTypeId = unionMaybe pkgId + "_" + branch name
+        branchTypeId = branch typeIdFor: (unionMaybe pkgId)
         branch isInclude
           ifTrue: [result <- this firstConcreteUnionBranchTypeId: branchTypeId]
           ifFalse: [result <- branchTypeId]
@@ -426,7 +418,7 @@ GoSymbolTable collectContainingUnionTypeIds(typeId): String seen: mut Set(String
     seen add: normalizedTypeId
   unionDefs forEach: [parentId, parentDef ->
     includesType = parentDef branches any: [branch ->
-      branch isInclude && ((parentDef pkgId + "_" + branch name goNormalizeTypeId) == normalizedTypeId)
+      branch isInclude && (((branch typeIdFor: (parentDef pkgId)) goNormalizeTypeId) == normalizedTypeId)
     ]
     includesType ifTrue: [
       result add: parentId
@@ -496,21 +488,13 @@ IrUnionDef goBranchTypeIds -> List(String) = [
   ids::mut List(String) = {}!
   branches forEach: [br ->
     br isInclude ifFalse: [
-      ids add: (pkgId + "_" + br name)
+      ids add: (br typeIdFor: pkgId)
     ]
   ]
   ^ ids toList
 ]
 
-Int goIndent -> String = [
-  sb = StringBuilder new
-  mut i = 0
-  [i < this] whileTrue: [
-    sb append: "    "
-    i <- i inc
-  ]
-  ^ sb toString
-]
+Int goIndent -> String = "    " repeat: this
 
 StringBuilder appendIndent(level): Int line: String -> Unit = [
   this append: (level goIndent)
@@ -550,7 +534,7 @@ GoContext emitBoolConditionalResult(call): IrExpr sb: StringBuilder indent: Int 
     args = call args
     condition = args first toGoValueExpr: this :scope
     msgNameLocal = call msgNameOrEmpty
-    isFalseFirst = (msgNameLocal == "ifFalse_ifTrue") || (msgNameLocal == "ifFalse__ifTrue")
+    isFalseFirst = call isFalseFirstBoolConditional
     trueBranch = isFalseFirst ifTrue: [args at: 2] ifFalse: [args at: 1]
     falseBranch = isFalseFirst ifTrue: [args at: 1] ifFalse: [args at: 2]
     sb appendIndent: indent line: ("if " + condition + " {")
@@ -760,7 +744,7 @@ GoContext emitMatchErrorStatement(matchExpr): IrMatchExpr sb: StringBuilder inde
     typeStr = c goCaseTypeStr: this :scope
     sb appendIndent: (indent + 1) line: ("case " + typeStr + ":")
     caseScope = scope copy
-    aliasStr = matchExpr goMatchAliasOrIt
+    aliasStr = matchExpr matchAliasOrIt
     caseScope locals add: aliasStr
     sb appendIndent: (indent + 2) line: (aliasStr + " := " + errName + ".(" + typeStr + ")")
     (c body collectIrRefNames contains: aliasStr) ifFalse: [
@@ -779,7 +763,7 @@ GoContext emitMatchErrorStatement(matchExpr): IrMatchExpr sb: StringBuilder inde
   ]
   |=> [
     elseScope = scope copy
-    aliasStr = matchExpr goMatchAliasOrIt
+    aliasStr = matchExpr matchAliasOrIt
     elseScope locals add: aliasStr
     // only when there's no error, and in a block of its own, so the next
     // match on errors can declare its alias too
@@ -823,18 +807,10 @@ IrMatchCase goCaseTypeStrs(ctx): GoContext scope: GoScope -> List(String) = [
   ^ typeStrs toList
 ]
 
-// alias name for match branches
-IrMatchExpr goMatchAliasOrIt -> String = [
-  alias = this typeAlias
-  ^ alias orElse: "it"
-]
-
 IrExpr isGoBoolConditional -> Bool =
   | this
   | IrCall => [
-    msgNameLocal = this msgNameOrEmpty
-    ((msgNameLocal == "ifTrue__ifFalse") || (msgNameLocal == "ifFalse_ifTrue") ||
-      (msgNameLocal == "ifFalse__ifTrue")) && (args count > 2)
+    this isBoolConditional && (args count > 2)
   ]
   |=> false
 
@@ -1428,8 +1404,7 @@ extend IrExpr [
                 baseCoreFn = recvTypeLocal coreFuncNameFromCall: msgNameLocal forMut: mutReceiver
                 isUnitBranch = (recvTypeLocal typeId goNormalizeTypeId == "core_Bool") &&
                   (typeRef isGoUnitType) &&
-                  ((msgNameLocal == "ifTrue__ifFalse") || (msgNameLocal == "ifFalse_ifTrue") ||
-                    (msgNameLocal == "ifFalse__ifTrue"))
+                  this isBoolConditional
                 coreFn = isUnitBranch ifTrue: [baseCoreFn + "Unit"] ifFalse: [baseCoreFn]
                 isMutListCall = coreFn startsWith: "List__mut_"
                 coreArgs = isMutListCall
@@ -1863,7 +1838,7 @@ extend IrExpr [
       hasValueWithoutElse = (elseBranchMaybe == null) && (kind == IrMatchKind.ByError) && (subjectIsUnit not)
       mut newElse::IrBlock? = null
       hasValueWithoutElse ifTrue: [
-        valueRef = IrVarRef typeRef: subject typeRef :token name: this goMatchAliasOrIt
+        valueRef = IrVarRef typeRef: subject typeRef :token name: this matchAliasOrIt
         newElse <- (IrBlock stmts: {} result: valueRef resultType: typeRef) goEndingWith: bindTo :token :hasValue
       ]
       elseBranchMaybe ifNotNull: [elseBlock ->

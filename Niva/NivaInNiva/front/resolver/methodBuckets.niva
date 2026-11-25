@@ -78,11 +78,5 @@ extend MethodBuckets [
     ^ buckets
   ]
 
-  on toMutable -> MethodBuckets = [
-    buckets = MethodBuckets new
-    unary forEach: [key, value -> buckets unary at: key put: value]
-    binary forEach: [key, value -> buckets binary at: key put: value]
-    keyword forEach: [key, value -> buckets keyword at: key put: value]
-    ^ buckets
-  ]
+  on toMutable -> MethodBuckets = this toImmutable
 ]

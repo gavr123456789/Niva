@@ -530,12 +530,9 @@ extend TyperDB [
   // used to build did you mean hints for unknown method errors
   on methodNamesFor(forType): NivaType -> List(String) = [
     bucketsMaybe = typeToMethodBuckets at: (forType toMangledName)
-    | bucketsMaybe
-    | null => [
-        empty::mut List(String) = {}!
-        empty toList
-      ]
-    |=> (bucketsMaybe allMethods map: [it name]) toList
+    ^ | bucketsMaybe
+      | null => {}
+      |=> (bucketsMaybe allMethods map: [it name]) toList
   ]
 
   on findUnionField(rootType): TypeT fieldName: String -> TypeTField? = [

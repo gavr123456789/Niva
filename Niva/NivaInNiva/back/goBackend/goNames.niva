@@ -8,7 +8,6 @@ extend String [
   // go import qualifier at call sites
   on goImportQualifier -> String = this substringAfterLast: "/"
 
-  // verrry badd, need iterate over symbols
   on goSanitizeIdent -> String = this sanitizeGoIdent
 
   on toSafeGoIdent -> String = [

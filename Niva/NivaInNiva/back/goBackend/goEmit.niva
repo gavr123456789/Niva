@@ -260,7 +260,7 @@ constructor GoBackend [
         def commonFields forEach: [f -> commonByName at: f name put: f typeRef]
         fieldTypesByName at: (def id goNormalizeTypeId) put: commonByName
         def branches forEach: [branch ->
-          branchTypeId = def pkgId + "_" + branch name
+          branchTypeId = branch typeIdFor: (def pkgId)
           branchNames = commonNames + ((branch fields map: [it name]) toSet)
           fieldNames at: (branchTypeId goNormalizeTypeId) put: branchNames
           branchFields::List(IrField) = def commonFields + branch fields
