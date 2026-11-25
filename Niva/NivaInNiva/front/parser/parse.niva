@@ -631,10 +631,21 @@ extend mut Parser [
     ()
   ]
 
-  on parseMatch(tok): Token -> Match = [
+  on parseMatch(tok): Token -> Expr = [
     branches::mut List::MatchBranch = {}!
     mut elseBranch::Body? = null
     subject = this nextExpression: this step
+
+    // `| x & y` starts a multi subject match
+    subjects::mut List(Expr) = {subject}!
+    [(this peek kind) == TokenType.Ampersand] whileTrue: [
+      this step
+      subjects add: (this nextExpression: this step)
+    ]
+
+    (subjects count > 1) ifTrue: [
+      ^ this parseMultiMatch: tok subjects: subjects
+    ]
 
     [
       this match: TokenType.If
@@ -655,6 +666,41 @@ extend mut Parser [
     ]
 
     Match token: tok :subject :branches :elseBranch
+  ]
+
+  // case line is split by & into groups
+  // each group is a normal single subject condition list split by |
+  on parseMultiGroups -> List(List(Expr)) = [
+    groups::mut List(List(Expr)) = {}!
+    [
+      group = this parseManyExprSplitBy: TokenType.If
+      groups add: group
+      (this peek kind) == TokenType.Ampersand
+    ] whileTrue: [this step]
+    groups isEmpty ifTrue: [TO DO: "Match conditions expected"]
+    ^ groups
+  ]
+
+  on parseMultiMatch(tok): Token subjects: List(Expr) -> Expr = [
+    branches::mut List::MultiMatchBranch = {}!
+    mut elseBranch::Body? = null
+
+    [
+      this match: TokenType.If
+      groups = this parseMultiGroups
+
+      this matchAssert: TokenType.Then
+
+      body = this parseBodyOrSingleExpr
+      branches add: (MultiMatchBranch token: tok groups: groups :body)
+
+      this match: TokenType.If
+    ] whileTrue: []
+    this match: TokenType.Else, ifTrue: [
+      elseBranch <- this parseBodyOrSingleExpr
+    ]
+
+    MultiMatch token: tok subjects: subjects branches: branches :elseBranch
   ]
   on nextStatement -> Statement = [
     savePosition = current

@@ -103,6 +103,13 @@ type MatchBranch
   additionalConditions: Body
   body: Body
 
+// each group belongs to one subject
+// first expr is the pattern and the rest are or conditions
+type MultiMatchBranch
+  token: Token
+  groups: List(List(Expr))
+  body: Body
+
 
 type DestructureBinding
   localName: String
@@ -131,6 +138,10 @@ union Expr token: Token =
   | Match
     subject: Expr
     branches: List(MatchBranch)
+    elseBranch: Body? // possible body
+  | MultiMatch
+    subjects: List(Expr)
+    branches: List(MultiMatchBranch)
     elseBranch: Body? // possible body
   | TypedExpr
     exprAst: Expr

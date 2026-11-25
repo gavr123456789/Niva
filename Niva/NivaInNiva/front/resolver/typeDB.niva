@@ -13,6 +13,7 @@ type TyperDB
   methodDeclarationNameTokens: mut Map(String, Token)
   unionRootToBranches: mut Map(String, mut Set::String)
   branchIdToParentId: mut Map(String, String)
+  enumValuesById: mut Map(String, mut List(String))
 
   typesById: mut Map(String, TypeT)
   dtc: DefaultTypesContainer
@@ -157,6 +158,7 @@ constructor TyperDB new -> TyperDB = [
     methodDeclarationNameTokens: #{}!
     unionRootToBranches: #{}!
     branchIdToParentId: #{}!
+    enumValuesById: #{}!
     :typesById
     :dtc
     :typeToMethodBuckets
@@ -292,6 +294,12 @@ extend TyperDB [
     ]
     unionRootToBranches at: rootId put: set
   ]
+
+  on registerEnumValues(t): TypeT values: List(String) -> Unit =
+    enumValuesById at: (t pkgName + "." + t name) put: (values toMutableList)
+
+  on enumValuesFor(t): TypeT -> List(String)? =
+    enumValuesById at: (t pkgName + "." + t name)
 
   on isUnionBranch(branch): TypeT ofRoot(root): TypeT -> Bool =
     (this unionBranchesDeep: root) contains: branch toIdString
@@ -1742,6 +1750,7 @@ type ResolverLookupEnvironment
   methodDeclarationNameTokens: Map(String, Token)
   unionRootToBranches: Map(String, Set(String))
   branchIdToParentId: Map(String, String)
+  enumValuesById: Map(String, List(String))
   typesById: Map(String, TypeT)
   dtc: DefaultTypesContainer
   typeToMethodBuckets: Map(String, MethodBuckets)
@@ -1767,6 +1776,8 @@ TyperDB toResolverLookupEnvironment -> ResolverLookupEnvironment = [
   typesWithSameNames forEach: [key, values -> sameNames at: key put: values toList]
   unionBranches::mut Map(String, Set(String)) = #{}!
   unionRootToBranches forEach: [key, values -> unionBranches at: key put: values toSet]
+  enumValuesSnapshot::mut Map(String, List(String)) = #{}!
+  enumValuesById forEach: [key, vals -> enumValuesSnapshot at: key put: vals toList]
 
   methods::mut Map(String, MethodBuckets) = #{}!
   typeToMethodBuckets forEach: [receiverTypeKey, values ->
@@ -1796,6 +1807,7 @@ TyperDB toResolverLookupEnvironment -> ResolverLookupEnvironment = [
     methodDeclarationNameTokens: methodDeclarationNameTokens toMap
     unionRootToBranches: unionBranches toMap
     branchIdToParentId: branchIdToParentId toMap
+    enumValuesById: enumValuesSnapshot toMap
     typesById: typesById toMap
     :dtc
     typeToMethodBuckets: methods toMap
@@ -1851,6 +1863,11 @@ ResolverLookupEnvironment newTyperDB -> TyperDB = [
     copyInstantiations at: receiverType put: values toMutableMap
   ]
 
+  copyEnumValues::mut Map(String, mut List(String)) = #{}!
+  enumValuesById forEach: [key, vals ->
+    copyEnumValues at: key put: vals toMutableList
+  ]
+
   errorsMutable = errors toMutableList
   internalTypes = internalTypesCache toMutableMap
   typeTokens = typeDeclarationTokens toMutableMap
@@ -1878,6 +1895,7 @@ ResolverLookupEnvironment newTyperDB -> TyperDB = [
     typeDeclarationTokens: typeTokens typeDeclarationNameTokens: typeNameTokens
     methodDeclarationTokens: methodTokens methodDeclarationNameTokens: methodNameTokens
     unionRootToBranches: copyUnionBranches branchIdToParentId: parents
+    enumValuesById: copyEnumValues
     typesById: typesByIdMutable :dtc
     typeToMethodBuckets: copyMethods
     genericReceiverMethods: genericTemplates nullableMethods: copyNullable

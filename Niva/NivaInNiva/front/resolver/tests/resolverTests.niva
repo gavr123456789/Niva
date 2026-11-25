@@ -1703,3 +1703,192 @@ Test suggestionsEmptyWhenNothingIsClose = [
   matches = Suggestions matchesFor: "zzzzzz" candidates: {"a" "b" "person"}
   Assert that: matches isEmpty equals: true
 ]
+
+Test matchAsValueMustBeExhaustive = [
+  fileMain = """
+    x = | 1
+      | 2 => 2
+      | 3 => 4
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "must be exhaustive", assertTrue
+]
+
+Test matchAsStatementMayStayPartial = [
+  fileMain = """
+    | 1
+    | 2 => 2 echo
+    | 3 => 3 echo
+    y = 1
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 0
+]
+
+Test boolMatchAsValueMustCoverBothSides = [
+  fileMain = """
+    flag = true
+    x = | flag
+      | true => 1
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "must be exhaustive", assertTrue
+]
+
+Test boolMatchAsValueWithBothSidesIsFine = [
+  fileMain = """
+    flag = true
+    x = | flag
+      | true => 1
+      | false => 2
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+]
+
+Test matchInReturnIsValueAndMustBeExhaustive = [
+  fileMain = """
+    Int f -> Int = [
+      ^ | 1
+        | 2 => 2
+    ]
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "must be exhaustive", assertTrue
+]
+
+Test matchAsLastStatementOfUnitMethodMayStayPartial = [
+  fileMain = """
+    Unit f -> Unit = [
+      | 1
+      | 2 => ()
+      | 3 => ()
+    ]
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+]
+
+Test enumMatchAsValueMustCoverAllValues = [
+  fileMain = """
+    enum Color = Red | Green | Blue
+    c = Color.Red
+
+    x = | c
+      | Color.Red => 1
+      | Color.Green => 2
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "missing enum values", assertTrue
+]
+
+Test enumMatchAsValueWithAllValuesIsFine = [
+  fileMain = """
+    enum Color = Red | Green
+    c = Color.Red
+
+    x = | c
+      | Color.Red => 1
+      | Color.Green => 2
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+]
+
+Test multiMatchResolvesAndMergesTypes = [
+  fileMain = """
+    x = 1
+    y = 2
+
+    r = | x & y
+      | 1 & 2 => 10
+      | 3 & 4 => 20
+      |=> 0
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  lastExpr = result entryPointExpressions last
+  | lastExpr
+    | VarDeclarationT => Assert that: lastExpr value typeInfo t name equals: "Int"
+    |=> TO DO: "VarDeclarationT expected"
+]
+
+Test multiMatchArityMismatchIsError = [
+  fileMain = """
+    x = 1
+    y = 2
+
+    | x & y
+    | 1 & 2 => ()
+    | 3 => ()
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "condition groups", assertTrue
+]
+
+Test multiMatchAsValueWithoutElseIsError = [
+  fileMain = """
+    x = 1
+    y = 2
+
+    r = | x & y
+      | 1 & 2 => 10
+      | 3 & 4 => 20
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "must be exhaustive", assertTrue
+]
+
+Test multiMatchAsStatementMayStayPartial = [
+  fileMain = """
+    x = 1
+    y = 2
+
+    | x & y
+    | 1 & 2 => 10 echo
+    ()
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+]
+
+Test multiBoolMatchAsValueFullCoverageIsFine = [
+  fileMain = """
+    a = true
+    b = false
+
+    r = | a & b
+      | true & true => 1
+      | true & false => 2
+      | false & true => 3
+      | false & false => 4
+  """
+
+  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+]

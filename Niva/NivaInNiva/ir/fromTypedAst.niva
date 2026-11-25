@@ -413,6 +413,7 @@ TypedExpr2 toIrExpr(db): TyperDB currentPkg: String typeFieldsById: Map(String, 
     | MessageSendT => this toIrExprFromMsg: db :currentPkg :typeFieldsById :thisTypeRef
     | CodeBlockT => this toIrLambdaExpr: db :currentPkg :typeFieldsById :thisTypeRef
     | MatchT => this toIrMatchExpr: db :currentPkg :typeFieldsById :thisTypeRef
+    | MultiMatchT => this toIrMultiMatchExpr: db :currentPkg :typeFieldsById :thisTypeRef
 ]
 
 TypedExpr2 toIrStmt(db): TyperDB currentPkg: String typeFieldsById: Map(String, List(IrField)) thisTypeRef: IrTypeRef? -> IrStmt = [
@@ -623,6 +624,125 @@ MatchT toIrMatchExpr(db): TyperDB currentPkg: String typeFieldsById: Map(String,
   exprType = typeInfo toIrTypeRef
   IrMatchExpr typeRef: exprType :token :kind subject: subjectExpr :cases elseBranch: elseBlock :typeAlias :subjectIsUnit
 ]
+
+// a multi subject match is lowered into nested single subject matches
+// level 0 keeps one case per remaining combined case
+// deeper levels hold one case and fall back to the rest of the cases
+MultiMatchT toIrMultiMatchExpr(db): TyperDB currentPkg: String typeFieldsById: Map(String, List(IrField)) thisTypeRef: IrTypeRef? -> IrExpr = [
+  exprType = typeInfo toIrTypeRef
+  elseBlockMaybe = elseBranch
+  elseBlockIr = | elseBlockMaybe
+    | null => null
+    |=> elseBlockMaybe toIrBlock: db :currentPkg :typeFieldsById :thisTypeRef
+
+  ^ this irMultiRest: 0 db: db currentPkg: currentPkg typeFieldsById: typeFieldsById
+      thisTypeRef: thisTypeRef exprType: exprType elseBlockIr: elseBlockIr
+]
+
+MultiMatchT irMultiRest(startCase): Int db: TyperDB currentPkg: String typeFieldsById: Map(String, List(IrField)) thisTypeRef: IrTypeRef? exprType: IrTypeRef elseBlockIr: IrBlock? -> IrExpr = [
+  k = branches count
+  subjectT = subjects first
+  subjectIr = subjectT toIrExpr: db :currentPkg :typeFieldsById :thisTypeRef
+
+  slots::mut List(List(TypedExpr2)) = {}!
+  mut i = startCase
+  [i < k] whileTrue: [
+    slots add: ((branches at: i) groups first)
+    i <- i + 1
+  ]
+
+  kind = this irSlotKind: (slots map: [it first]) subjectT: subjectT
+  alias = this irTypeAlias: kind subjectT: subjectT
+
+  cases::mut List(IrMatchCase) = {}!
+  slots forEachIndexed: [idx, slot ->
+    caseIdx = startCase + idx
+    chainExpr = this irMultiChain: 1 caseIdx: caseIdx db: db currentPkg: currentPkg
+      typeFieldsById: typeFieldsById thisTypeRef: thisTypeRef exprType: exprType elseBlockIr: elseBlockIr
+    bodyBlock = IrBlock stmts: {} result: chainExpr resultType: exprType
+    cases add: (this irCaseFromSlot: slot kind: kind bodyBlock: bodyBlock db: db
+      currentPkg: currentPkg typeFieldsById: typeFieldsById thisTypeRef: thisTypeRef)
+  ]
+
+  IrMatchExpr typeRef: exprType token: this token :kind subject: subjectIr cases: cases elseBranch: elseBlockIr typeAlias: alias subjectIsUnit: false
+]
+
+MultiMatchT irMultiChain(level): Int caseIdx: Int db: TyperDB currentPkg: String typeFieldsById: Map(String, List(IrField)) thisTypeRef: IrTypeRef? exprType: IrTypeRef elseBlockIr: IrBlock? -> IrExpr = [
+  k = branches count
+  br = branches at: caseIdx
+  slot = br groups at: level
+  subjectT = subjects at: level
+  subjectIr = subjectT toIrExpr: db :currentPkg :typeFieldsById :thisTypeRef
+
+  firstCond::mut List(TypedExpr2) = {}!
+  firstCond add: (slot first)
+  kind = this irSlotKind: firstCond subjectT: subjectT
+  alias = this irTypeAlias: kind subjectT: subjectT
+
+  nextBodyIr =
+    (level == (subjects count - 1))
+      ifTrue: [br body toIrBlock: db :currentPkg :typeFieldsById :thisTypeRef]
+      ifFalse: [
+        inner = this irMultiChain: (level + 1) caseIdx: caseIdx db: db currentPkg: currentPkg
+          typeFieldsById: typeFieldsById thisTypeRef: thisTypeRef exprType: exprType elseBlockIr: elseBlockIr
+        IrBlock stmts: {} result: inner resultType: exprType
+      ]
+
+  mut elseIr::IrBlock? = elseBlockIr
+  (caseIdx + 1 < k) ifTrue: [
+    rest = this irMultiRest: (caseIdx + 1) db: db currentPkg: currentPkg typeFieldsById: typeFieldsById
+      thisTypeRef: thisTypeRef exprType: exprType elseBlockIr: elseBlockIr
+    elseIr <- (IrBlock stmts: {} result: rest resultType: exprType)
+  ]
+
+  caseIr = this irCaseFromSlot: slot kind: kind bodyBlock: nextBodyIr db: db
+    currentPkg: currentPkg typeFieldsById: typeFieldsById thisTypeRef: thisTypeRef
+
+  IrMatchExpr typeRef: exprType token: this token :kind subject: subjectIr cases: {caseIr} elseBranch: elseIr typeAlias: alias subjectIsUnit: false
+]
+
+MultiMatchT irCaseFromSlot(slot): List(TypedExpr2) kind: IrMatchKind bodyBlock: IrBlock db: TyperDB currentPkg: String typeFieldsById: Map(String, List(IrField)) thisTypeRef: IrTypeRef? -> IrMatchCase = [
+  condT = slot first
+  condIr = (kind == IrMatchKind.ByType)
+    ifTrue: [
+      IrTypeRefExpr typeRef: (condT typeInfo toIrTypeRef) token: condT token ref: (condT typeInfo toIrTypeRef)
+    ]
+    ifFalse: [condT toIrExpr: db :currentPkg :typeFieldsById :thisTypeRef]
+  addConds = (slot drop: 1) map: [it toIrExpr: db :currentPkg :typeFieldsById :thisTypeRef]
+  asserted = | condIr
+    | IrTypeRefExpr => condIr ref
+    |=> null
+  ^ IrMatchCase condition: condIr additionalConditions: addConds body: bodyBlock assertedTypeRef: asserted
+]
+
+MultiMatchT irSlotKind(slotConds): List(TypedExpr2) subjectT: TypedExpr2 -> IrMatchKind = [
+  mut allTypeBranches = true
+  slotConds forEach: [condT ->
+    | condT
+    | IdentifierT => [
+      pathMaybe = condT path
+      isEnumValue = | pathMaybe
+        | null => false
+        |=> pathMaybe count > 1
+      (condT isNameOfTheType && (isEnumValue not)) ifFalse: [allTypeBranches <- false]
+    ]
+    |=> allTypeBranches <- false
+  ]
+  allTypeBranches ifTrue: [IrMatchKind.ByType] ifFalse: [
+    (subjectT typeInfo t isBoolType) ifTrue: [IrMatchKind.ByBool] ifFalse: [IrMatchKind.ByValue]
+  ]
+]
+
+MultiMatchT irTypeAlias(kind): IrMatchKind subjectT: TypedExpr2 -> String? =
+  | kind
+  | IrMatchKind.ByType => [
+      | subjectT
+      | IdentifierT => [
+        (subjectT name == "this") ifTrue: ["this"] ifFalse: [subjectT name]
+      ]
+      |=> null
+    ]
+  |=> null
 
 MessageSendT toIrInlineIterationWithLambda(callback): IrLambda db: TyperDB currentPkg: String typeFieldsById: Map(String, List(IrField)) thisTypeRef: IrTypeRef? -> IrExpr = [
   callbackArgs = callback args

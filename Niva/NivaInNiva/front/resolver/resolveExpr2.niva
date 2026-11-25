@@ -45,6 +45,19 @@ Expr collectExprRefNames(refs): mut Set(String) -> Unit = [
     | null => []
     |=> elseBranchMaybe unTypedBody forEach: [it collectExprRefNames: refs]
   ]
+  | MultiMatch => [
+    subjects forEach: [it collectExprRefNames: refs]
+    branches forEach: [br ->
+      br groups forEach: [group ->
+        group forEach: [it collectExprRefNames: refs]
+      ]
+      br body unTypedBody forEach: [it collectExprRefNames: refs]
+    ]
+    elseBranchMaybe = elseBranch
+    | elseBranchMaybe
+    | null => []
+    |=> elseBranchMaybe unTypedBody forEach: [it collectExprRefNames: refs]
+  ]
   | CollectionLiteral => elements unTypedBody forEach: [it collectExprRefNames: refs]
   | InterpolatedString => parts forEach: [it collectExprRefNames: refs]
   | LiteralExpr => []
@@ -111,7 +124,20 @@ extend Body [
           |=> (isLast ifTrue: [expectedType] ifFalse: [null])
         ]
 
-      typed = expr toTypedExprFromDb2: db withContext: c expectedType: expectedForExpr
+      // a match in statement position may stay partial
+      // its value is discarded so the result type is unit anyway
+      isStatementExpr =
+        | expr
+        | ReturnStatement => false
+        |=> [
+          (isLast not) || (| expectedForExpr
+            | null => false
+            |=> (expectedForExpr sameTypeAs: (db dtc unit)))
+        ]
+
+      typed = isStatementExpr
+        ifTrue: [expr toTypedExprFromDb2AsStatement: db withContext: c expectedType: expectedForExpr]
+        ifFalse: [expr toTypedExprFromDb2: db withContext: c expectedType: expectedForExpr]
       typeOfExpr = typed typeInfo t
       | typeOfExpr | Unknown => [
         TO DO: "unknown expression type at " + typed token toPosition + " for " + expr toString
@@ -257,7 +283,90 @@ NivaType widenedTo(expected): NivaType? db: TyperDB -> NivaType = | expected
     |=> this
   ]
 
+MatchBranchT coversEnumValue(value): String -> Bool = [
+  conditionMatches = this condition isEnumValuePattern: value
+  conditionMatches ifTrue: [true] ifFalse: [
+    this additionalConditions v any: [it isEnumValuePattern: value]
+  ]
+]
+
+TypedExpr2 isEnumValuePattern(value): String -> Bool =
+  | this
+  | IdentifierT => [
+      pathMaybe = this path
+      | pathMaybe
+      | null => this name == value
+      |=> (pathMaybe last) == value
+    ]
+  |=> false
+
+MatchBranchT coversBoolLiteral(lit): String -> Bool = [
+  conditionMatches =
+    | this condition
+    | BooleanExprT => this condition token lexeme == lit
+    |=> false
+  conditionMatches ifTrue: [true] ifFalse: [
+    this additionalConditions v any: [expr ->
+      | expr
+      | BooleanExprT => expr token lexeme == lit
+      |=> false
+    ]
+  ]
+]
+
 extend TyperDB [
+  // one slot of a multi subject match must cover its own subject
+  // returns true when the slot is exhaustive
+  on checkSlotExhaustiveness(subjectType): NivaType branches: List(MatchBranchT) token: Token -> Bool = [
+    | subjectType
+    | TypeT => [
+      isUnionLike = (this isUnionRoot: subjectType) || ((this findUnionParent: subjectType) != null)
+      isUnionLike ifTrue: [
+        this checkUnionMatchExhaustiveness: subjectType branches: branches elseBranch: null token: token
+        true
+      ] ifFalse: [
+        enumValuesMaybe = this enumValuesFor: subjectType
+        | enumValuesMaybe
+        | null => [
+          this addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+          false
+        ]
+        |=> [
+          missing = enumValuesMaybe filter: [value ->
+            branches any: [it coversEnumValue: value], not
+          ]
+          missing isNotEmpty ifTrue: [
+            missingStr = missing joinWith: ", "
+            this addErrorMessage: (LazyError tok: token msg: "Match used as a value is missing enum values: " + missingStr)
+          ]
+          missing isEmpty
+        ]
+      ]
+    ]
+    | NullableT => [
+      this addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+      false
+    ]
+    | BoolT => [
+      hasTrue = branches any: [it coversBoolLiteral: "true"]
+      hasFalse = branches any: [it coversBoolLiteral: "false"]
+      (hasTrue && hasFalse) ifTrue: [true] ifFalse: [
+        this addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+        false
+      ]
+    ]
+    |=> [
+      this addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+      false
+    ]
+  ]
+
+  // generic unions keep their branches under the plain type id
+  on isUnionRoot(t): TypeT -> Bool = [
+    direct = unionRootToBranches at: (t pkgName + "." + t name)
+    direct != null
+  ]
+
   on checkUnionMatchExhaustiveness(subjectType): NivaType branches: List(MatchBranchT) elseBranch: TypedBody? token: Token = [
     | subjectType
     | TypeT => [
@@ -524,10 +633,17 @@ InterpolatedString resolveInterpolatedString(db): TyperDB withContext(c): Contex
   ]
 ]
 
-Expr toTypedExprFromDb2: TyperDB withContext: Context -> TypedExpr2 =
-  this :toTypedExprFromDb2 :withContext expectedType: null
+Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context -> TypedExpr2 =
+  this toTypedExprFromDb2Full: db withContext: c expectedType: null asStatement: false
 
-Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaType? -> TypedExpr2 = [
+Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaType? -> TypedExpr2 =
+  this toTypedExprFromDb2Full: db withContext: c :expectedType asStatement: false
+
+// statement position only matters for match exhaustiveness
+Expr toTypedExprFromDb2AsStatement(db): TyperDB withContext(c): Context expectedType: NivaType? -> TypedExpr2 =
+  this toTypedExprFromDb2Full: db withContext: c :expectedType asStatement: true
+
+Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: NivaType? asStatement: Bool -> TypedExpr2 = [
   result::TypedExpr2 = | this
   | CharExpr    => CharExprT :token typeInfo: db dtc char toTypeInfoDefault
   | IntExpr     => IntExprT :token typeInfo: db dtc int toTypeInfoDefault
@@ -1361,6 +1477,165 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
       ]
     ]
     |=> []
+
+    // a match used as a value must be exhaustive
+    // statement position is allowed to stay partial
+    asStatement ifFalse: [
+      isErrorMatch ifFalse: [
+        elseBranchT == null ifTrue: [
+          | subjectType
+          | TypeT => [
+            isUnionLike = (db isUnionRoot: subjectType) || ((db findUnionParent: subjectType) != null)
+            isUnionLike ifTrue: [] ifFalse: [
+              enumValuesMaybe = db enumValuesFor: subjectType
+              | enumValuesMaybe
+              | null => [
+                db addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+              ]
+              |=> [
+                missing = enumValuesMaybe filter: [value ->
+                  branchesT any: [it coversEnumValue: value], not
+                ]
+                missing isNotEmpty ifTrue: [
+                  missingStr = missing joinWith: ", "
+                  db addErrorMessage: (LazyError tok: token msg: "Match used as a value is missing enum values: " + missingStr)
+                ]
+              ]
+            ]
+          ]
+          | NullableT => [] // checked above
+          | BoolT => [
+            hasTrue = branchesT any: [it coversBoolLiteral: "true"]
+            hasFalse = branchesT any: [it coversBoolLiteral: "false"]
+            (hasTrue && hasFalse) ifFalse: [
+              db addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+            ]
+          ]
+          |=> [
+            db addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+          ]
+        ]
+      ]
+    ]
+
+    ^ newAst
+  ]
+  | MultiMatch => [
+
+    rawElseBranch = this elseBranch // local smart cast
+    subjectsT = subjects map: [it toTypedExprFromDb2: db withContext: c]
+    hasErrorSubject = subjectsT any: [it typeInfo listOfErrors isNotEmpty]
+
+    branches forEach: [br ->
+      br groups count == subjects count ifFalse: [
+        db addErrorMessage: (LazyError tok: br token msg: "Match branch has " + (br groups count toString) + " condition groups but there are " + (subjects count toString) + " subjects")
+      ]
+    ]
+
+    branchesT = branches map: [br ->
+      (br groups count == subjects count) ifFalse: [
+        MultiMatchBranchT
+          token: br token
+          groups: {}
+          body: (TypedBody v: {}! t: db dtc unit listOfErrors: {}!)
+      ] ifTrue: [
+        mut slotContext = c
+        groupsT = br groups mapIndexed: [slotIdx, group ->
+          subjectT = subjectsT at: slotIdx
+          conditionT = (group first) toTypedExprFromDb2: db withContext: slotContext
+          additionalBody = Body unTypedBody: ((group drop: 1) toMutableList)
+          additionalT = additionalBody resolveBody2: db withContext: slotContext
+          isTypeBranch = | conditionT
+            | IdentifierT => conditionT isNameOfTheType
+            |=> false
+          isTypeBranch ifTrue: [
+            newC = Context fromParent: slotContext
+            | subjectT
+            | IdentifierT => [
+              (subjectT isNameOfTheType || (subjectT name == "this")) ifFalse: [
+                newC defineVar: subjectT name withType: conditionT typeInfo
+              ]
+            ]
+            |=> []
+            slotContext <- newC
+          ] ifFalse: []
+          conds::mut List(TypedExpr2) = {conditionT}!
+          additionalT v forEach: [conds add: it]
+          conds
+        ]
+        bodyT = br body resolveBody2: db withContext: slotContext :expectedType
+        MultiMatchBranchT token: br token groups: groupsT body: bodyT
+      ]
+    ]
+
+    returnTypes::mut List(NivaType) = {}!
+    branchesT forEach: [br -> returnTypes add: (br body t)]
+    elseT = | rawElseBranch
+      | null => null
+      |=> rawElseBranch resolveBody2: db withContext: c :expectedType
+    elseT ifNotNull: [it -> returnTypes add: (it t)]
+
+    matchType =
+      returnTypes isEmpty
+        ifTrue: [db dtc unit]
+        ifFalse: [
+          merged = db mergeTypesByUnion: returnTypes
+          | merged
+          | null => [
+            db addErrorMessage: (ErrorWrongArgType
+                                  tok: token
+                                  msg: "Match branches return incompatible types")
+            returnTypes first
+          ]
+          |=> merged
+        ]
+
+    matchErrors::mut List(NivaType) = {}!
+    subjectsT forEach: [sub ->
+      sub typeInfo listOfErrors forEach: [matchErrors add: it]
+    ]
+    branchesT forEach: [br ->
+      br groups forEach: [group ->
+        group forEach: [expr ->
+          expr typeInfo listOfErrors forEach: [matchErrors add: it]
+        ]
+      ]
+      br body listOfErrors forEach: [matchErrors add: it]
+    ]
+    elseT ifNotNull: [it ->
+      it listOfErrors forEach: [matchErrors add: it]
+    ]
+
+    newAst = MultiMatchT
+      :token
+      typeInfo: (TypeInfo t: matchType isMut: false listOfErrors: (matchErrors normalizeErrorList))
+      subjects: subjectsT
+      branches: branchesT
+      elseBranch: elseT
+
+    // a multi match used as a value must have every slot exhaustive
+    asStatement ifFalse: [
+      hasErrorSubject ifFalse: [
+        elseT == null ifTrue: [
+          wrongArity = branches any: [it groups count != subjects count]
+          wrongArity ifFalse: [
+            mut slotOk = true
+            subjectsT forEachIndexed: [slotIdx, subjectT ->
+              slotOk ifTrue: [
+                synthBranches = branchesT map: [br ->
+                  group = br groups at: slotIdx
+                  MatchBranchT
+                    condition: (group first)
+                    additionalConditions: (TypedBody v: ((group drop: 1) toMutableList) t: db dtc bool listOfErrors: {}!)
+                    body: (TypedBody v: {}! t: db dtc unit listOfErrors: {}!)
+                ]
+                slotOk <- (db checkSlotExhaustiveness: (subjectT typeInfo t) branches: synthBranches token: token)
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]
 
     ^ newAst
   ]
