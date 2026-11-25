@@ -1229,3 +1229,27 @@ Test goThrowCapturesStack = [
     ]
   """ containsAll: {"\"runtime/debug\"" "main_Boom{\"bad\", \"\", nil, string(debug.Stack())}"}
 ]
+
+Test goMultiMatchValueCodegen = [
+  Assert nivaToGo: """
+    x = 1
+    y = 2
+
+    r = | x & y
+      | 1 & 2 => 10
+      | 3 & 4 => 20
+      |=> 0
+  """ containsAll: {"__matchSubject == 1" "__matchSubject_1 == 2" "__matchSubject_2 == 3" "__matchSubject_3 == 4"}
+]
+
+Test goMultiMatchWithoutElsePanics = [
+  Assert nivaToGo: """
+    x = 1
+    y = 2
+
+    r = | x & y
+      | 1 & 2 => 10
+      | 3 & 4 => 20
+      |=> 0
+  """ containsAll: {"} else {"} containsNone: {"panic(\"unmatched value\")"}
+]

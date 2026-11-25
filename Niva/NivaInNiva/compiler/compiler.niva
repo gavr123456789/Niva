@@ -126,6 +126,27 @@ static NivaBuildSystem lspBackendFromManifest(root): String withIO(io): IO_Conta
     ]
 ]
 
+// check host tools needed by backends and fail early with a clear message
+static NivaBuildSystem requireCommands(commands): List(String) withIO(io): IO_Container -> Unit = [
+  // run the lookup through sh so the check works the same on mac and linux
+  commands forEach: [command ->
+    found = io runProgram args: {"sh" "-c" ("command -v " + command + " >/dev/null 2>&1")}
+    found != 0 ifTrue: [TO DO: (NivaBuildSystem missingCommandMessage: command)]
+  ]
+]
+
+static NivaBuildSystem missingCommandMessage(command): String -> String = [
+  hint = | command
+    | "go" => "install go from go.dev"
+    | "bb" => "install babashka"
+    | "clojure" => "install the clojure cli"
+    | "jolt" => "install jolt"
+    | "ixgo" => "install ixgo"
+    | "native-image" => "install graalvm native image"
+    |=> "check that the tool is installed"
+  ^ "required command " + command + " is not found in path " + hint
+]
+
 
 constructor NivaBuildSystem [
     on findAllFilesFrom(path): String? withIO(io): IO_Container backend: String -> List(NivaSourceInput) = [
@@ -471,6 +492,38 @@ constructor NivaCompiler [
           lspRootFile = lspRootMaybe orElse: "main.niva"
           LspServer run: lspRootFile withIO: io verbose: verbose
           ()
+        ]
+
+        // fail early when the host tools for the selected backend are missing
+        requiredCommands::mut List(String) = {}!
+        | backend
+          | CompilerBackend.Go => [
+            goInterprets
+              ifTrue: [requiredCommands add: "ixgo"]
+              ifFalse: [requiredCommands add: "go"]
+          ]
+          | CompilerBackend.Clj => [
+            option == CompilerOption.Run ifTrue: [
+              | runtime
+              | CompilerRuntime.Jvm => requiredCommands add: "clojure"
+              | CompilerRuntime.Jolt => requiredCommands add: "jolt"
+              |=> requiredCommands add: "bb"
+            ]
+            option == CompilerOption.Build ifTrue: [
+              cljTarget == CljTarget.Jolt
+                ifTrue: [requiredCommands add: "jolt"]
+                ifFalse: [requiredCommands add: "bb"]
+              nativeBuild ifTrue: [requiredCommands add: "native-image"]
+            ]
+            option == CompilerOption.Watch ifTrue: [
+              runtime == CompilerRuntime.Bb
+                ifTrue: [requiredCommands add: "bb"]
+                ifFalse: [requiredCommands add: "clojure"]
+            ]
+          ]
+          |=> ()
+        requiredCommands isNotEmpty ifTrue: [
+          NivaBuildSystem requireCommands: requiredCommands withIO: io
         ]
 
 

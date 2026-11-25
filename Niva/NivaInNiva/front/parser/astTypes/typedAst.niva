@@ -45,6 +45,17 @@ union TypedExpr2 token: Token typeInfo: TypeInfo =
   subject: TypedExpr2
   branches: List(MatchBranchT)
   elseBranch: TypedBody? // possible body
+| MultiMatchT
+  subjects: List(TypedExpr2)
+  branches: List(MultiMatchBranchT)
+  elseBranch: TypedBody? // possible body
+
+// each group belongs to one subject
+// first expr is the pattern and the rest are or conditions
+type MultiMatchBranchT
+  token: Token
+  groups: List(List(TypedExpr2))
+  body: TypedBody
 
 IdentifierT toString -> String = [
     pathMaybe = path
@@ -115,6 +126,29 @@ TypedExpr2 containsNonLocalReturn -> Bool = [
     |=> []
     found
   ]
+  | MultiMatchT => [
+    mut found = false
+    subjects forEach: [sub ->
+      found ifFalse: [found <- sub containsNonLocalReturn]
+    ]
+    branches forEach: [branch ->
+      found ifFalse: [
+        branch groups forEach: [group ->
+          found ifFalse: [group forEach: [expr ->
+            found ifFalse: [found <- expr containsNonLocalReturn]
+          ]]
+        ]
+        found ifFalse: [found <- branch body containsNonLocalReturn]
+      ]
+    ]
+    elseBranchMaybe = elseBranch
+    found ifFalse: [
+      | elseBranchMaybe
+      | null => []
+      |=> found <- elseBranchMaybe containsNonLocalReturn
+    ]
+    found
+  ]
   |=> false
 ]
 
@@ -156,6 +190,19 @@ TypedExpr2 collectNonLocalReturnTypesInto(returns): mut List(NivaType) -> Unit =
     branches forEach: [branch ->
       branch condition collectNonLocalReturnTypesInto: returns
       branch additionalConditions collectNonLocalReturnTypesInto: returns
+      branch body collectNonLocalReturnTypesInto: returns
+    ]
+    elseBranchMaybe = elseBranch
+    | elseBranchMaybe
+    | null => []
+    |=> elseBranchMaybe collectNonLocalReturnTypesInto: returns
+  ]
+  | MultiMatchT => [
+    subjects forEach: [it collectNonLocalReturnTypesInto: returns]
+    branches forEach: [branch ->
+      branch groups forEach: [group ->
+        group forEach: [it collectNonLocalReturnTypesInto: returns]
+      ]
       branch body collectNonLocalReturnTypesInto: returns
     ]
     elseBranchMaybe = elseBranch

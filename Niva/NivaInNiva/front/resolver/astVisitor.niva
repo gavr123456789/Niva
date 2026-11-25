@@ -171,6 +171,7 @@ TypeDeclVisitor
         db addNewType: noFieldsType inPkg: pkgName
         db registerTypeDeclaration: noFieldsType token: it token declNameToken: it declNameToken
         db addNewConstructor: noFieldsType generateDefaultConstructor forType: noFieldsType
+        db registerEnumValues: noFieldsType values: it values
         ()
       ]
       | HostTypeDecl => [
