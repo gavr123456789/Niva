@@ -117,3 +117,10 @@ extend String [
   ]
 
 ]
+
+extend String [
+  // mangled type ids keep generic suffix after double underscore
+  // both backends compare base type ids without it
+  on typeIdBeforeGenerics -> String =
+    (this contains: "__") ifTrue: [this substringBefore: "__"] ifFalse: [this]
+]

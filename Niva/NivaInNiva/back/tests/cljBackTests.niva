@@ -202,7 +202,7 @@ Test cljPackageOutputUsesStableNamespacesAndPaths = [
 
 Test cljBabashkaTargetRunsGeneratedProgram = [
   fileMain = "type Person name: String\np = Person name: \"Ada\""
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   output = CljBackend fullOutputFromIrModuleForTarget: (result toIrModule)
     debug: false mode: CljEmitMode.Program target: CljTarget.Bb
@@ -232,7 +232,7 @@ Test cljBabashkaTargetRunsGeneratedProgram = [
 
 Test cljJoltTargetEmitsPortableProgram = [
   fileMain = "type Person name: String\np = Person name: \"Ada\"\np name"
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   output = CljBackend fullOutputFromIrModuleForTarget: (result toIrModule)
     debug: false mode: CljEmitMode.Program target: CljTarget.Jolt
   Assert that: output target equals: CljTarget.Jolt
@@ -575,7 +575,7 @@ Test cljDeclaresFunctionsBeforeDefinitions = [
     Int first -> Int = this second
     Int second -> Int = this + 1
   """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   clj = CljBackend fullFromIrModule: (result toIrModule)
 
   clj contains: "(declare main__core_Int__first main__core_Int__second)", assertTrue
@@ -629,7 +629,7 @@ Test cljReplEmitsOnlyCurrentEntryLines = [
     q = 42
     q + 8
   """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   ir = result toIrModuleFromEntryLine: 3
   clj = CljBackend fullFromIrModule: ir debug: false mode: CljEmitMode.Repl
 
@@ -643,7 +643,7 @@ Test cljReplTopLevelMutationUsesDef = [
     q <- q + 2
     q
   """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   ir = result toIrModuleFromEntryLine: 3
   clj = CljBackend fullFromIrModule: ir debug: false mode: CljEmitMode.Repl
 
@@ -748,7 +748,7 @@ Test cljReplDefinesEachRecordOncePerSession = [
 // a line loaded into the session after the module keeps its records, so the module's values still match
 Test cljReplLineAfterModuleRunsOnBabashka = [
   fileMain = "union Shape =\n| Circle radius: Int\n| Square side: Int\nShape size -> Int = | this\n  | Circle => radius\n  | Square => side\nshape::Shape = Square side: 3\nshape size echo"
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   full = CljBackend fullFromIrModule: (result toIrModule) debug: false mode: CljEmitMode.Repl
   line = CljBackend fullFromIrModule: (result toIrModuleFromEntryLine: 8) debug: false mode: CljEmitMode.Repl
@@ -1175,7 +1175,7 @@ Test cljEarlyReturnInLoopOrValueIsReported = [
       "not positive"
     ]
   """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   ctx = CljContext newDebug: false
   sb = StringBuilder new
@@ -1227,7 +1227,7 @@ Test cljInjectIntoCallsRuntimeFunction = [
     ({1 2 3} inject: 0 into: [acc, x -> acc + x]) echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   clj = CljBackend fullFromIrModule: (result toIrModule)
 
@@ -1241,7 +1241,7 @@ Test cljSortedWithCallsRuntimeFunction = [
     ({3 1 2} sortedWith: [a, b -> a - b]) echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   clj = CljBackend fullFromIrModule: (result toIrModule)
 
@@ -1259,7 +1259,7 @@ Test cljCollectionOperatorsCallRuntimeWords = [
     (#{1 2 3 4} - 1) echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   clj = CljBackend fullFromIrModule: (result toIrModule)
 
@@ -1276,7 +1276,7 @@ Test cljAnyCallsRuntimeFunction = [
     ({1 2} any: [it > 1]) echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   clj = CljBackend fullFromIrModule: (result toIrModule)
 
@@ -1291,7 +1291,7 @@ Test cljCollectionOperatorsAndAnyRunOnBabashka = [
     ({1 2} any: [it > 1]) echo
     ({1 2} any: [it > 5]) echo
   """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   output = CljBackend fullOutputFromIrModuleForTarget: (result toIrModule)
     debug: false mode: CljEmitMode.Program target: CljTarget.Bb

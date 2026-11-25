@@ -112,18 +112,20 @@ NivaBindingProvider bindingInterface(files): List(NivaSourceFile) withIO(io): IO
   ]
 ]
 
+// read the binding manifest of a root or an empty list when it is missing
+IO_Container readBindingManifest(root): String -> List(NivaBindingProvider) = [
+  manifestPath = root + "/niva.bindings"
+  (this exists path: manifestPath) ifFalse: [^ {}]
+  ^ (this readFile path: manifestPath) parseNivaBindingManifest
+]
+
 // lsp has no cli backend yet so a clj only manifest selects clj bindings
 static NivaBuildSystem lspBackendFromManifest(root): String withIO(io): IO_Container -> String = [
-  manifestPath = root + "/niva.bindings"
-  ^ (io exists path: manifestPath)
+  providers = io readBindingManifest: root
+  cljCount = providers filter: [it backend == "clj"], count
+  ^ (providers isNotEmpty && (cljCount == providers count))
+    ifTrue: ["clj"]
     ifFalse: ["go"]
-    ifTrue: [
-      providers = (io readFile path: manifestPath) parseNivaBindingManifest
-      cljCount = providers filter: [it backend == "clj"], count
-      (providers isNotEmpty && (cljCount == providers count))
-        ifTrue: ["clj"]
-        ifFalse: ["go"]
-    ]
 ]
 
 // check host tools needed by backends and fail early with a clear message
@@ -165,11 +167,7 @@ constructor NivaBuildSystem [
             ],
             sortedBy: [it relativePath]
 
-        manifestPath = p + "/niva.bindings"
-        hasBindingManifest = (io exists path: manifestPath)
-        providers = hasBindingManifest
-          ifTrue: [(io readFile path: manifestPath) parseNivaBindingManifest]
-          ifFalse: [{}]
+        providers = io readBindingManifest: p
         providerPaths = (providers map: [it relativePath]) toSet
 
         walkedFiles forEach: [source ->
@@ -229,10 +227,8 @@ constructor NivaBuildSystem [
         root = | path
                | null => io currentDir
                |=> io getParent :path
-        manifestPath = root + "/niva.bindings"
-        (io exists path: manifestPath) ifFalse: [^ null]
-
-        providers = (io readFile path: manifestPath) parseNivaBindingManifest
+        providers = io readBindingManifest: root
+        providers isEmpty ifTrue: [^ null]
         files = io walkDir path: root,
           filter: [
             (it relativePath endsWith: ".niva") &&

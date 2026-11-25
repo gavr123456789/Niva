@@ -56,7 +56,7 @@ extend GoContext [
       pkg unions forEach: [def ->
         unionIds add: def id goNormalizeTypeId
         def branches forEach: [br ->
-          branchTypeId = def pkgId + "_" + br name
+          branchTypeId = br typeIdFor: (def pkgId)
           branchFields::List(IrField) = def commonFields + br fields
           br isInclude
             ifFalse: [fieldsById at: (branchTypeId goNormalizeTypeId) put: branchFields]

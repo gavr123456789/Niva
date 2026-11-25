@@ -183,7 +183,7 @@ CljContext firstConcreteUnionBranchTypeId(typeId): String -> String? = [
     mut result::String? = null
     unionMaybe branches forEach: [branch ->
       result == null ifTrue: [
-        branchTypeId = unionMaybe pkgId + "_" + branch name
+        branchTypeId = branch typeIdFor: (unionMaybe pkgId)
         branch isInclude
           ifTrue: [result <- this firstConcreteUnionBranchTypeId: branchTypeId]
           ifFalse: [result <- branchTypeId]
@@ -200,7 +200,7 @@ CljContext concreteUnionBranchTypeIds(typeId): String -> List(String) = [
   |=> [
     result::mut List(String) = {}!
     unionMaybe branches forEach: [branch ->
-      branchTypeId = unionMaybe pkgId + "_" + branch name
+      branchTypeId = branch typeIdFor: (unionMaybe pkgId)
       branch isInclude
         ifTrue: [
           (this concreteUnionBranchTypeIds: branchTypeId) forEach: [result add: it]
@@ -226,7 +226,7 @@ CljContext errorBranchTypeId(typeId): String -> String? = [
           definition isErrorDomain ifTrue: [
             definition branches forEach: [branch ->
               result == null ifTrue: [
-                branchTypeId = definition pkgId + "_" + branch name
+                branchTypeId = branch typeIdFor: (definition pkgId)
                 branch isInclude
                   ifTrue: [
                     nested = this errorBranchTypeId: branchTypeId
@@ -277,8 +277,7 @@ String cljFuncIdToName -> String =
 extend String [
   on cljNamespace -> String = this replace: "/" with: "."
 
-  on cljNormalizeTypeId -> String =
-    (this contains: "__") ifTrue: [this substringBefore: "__"] ifFalse: [this]
+  on cljNormalizeTypeId -> String = this typeIdBeforeGenerics
 
   on cljPadTo(width): Int -> String =
     this + (" " repeat: width - this count)

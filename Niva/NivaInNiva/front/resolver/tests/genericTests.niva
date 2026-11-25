@@ -4,7 +4,7 @@ Test list_generic_has_been_inferred_as_a_field = [
     Sas x: {}
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAst = result entryPointExpressions
   mainPackageMaybe = db packages at: "main"
@@ -25,7 +25,7 @@ Test list_char_unary_method_resolves = [
     text = chars toRunesString
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   lastExpr = result entryPointExpressions last
   | lastExpr
@@ -43,7 +43,7 @@ Test generic_receiver_method_on_list = [
     result = list firstItem
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   lastExpr = result entryPointExpressions last
   | lastExpr
@@ -61,7 +61,7 @@ Test generic_receiver_method_specializes_nested_collection = [
     result = values firstInnerItem
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   lastExpr = result entryPointExpressions last
   isExpected = | lastExpr
@@ -75,6 +75,6 @@ Test can_call_reduce = [
     {1 2 3} reduce: [a, b -> a + b]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]

@@ -163,6 +163,29 @@ IrCall msgNameOrEmpty -> String = [
   ^ n orElse: ""
 ]
 
+// branch type id used by backends is the union package plus branch name
+IrUnionBranch typeIdFor(pkgId): String -> String =
+  pkgId + "_" + this name
+
+// alias name for match branches is it when no alias was given
+IrMatchExpr matchAliasOrIt -> String = [
+  alias = this typeAlias
+  ^ alias orElse: "it"
+]
+
+// call is ifTrue:ifFalse: or ifFalse:ifTrue: with two lambda args
+IrCall isBoolConditional -> Bool = [
+  name = this msgNameOrEmpty
+  ^ (name == "ifTrue__ifFalse") || (name == "ifFalse_ifTrue") ||
+    (name == "ifFalse__ifTrue")
+]
+
+// false branch comes first in ifFalse:ifTrue:
+IrCall isFalseFirstBoolConditional -> Bool = [
+  name = this msgNameOrEmpty
+  ^ (name == "ifFalse_ifTrue") || (name == "ifFalse__ifTrue")
+]
+
 type IrPackage
   name: String
   imports: List(IrImport)

@@ -421,9 +421,7 @@ IrMatchExpr matchToCljExpr(ctx): CljContext scope: CljScope -> String = [
       // Errors are exceptions carrying the error record under `:value` (see
       // IrThrow / niva.core/Error__throw). We dispatch on the record's concrete
       // type; anything unhandled is re-thrown so it keeps propagating.
-      typeAliasMaybe = this typeAlias
-      aliasRaw = typeAliasMaybe orElse: "it"
-      aliasName = aliasRaw cljSanitizeIdent
+      aliasName = this matchAliasOrIt cljSanitizeIdent
       errName = "__cljErr"
 
       // Shared dispatch: (condp instance? alias  Type body  ...  <default>).
@@ -507,8 +505,7 @@ IrMatchExpr matchToCljExpr(ctx): CljContext scope: CljScope -> String = [
       sb append: "(condp instance? "
       sb append: subjectName
       casesLocal forEach: [c ->
-        typeAliasMaybe = this typeAlias
-        aliasName = typeAliasMaybe orElse: "it"
+        aliasName = this matchAliasOrIt
         caseScope = innerScope copy
         caseScope mutLocals remove: aliasName
         bodyStr = c body toCljBlockBodyWithBind: ctx scope: caseScope
@@ -881,7 +878,7 @@ constructor CljBackend [
     // each branch becomes its own defrecord that inlines common fields first
     def branches forEach: [br ->
       br isInclude ifFalse: [
-        branchTypeId = def pkgId + "_" + br name
+        branchTypeId = br typeIdFor: (def pkgId)
         branchName = branchTypeId cljTypeIdent
         commonStr = def commonFields joinWith: " " transform: [f -> f name cljSanitizeIdent]
         branchStr = br fields joinWith: " " transform: [f -> f name cljSanitizeIdent]

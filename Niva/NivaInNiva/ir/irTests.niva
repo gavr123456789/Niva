@@ -11,7 +11,7 @@ Test irTypeAndMethod = [
     p greet
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   ir = result toIrModule
 
   typeDef = ir types first
@@ -43,7 +43,7 @@ Test irFieldNamesAreNotAliases = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   ir = result toIrModule
 
   fnMaybe = ir functions find: [it name == "describe"]
