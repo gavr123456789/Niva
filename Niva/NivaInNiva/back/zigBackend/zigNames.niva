@@ -100,13 +100,6 @@ extend String [
   ]
 ]
 
-// true when the type mentions one of the fn generic params so the param
-// becomes anytype and every instantiation typechecks
-IrTypeRef zigMentionsGenericParam(generics): List(String) -> Bool = [
-  baseId = typeId zigNormalizeTypeId
-  ^ (kind == IrTypeRefKind.Custom) && (generics contains: baseId)
-]
-
 IrTypeRef zigNormalizeTypeId -> String = typeId typeIdBeforeGenerics
 
 String zigNormalizeTypeId -> String = this typeIdBeforeGenerics

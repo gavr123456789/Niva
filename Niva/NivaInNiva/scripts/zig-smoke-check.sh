@@ -1721,6 +1721,42 @@ Unit main -> Unit = [
 () main
 PROGEOF
 
+mkdir -p "$tmp_dir/nullableHelpers/libs"
+cp "$project_root/libs/maybe.niva" "$project_root/libs/todo.niva" "$tmp_dir/nullableHelpers/libs/"
+cat > "$tmp_dir/expected.nullableHelpers" <<'EOF'
+initial
+fallback
+true
+8
+5
+6
+EOF
+check_case nullableHelpers "$tmp_dir/expected.nullableHelpers" <<'PROGEOF'
+type Box value: Int
+
+Unit main -> Unit = [
+  some::String? = "initial"
+  none::String? = null
+  some ifNotNull: [value::String -> value echo]
+  (none orElse: "fallback") echo
+  (some ifSome: [value::String -> value == "initial"]) echo
+  values = #{"key" (Box value: 8)}
+  boxMaybe = values at: "key"
+  box = boxMaybe expect: "missing box"
+  box value echo
+  counter = 5
+  f::[Int -> Int] = [delta::Int ->
+    mut result = counter
+    delta > 0 ifTrue: [result <- result + delta]
+    result
+  ]
+  counter echo
+  (f delta: 1) echo
+]
+
+() main
+PROGEOF
+
 cat > "$tmp_dir/expected.listCallbacks" <<'EOF'
 6
 2

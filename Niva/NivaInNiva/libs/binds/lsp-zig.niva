@@ -27,15 +27,15 @@ extend String [
 
 extend String [
   on lspRealPath -> String =
-    Bind pkg: "lsp" name: "realPath"
+    Bind imports: #() emit: "core.bind_lsp_realPath(core.alloc, $0)"
 ]
 
 extend String [
   on lspStripAnsi -> String =
-    Bind pkg: "lsp" name: "stripAnsi"
+    Bind imports: #() emit: "core.bind_lsp_stripAnsi(core.alloc, $0)"
 ]
 
 extend String [
   on lspSafeText -> String =
-    Bind pkg: "lsp" name: "safeText"
+    Bind imports: #() emit: "core.bind_lsp_safeText(core.alloc, $0)"
 ]

@@ -73,6 +73,42 @@ constructor ZigRuntimeSources coreSource -> String = """
       stdout_writer.flush() catch {};
   }
 
+  pub fn todo(comptime T: type, message: []const u8) T {
+      @panic(message);
+  }
+
+  pub fn boxOptional(value: anytype) ?*@typeInfo(@TypeOf(value)).optional.child {
+      const T = @typeInfo(@TypeOf(value)).optional.child;
+      return newPtr(T, value orelse return null);
+  }
+
+  fn MaybeItem(comptime Optional: type, comptime boxed: bool) type {
+      const Item = @typeInfo(Optional).optional.child;
+      return if (boxed) @typeInfo(Item).pointer.child else Item;
+  }
+
+  fn maybeValue(value: anytype, comptime boxed: bool) ?MaybeItem(@TypeOf(value), boxed) {
+      const item = value orelse return null;
+      return if (boxed) item.* else item;
+  }
+
+  pub fn maybeOrElse(value: anytype, comptime boxed: bool, fallback: MaybeItem(@TypeOf(value), boxed)) MaybeItem(@TypeOf(value), boxed) {
+      return maybeValue(value, boxed) orelse fallback;
+  }
+
+  pub fn maybeExpect(value: anytype, comptime boxed: bool, message: []const u8) MaybeItem(@TypeOf(value), boxed) {
+      return maybeValue(value, boxed) orelse @panic(message);
+  }
+
+  pub fn maybeIfNotNull(value: anytype, comptime boxed: bool, action: anytype) void {
+      if (maybeValue(value, boxed)) |item| action.run(action.ctx, item);
+  }
+
+  pub fn maybeIfSome(value: anytype, comptime boxed: bool, action: anytype) bool {
+      const item = maybeValue(value, boxed) orelse return false;
+      return action.run(action.ctx, item);
+  }
+
   // scalars hold no pointers so the gc can skip scanning their buffers
   fn isScalar(comptime T: type) bool {
       return switch (@typeInfo(T)) {
@@ -634,8 +670,10 @@ constructor ZigRuntimeSources coreSource -> String = """
       return std.mem.concat(alloc, u8, &.{ a, b }) catch @panic("out of memory");
   }
 
-  pub fn String__eq(a: []const u8, b: []const u8) bool {
-      return std.mem.eql(u8, a, b);
+  pub fn String__eq(a: ?[]const u8, b: ?[]const u8) bool {
+      const left = a orelse return b == null;
+      const right = b orelse return false;
+      return std.mem.eql(u8, left, right);
   }
 
   pub fn String__isEmpty(s: []const u8) bool {
@@ -881,6 +919,31 @@ constructor ZigRuntimeSources coreSource -> String = """
           return out.items;
       }
       return std.mem.replaceOwned(u8, strAlloc(), s, o, n) catch @panic("out of memory");
+  }
+
+  pub fn String__sanitizeGoIdent(s: []const u8) []const u8 {
+      const replacements = [_][2][]const u8{
+          .{ "..<", "rangeUntil" }, .{ "..", "rangeTo" }, .{ "==", "equals" },
+          .{ "!=", "notEquals" }, .{ ">=", "gte" }, .{ "<=", "lte" },
+          .{ "||", "or" }, .{ "&&", "and" }, .{ ">", "gt" }, .{ "<", "lt" },
+          .{ "+", "plus" }, .{ "-", "minus" }, .{ "*", "times" }, .{ "/", "_" },
+          .{ "%", "rem" }, .{ "?", "_Nullable" }, .{ ".", "_" }, .{ "(", "_" },
+          .{ ")", "_" }, .{ ",", "_" }, .{ " ", "_" },
+      };
+      var out: std.ArrayList(u8) = .empty;
+      var i: usize = 0;
+      next: while (i < s.len) {
+          for (replacements) |replacement| {
+              if (std.mem.startsWith(u8, s[i..], replacement[0])) {
+                  out.appendSlice(strAlloc(), replacement[1]) catch @panic("out of memory");
+                  i += replacement[0].len;
+                  continue :next;
+              }
+          }
+          out.append(strAlloc(), s[i]) catch @panic("out of memory");
+          i += 1;
+      }
+      return out.items;
   }
 
   pub fn String__replace_with(s: []const u8, o: []const u8, n: []const u8) []const u8 {
@@ -1521,9 +1584,9 @@ constructor ZigRuntimeSources coreSource -> String = """
       };
   }
 
-  // run a closure pair that yields text and keep a host failure as its text
+  // run a closure pair that yields text
   pub fn hostCaptureErrorText(f: anytype) []const u8 {
-      return f.run(f.ctx) catch "bind error";
+      return f.run(f.ctx);
   }
 
   // watch mode is not wired for zig yet; take the args so callers keep type

@@ -693,8 +693,7 @@ extend ZigContext [
               | null => TO DO: "bug: zig emitResult: missing result for non void return"
               |=> [
                 result token printGoLine-intoSb: sb
-                // a statement match still has a value form: a labeled block
-                exprStr = result toZigValueExpr: this :scope
+                exprStr = result zigCoercedValueTo: this :scope targetType: retType
                 sb appendIndent: indent line: ("return " + exprStr + ";")
               ]
             ]
@@ -885,21 +884,8 @@ constructor ZigBackend [
         scope implicitFields addAll: fieldNames
       ]
     ]
-    usedNames::mut Set(String) = #()!
-    fn body collectUsedNamesInto: usedNames
-    thisUsedViaFields = (scope implicitFields toList) any: [f -> usedNames contains: f]
     fn args forEach: [a ->
-      aName = a name
-      baseUsed = usedNames contains: aName
-      mut isArgUsed = baseUsed
-      (aName == "this") ifTrue: [
-        isArgUsed <- isArgUsed || thisUsedViaFields
-      ]
-      (isArgUsed not) ifTrue: [
-        sb appendIndent: 1 line: ("_ = " + (aName toSafeZigIdent) + ";")
-      ]
-      ()
-      ()
+      sb appendIndent: 1 line: ("_ = &" + (a name toSafeZigIdent) + ";")
     ]
     fn body blockToZigStatements: ctx :scope :sb indent: 1 returnType: fn returnType
 

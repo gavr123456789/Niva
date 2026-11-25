@@ -490,7 +490,7 @@ Test zigValueMatchWithAdditionalConditions = [
 
     () main
   """ containsAll: {
-    "if ((c == niva_main_Color.Red) || (c == niva_main_Color.Green)) {"
+    "if ((c == niva_main_Color.Red) or (c == niva_main_Color.Green)) {"
     "} else if (c == niva_main_Color.Blue) {"
   }
 ]
