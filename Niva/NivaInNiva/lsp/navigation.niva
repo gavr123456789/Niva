@@ -1,0 +1,345 @@
+// hover and definition built from resolver lookup tables
+
+type LspNavigation
+
+// common navigation result for one cursor place
+type LspNavigationContext
+  content: String
+  resolver: ResolverHelper
+  token: Token
+
+static LspNavigation tokenAt(tokens): List(Token) line: Int character: Int -> Token? =
+  tokens find: [token ->
+    ((token line - 1) == line) && (character >= (token start - 1)) && (character < (token end - 1))
+  ]
+
+// lsp positions are utf16 units while tokens count code points
+static LspNavigation utf16ToCodePoint(content): String line: Int character: Int -> Int = [
+  lines = content split: "\n"
+  ((line < 0) || (line >= (lines count))) ifTrue: [^ 0]
+  lineText = lines at: line
+  mut utf16Count = 0
+  mut codePoint = 0
+  lineText forEach: [ch ->
+    utf16Count <- utf16Count + ((ch toString) lspUtf16Length)
+    (utf16Count <= character) ifTrue: [codePoint <- codePoint + 1] ifFalse: [()]
+  ]
+  (character > utf16Count) ifTrue: [codePoint <- codePoint + (character - utf16Count)] ifFalse: []
+  ^ codePoint
+]
+
+static LspNavigation tokenAtExact(tokens): List(Token) line: Int character: Int
+    content: String -> Token? = [
+  codePoint = LspNavigation utf16ToCodePoint: content :line :character
+  ^ LspNavigation tokenAt: tokens :line character: codePoint
+]
+
+static LspNavigation methodsNamed(db): ResolverHelper name: String -> List(NivaMethod) = [
+  found::mut List(NivaMethod) = {}!
+  db db typeToMethodBuckets forEach: [ignored, buckets ->
+    buckets allMethods forEach: [method ->
+      (method name == name)
+        ifTrue: [
+          found add: method
+          ()
+        ]
+        ifFalse: [()]
+    ]
+  ]
+  ^ found toList
+]
+
+// constructors and static declarations live in the constructor table
+static LspNavigation staticMethodsText(db): TyperDB forType: NivaType -> String? = [
+  constructorsMaybe = db constructorsTypeToMethodNameToMethod at: (forType toMangledName)
+  | constructorsMaybe
+  | null => null
+  |=> [
+      constructors = constructorsMaybe values toList
+      constructors isEmpty ifTrue: [null] ifFalse: [
+        "#### Static\n" + ((constructors sortedBy: [it infoSignature]) joinWith: "\n" transform: [method ->
+          (method receiverType nameForInfo) + " " + (method infoSignature)
+        ])
+      ]
+    ]
+]
+
+
+static LspNavigation hoverText(db): ResolverHelper token: Token -> String? = [
+  typeMaybe = db db tryFindTypeByName: token lexeme
+  methods = LspNavigation methodsNamed: db name: token lexeme
+  methodsText = methods isEmpty ifTrue: [null] ifFalse: [
+    methods joinWith: "\n" transform: [method ->
+      (method receiverType nameForInfo) + " " + (method infoSignature)
+    ]
+  ]
+  | typeMaybe
+  | null => methodsText
+  |=> [
+      typeText = db db compileTimeInfoFor: typeMaybe
+      staticText = LspNavigation staticMethodsText: db db forType: typeMaybe
+      parts = | staticText
+        | null => typeText
+        |=> typeText + "\n" + staticText
+      | methodsText
+      | null => parts
+      |=> parts + "\n" + methodsText
+    ]
+]
+
+static LspNavigation sameToken(a): Token b: Token -> Bool =
+  (a line == b line) &&
+    (a start == b start) &&
+    (a end == b end) &&
+    (a lexeme == b lexeme)
+
+static LspNavigation collectNodesFrom(expr): TypedExpr2 into(list): mut List(TypedExpr2) -> Unit = [
+  list add: expr
+  | expr
+  | ExprInBracketsT => LspNavigation collectNodesFrom: expr value into: list
+  | VarDeclarationT => LspNavigation collectNodesFrom: expr value into: list
+  | AssignT => LspNavigation collectNodesFrom: expr value into: list
+  | DestructingAssignT => LspNavigation collectNodesFrom: expr value into: list
+  | CollectionLiteralT => expr elements v forEach: [child -> LspNavigation collectNodesFrom: child into: list]
+  | MessageSendT => [
+      LspNavigation collectNodesFrom: expr receiver into: list
+      | expr
+      | BinaryMsgT => expr args forEach: [arg -> LspNavigation collectNodesFrom: arg expr into: list]
+      | KeywordMsgT => expr args forEach: [arg -> LspNavigation collectNodesFrom: arg expr into: list]
+      |=> []
+    ]
+  | ReturnStatementT => [
+      valueMaybe = expr value
+      | valueMaybe
+      | null => []
+      |=> LspNavigation collectNodesFrom: valueMaybe into: list
+    ]
+  | CodeBlockT => [
+      expr typedArgs forEach: [arg -> list add: arg]
+      expr body v forEach: [child -> LspNavigation collectNodesFrom: child into: list]
+    ]
+  | MatchT => [
+      LspNavigation collectNodesFrom: expr subject into: list
+      expr branches forEach: [branch ->
+        LspNavigation collectNodesFrom: branch condition into: list
+        branch additionalConditions v forEach: [child -> LspNavigation collectNodesFrom: child into: list]
+        branch body v forEach: [child -> LspNavigation collectNodesFrom: child into: list]
+      ]
+      elseBranchMaybe = expr elseBranch
+      | elseBranchMaybe
+      | null => []
+      |=> elseBranchMaybe v forEach: [child -> LspNavigation collectNodesFrom: child into: list]
+    ]
+  |=> []
+]
+
+// method and extend bodies are walked too so hover and completion
+// work inside declaration blocks and not only on top level
+static LspNavigation typedNodes(resolver): ResolverHelper -> List(TypedExpr2) = [
+  nodes::mut List(TypedExpr2) = {}!
+  resolver fileToStatements forEach: [ignored, statements ->
+    statements forEach: [stmt ->
+      | stmt
+      | MessageDeclT => stmt body v forEach: [expr ->
+          LspNavigation collectNodesFrom: expr into: nodes
+          ()
+        ]
+      | ExtendDeclT => stmt messages forEach: [m ->
+          m body v forEach: [expr ->
+            LspNavigation collectNodesFrom: expr into: nodes
+            ()
+          ]
+        ]
+      | TypedExpr2 => LspNavigation collectNodesFrom: stmt into: nodes
+      |=> []
+    ]
+  ]
+  ^ nodes toList
+]
+
+static LspNavigation typedNodeAt(nodes): List(TypedExpr2) token: Token -> TypedExpr2? =
+  nodes find: [node -> LspNavigation sameToken: (node token) b: token]
+
+static LspNavigation methodsOnType(db): TyperDB forType: NivaType name: String -> List(NivaMethod) = [
+  bucketsMaybe = db typeToMethodBuckets at: (forType toMangledName)
+  | bucketsMaybe
+  | null => [
+      empty::mut List(NivaMethod) = {}!
+      empty toList
+    ]
+  |=> [
+      buckets = bucketsMaybe
+      all::List(NivaMethod) = buckets allMethods filter: [it name == name]
+      seen::mut Set(String) = #()!
+      unique::mut List(NivaMethod) = {}!
+      (all sortedBy: [it infoSignature]) forEach: [method ->
+        signature = method infoSignature
+        (seen contains: signature) ifFalse: [
+          seen add: signature
+          unique add: method
+        ]
+      ]
+      ^ unique toList
+    ]
+]
+
+// type info plus its static methods so hover matches completion
+static LspNavigation typeTextWithStatics(db): TyperDB forType: NivaType -> String = [
+  base = db compileTimeInfoFor: forType
+  staticText = LspNavigation staticMethodsText: db forType: forType
+  | staticText
+  | null => base
+  |=> base + "\n" + staticText
+]
+
+
+static LspNavigation hoverTextFrom(resolver): ResolverHelper node: TypedExpr2 -> String? =
+  | node
+  | MessageSendT => [
+      method = node dbMsg
+      receiverType = method receiverType
+      | method kind
+      | MessageSendKind.Getter => (method name + ": " + (method returnType nameForInfo) + "\nowner: " + (receiverType nameForInfo))
+      | MessageSendKind.DefaultConstructor => LspNavigation typeTextWithStatics: (resolver db) forType: receiverType
+      | MessageSendKind.CustomConstructor => LspNavigation typeTextWithStatics: (resolver db) forType: receiverType
+      |=> [
+          signatures = LspNavigation methodsOnType: resolver db forType: receiverType name: (method name)
+          signatures isEmpty ifTrue: [(receiverType nameForInfo) + " " + (method infoSignature)] ifFalse: [
+            signatures joinWith: "\n" transform: [it -> (receiverType nameForInfo) + " " + (it infoSignature)]
+          ]
+        ]
+    ]
+  | IdentifierT => node isNameOfTheType
+      ifTrue: [LspNavigation typeTextWithStatics: (resolver db) forType: (node typeInfo t)]
+      ifFalse: [node name + ": " + ((node typeInfo t) nameForInfo)]
+  |=> (node token lexeme) + ": " + ((node typeInfo t) nameForInfo)
+
+static LspNavigation definitionTokenFrom(resolver): ResolverHelper node: TypedExpr2 -> Token? =
+  | node
+  | MessageSendT => [
+      method = node dbMsg
+      declMaybe = method decl
+      | declMaybe
+      | null => null
+      |=> declMaybe declNameToken
+    ]
+  | IdentifierT => node isNameOfTheType
+      ifTrue: [LspNavigation typeDeclarationToken: resolver db forType: (node typeInfo t)]
+      ifFalse: [null]
+  |=> null
+
+static LspNavigation typeDeclarationToken(db): TyperDB forType: NivaType -> Token? = [
+  key = (forType pkgName) + "." + (forType name)
+  nameTokenMaybe = db typeDeclarationNameTokens at: key
+  | nameTokenMaybe
+    | null => db typeDeclarationTokens at: key
+    |=> nameTokenMaybe
+]
+
+
+static LspNavigation definitionTokenFor(resolver): ResolverHelper token: Token nodes: List(TypedExpr2) -> Token? = [
+  nodeMaybe = LspNavigation typedNodeAt: nodes token: token
+  exactTokenMaybe = | nodeMaybe
+    | null => null
+    |=> LspNavigation definitionTokenFrom: resolver node: nodeMaybe
+  fallbackTokenMaybe = | exactTokenMaybe
+    | null => [
+        typeMaybe = resolver db tryFindTypeByName: token lexeme
+        | typeMaybe
+          | null => LspNavigation methodTokenFor: resolver name: token lexeme
+          |=> LspNavigation typeDeclarationToken: resolver db forType: typeMaybe
+      ]
+    |=> exactTokenMaybe
+  ^ fallbackTokenMaybe
+]
+
+static LspNavigation contextFor(path): String line: Int character: Int
+    workspace: LspWorkspace -> LspNavigationContext? = [
+  contentMaybe = workspace sourceFor: path
+  | contentMaybe
+  | null => [
+      workspace logEvent: ("no source " + path)
+      null
+    ]
+  |=> [
+      resolverMaybe = workspace navigationResolver
+      | resolverMaybe
+      | null => [
+          workspace logEvent: "no resolver"
+          null
+        ]
+      |=> [
+          sourceFile = SourceFile path: path
+          tokens = Lexer get-tokens: contentMaybe file: sourceFile
+          tokenMaybe = LspNavigation tokenAtExact: tokens :line :character content: contentMaybe
+          | tokenMaybe
+          | null => null
+          |=> LspNavigationContext content: contentMaybe resolver: resolverMaybe token: tokenMaybe
+        ]
+    ]
+]
+
+
+static LspNavigation hoverResult(path): String line: Int character: Int
+    workspace: LspWorkspace -> JsonValue = [
+  ctxMaybe = LspNavigation contextFor: path :line :character workspace: workspace
+  | ctxMaybe
+  | null => JNull new
+  |=> [
+      ctx = ctxMaybe
+      nodes = LspNavigation typedNodes: (ctx resolver)
+      nodeMaybe = LspNavigation typedNodeAt: nodes token: (ctx token)
+      hoverMaybe = | nodeMaybe
+        | null => LspNavigation hoverText: (ctx resolver) token: (ctx token)
+        |=> LspNavigation hoverTextFrom: (ctx resolver) node: nodeMaybe
+      | hoverMaybe
+      | null => JNull new
+      |=> [
+          map::mut Map(String, JsonValue) = #{}
+          map at: "contents" put: (JString value: hoverMaybe)
+          JObject map: map
+        ]
+    ]
+]
+
+static LspNavigation methodTokenFor(db): ResolverHelper name: String -> Token? = [
+  mut found::Token? = null
+  db db methodDeclarationNameTokens forEach: [key, token ->
+    ((key substringAfterLast: ".") == name) && (found == null)
+      ifTrue: [found <- token]
+      ifFalse: [()]
+  ]
+  found == null ifTrue: [
+    db db methodDeclarationTokens forEach: [key, token ->
+      ((key substringAfterLast: ".") == name) && (found == null)
+        ifTrue: [found <- token]
+        ifFalse: [()]
+    ]
+  ] ifFalse: []
+  ^ found
+]
+
+static LspNavigation location(token): Token -> JsonValue = [
+  range::mut Map(String, JsonValue) = #{}
+  range at: "start" put: (LspJson position: (token line - 1) character: (token start - 1))
+  range at: "end" put: (LspJson position: (token line - 1) character: (token end - 1))
+  map::mut Map(String, JsonValue) = #{}
+  map at: "uri" put: (JString value: ("file://" + token file path))
+  map at: "range" put: (JObject map: range)
+  ^ JObject map: map
+]
+
+static LspNavigation definitionResult(path): String line: Int character: Int
+    workspace: LspWorkspace -> JsonValue = [
+  ctxMaybe = LspNavigation contextFor: path :line :character workspace: workspace
+  | ctxMaybe
+  | null => JNull new
+  |=> [
+      ctx = ctxMaybe
+      nodes = LspNavigation typedNodes: (ctx resolver)
+      targetMaybe = LspNavigation definitionTokenFor: (ctx resolver) token: (ctx token) nodes: nodes
+      | targetMaybe
+        | null => JNull new
+        |=> LspNavigation location: targetMaybe
+    ]
+]

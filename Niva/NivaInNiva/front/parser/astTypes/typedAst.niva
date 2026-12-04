@@ -28,7 +28,7 @@ type DestructureBindingT
 
 union TypedExpr2 token: Token typeInfo: TypeInfo =
 | ^LiteralExprT
-| IdentifierT        name: String path: List(String)? isNameOfTheType: Bool
+| IdentifierT        name: String path: List?(String) isNameOfTheType: Bool
 | ExprInBracketsT    value: TypedExpr2
 | VarDeclarationT    name: String value: TypedExpr2 astType: AstType2? isMut: Bool isUsed: Bool
 | AssignT            name: String value: TypedExpr2 kind: AssignKind
@@ -45,19 +45,186 @@ union TypedExpr2 token: Token typeInfo: TypeInfo =
   subject: TypedExpr2
   branches: List(MatchBranchT)
   elseBranch: TypedBody? // possible body
+| MultiMatchT
+  subjects: List(TypedExpr2)
+  branches: List(MultiMatchBranchT)
+  elseBranch: TypedBody? // possible body
+
+// each group belongs to one subject
+// first expr is the pattern and the rest are or conditions
+type MultiMatchBranchT
+  token: Token
+  groups: List(List(TypedExpr2))
+  body: TypedBody
 
 IdentifierT toString -> String = [
-    pathStr = path unpack: [it toString] or: ""
+    pathMaybe = path
+    pathStr = | pathMaybe
+      | null => ""
+      |=> pathMaybe toString
     isType = isNameOfTheType ifTrue: [" (Type)"] ifFalse: [""]
     ^ pathStr + name + isType
 ]
 
-type NameAndExprT name: Identifier expr: TypedExpr2
+type NameAndExprT name: Identifier expr: TypedExpr2 dbMsg: NivaMethod?
 
 type TypedBody
   v: List(TypedExpr2)
   t: NivaType
   listOfErrors: List::NivaType
+
+// brackets only group, (x) is x
+TypedExpr2 withoutBrackets -> TypedExpr2 =
+  | this
+  | ExprInBracketsT => value withoutBrackets
+  |=> this
+
+TypedBody containsNonLocalReturn -> Bool = [
+  v any: [it containsNonLocalReturn]
+]
+
+TypedExpr2 containsNonLocalReturn -> Bool = [
+  | this
+  | ReturnStatementT => true
+  | CodeBlockT => false
+  | ExprInBracketsT => value containsNonLocalReturn
+  | VarDeclarationT => value containsNonLocalReturn
+  | AssignT => value containsNonLocalReturn
+  | DestructingAssignT => value containsNonLocalReturn
+  | CollectionLiteralT => elements containsNonLocalReturn
+  | MatchT => [
+    mut found = subject containsNonLocalReturn
+    branches forEach: [branch ->
+      found ifFalse: [
+        found <- branch condition containsNonLocalReturn
+        found ifFalse: [found <- branch additionalConditions containsNonLocalReturn]
+        found ifFalse: [found <- branch body containsNonLocalReturn]
+      ]
+    ]
+    elseBranchMaybe = elseBranch
+    found ifFalse: [
+      | elseBranchMaybe
+      | null => []
+      |=> found <- elseBranchMaybe containsNonLocalReturn
+    ]
+    found
+  ]
+  | MessageSendT => [
+    mut found = receiver containsNonLocalReturn
+    inlineCall = dbMsg isInline
+    visitArgument = [argExpr::TypedExpr2 ->
+      found ifFalse: [
+        | argExpr
+        | CodeBlockT => inlineCall ifTrue: [found <- argExpr body containsNonLocalReturn]
+        |=> found <- argExpr containsNonLocalReturn
+      ]
+    ]
+    visitArgument argExpr: receiver
+    | this
+    | BinaryMsgT => args forEach: [arg -> visitArgument argExpr: arg expr]
+    | KeywordMsgT => args forEach: [arg -> visitArgument argExpr: arg expr]
+    |=> []
+    found
+  ]
+  | MultiMatchT => [
+    mut found = false
+    subjects forEach: [sub ->
+      found ifFalse: [found <- sub containsNonLocalReturn]
+    ]
+    branches forEach: [branch ->
+      found ifFalse: [
+        branch groups forEach: [group ->
+          found ifFalse: [group forEach: [expr ->
+            found ifFalse: [found <- expr containsNonLocalReturn]
+          ]]
+        ]
+        found ifFalse: [found <- branch body containsNonLocalReturn]
+      ]
+    ]
+    elseBranchMaybe = elseBranch
+    found ifFalse: [
+      | elseBranchMaybe
+      | null => []
+      |=> found <- elseBranchMaybe containsNonLocalReturn
+    ]
+    found
+  ]
+  |=> false
+]
+
+TypedBody collectNonLocalReturnTypesInto(returns): mut List(NivaType) -> Unit = [
+  v forEach: [expr ->
+    | expr
+    | ReturnStatementT => [
+      valueMaybe = expr value
+      | valueMaybe
+      | null => [
+        returns add: (expr typeInfo t)
+        ()
+      ]
+      |=> [
+        returns add: (valueMaybe typeInfo t)
+        valueMaybe collectNonLocalReturnTypesInto: returns
+      ]
+    ]
+    |=> expr collectNonLocalReturnTypesInto: returns
+  ]
+]
+
+TypedExpr2 collectNonLocalReturnTypesInto(returns): mut List(NivaType) -> Unit = [
+  | this
+  | ReturnStatementT => [
+    valueMaybe = value
+    | valueMaybe
+    | null => []
+    |=> valueMaybe collectNonLocalReturnTypesInto: returns
+  ]
+  | CodeBlockT => []
+  | ExprInBracketsT => value collectNonLocalReturnTypesInto: returns
+  | VarDeclarationT => value collectNonLocalReturnTypesInto: returns
+  | AssignT => value collectNonLocalReturnTypesInto: returns
+  | DestructingAssignT => value collectNonLocalReturnTypesInto: returns
+  | CollectionLiteralT => elements collectNonLocalReturnTypesInto: returns
+  | MatchT => [
+    subject collectNonLocalReturnTypesInto: returns
+    branches forEach: [branch ->
+      branch condition collectNonLocalReturnTypesInto: returns
+      branch additionalConditions collectNonLocalReturnTypesInto: returns
+      branch body collectNonLocalReturnTypesInto: returns
+    ]
+    elseBranchMaybe = elseBranch
+    | elseBranchMaybe
+    | null => []
+    |=> elseBranchMaybe collectNonLocalReturnTypesInto: returns
+  ]
+  | MultiMatchT => [
+    subjects forEach: [it collectNonLocalReturnTypesInto: returns]
+    branches forEach: [branch ->
+      branch groups forEach: [group ->
+        group forEach: [it collectNonLocalReturnTypesInto: returns]
+      ]
+      branch body collectNonLocalReturnTypesInto: returns
+    ]
+    elseBranchMaybe = elseBranch
+    | elseBranchMaybe
+    | null => []
+    |=> elseBranchMaybe collectNonLocalReturnTypesInto: returns
+  ]
+  | MessageSendT => [
+    inlineCall = dbMsg isInline
+    visitArgument = [argExpr::TypedExpr2 ->
+      | argExpr
+      | CodeBlockT => inlineCall ifTrue: [argExpr body collectNonLocalReturnTypesInto: returns]
+      |=> argExpr collectNonLocalReturnTypesInto: returns
+    ]
+    visitArgument argExpr: receiver
+    | this
+    | BinaryMsgT => args forEach: [arg -> visitArgument argExpr: arg expr]
+    | KeywordMsgT => args forEach: [arg -> visitArgument argExpr: arg expr]
+    |=> []
+  ]
+  |=> []
+]
 
 type NameAndTypeInfo name: String typeInfo: TypeInfo
 
@@ -80,6 +247,8 @@ union TypedDeclaration token: Token =
 | ExtendDeclT
   receiver: NivaType
   messages: List::MessageDeclT
+| HostTypeDeclT name: String hostPath: String
+| HostDepsDeclT items: List(String)
 | MessageDeclT
   receiver: NivaType
   name: String

@@ -1,0 +1,5 @@
+// shared helpers for resolver based tests
+
+// resolve one source as the main module
+String testResolveMain -> ResolverHelper =
+  ResolverHelper resolve: #{"main" this} entryPoint: "main"

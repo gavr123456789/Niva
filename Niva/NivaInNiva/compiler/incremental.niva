@@ -8,11 +8,11 @@ type WorkspaceSnapshot
   entryPoint: String
 
 constructor WorkspaceSnapshot fromSources(sources): List(NivaSourceInput) revision: Int -> WorkspaceSnapshot =
-  WorkspaceSnapshot fromSources: sources revision: revision
+  WorkspaceSnapshot fromSources: sources :revision
     entryPoint: "main" documentVersions: #{}
 
 constructor WorkspaceSnapshot fromSources(sources): List(NivaSourceInput) revision: Int
-    entryPoint(entryPoint): String documentVersions(documentVersions): Map(String, Int)
+    entryPoint: String documentVersions: Map(String, Int)
     -> WorkspaceSnapshot =
   WorkspaceSnapshot :revision sources: (sources sortedBy: [it moduleId])
     :documentVersions :entryPoint
@@ -33,18 +33,20 @@ CompilerConfigFingerprint resolutionKey -> String =
   compilerVersion + "|" + irSchema + "|" + coreAbiHash
 
 CompilerConfigFingerprint backendKey -> String =
-  .resolutionKey + "|" + backend + "|" + target + "|" + abiOptions +
+  this resolutionKey + "|" + backend + "|" + target + "|" + abiOptions +
     "|" + (hotReload ifTrue: ["hot-reload"] ifFalse: ["program"])
 
 IrTypeRefKind incrementalStableName -> String =
-  | this
-  | IrTypeRefKind.Builtin => "builtin"
-  | IrTypeRefKind.Custom => "custom"
-  | IrTypeRefKind.Function => "function"
+  this == IrTypeRefKind.Builtin ifTrue: ["builtin"] ifFalse: [
+    this == IrTypeRefKind.Custom ifTrue: ["custom"] ifFalse: ["function"]
+  ]
 
 IrTypeRef canonicalInterfaceString -> String = [
   argsPart = args joinWith: "," transform: [it canonicalInterfaceString]
-  returnPart = returnType unpack: [it canonicalInterfaceString] or: "-"
+  returnTypeMaybe = returnType
+  returnPart = | returnTypeMaybe
+    | null => "-"
+    |=> returnTypeMaybe canonicalInterfaceString
   errorsPart = errors map: [it canonicalInterfaceString], sortedBy: [it], joinWith: ","
   kind incrementalStableName + ":" + ownerPkg + ":" + typeId +
     "<" + argsPart + ">->" + returnPart + "!" + errorsPart +
@@ -92,7 +94,7 @@ IrPackage canonicalInterfaceString -> String = [
   parts joinWith: "\n"
 ]
 
-IrPackage apiHash -> String = Sha256 digest: .canonicalInterfaceString
+IrPackage apiHash -> String = Sha256 digest: (this canonicalInterfaceString)
 
 type IncrementalModuleState
   moduleId: String
@@ -116,23 +118,24 @@ type CompilerSession
   specializationUses: Map(String, Set(String))
   compilerConfig: CompilerConfigFingerprint?
   cljManifest: CljManifest?
+  hostDeps: List(String)
 
 constructor CompilerSession empty -> CompilerSession =
   CompilerSession revision: 0 committedSnapshot: null modules: #{} entry: null
     dependencies: #{} reverseDependencies: #{} specializationUses: #{}
-    compilerConfig: null cljManifest: null
+    compilerConfig: null cljManifest: null hostDeps: {}
 
 Map(String, IncrementalDependencyTargets) incrementalReverseGraph -> Map(String, IncrementalDependencyTargets) = [
   reverseLists::mut Map(String, IncrementalDependencyTargets) = #{}!
   this forEach: [moduleId, targets ->
-    (reverseLists at: moduleId) == null ifTrue: [
+    (reverseLists containsKey: moduleId) ifFalse: [
       reverseLists at: moduleId put: (IncrementalDependencyTargets values: {})
     ]
     targets values forEach: [target ->
       dependantsMaybe = reverseLists at: target
       dependants::List(String) =
         | dependantsMaybe
-        | null => {String}
+        | null => {}
         |=> dependantsMaybe values
       newValues = (dependants + {moduleId}) toSet toList sortedBy: [it]
       reverseLists at: target put: (IncrementalDependencyTargets values: newValues)
@@ -148,8 +151,9 @@ Set(String) incrementalTransitiveDependants(reverseGraph): Map(String, Increment
   [index < queue count] whileTrue: [
     current = queue at: index
     index <- index + 1
-    reverseGraph at: current, unpack: [dependants ->
-      dependants values sortedBy: [it], forEach: [dependant ->
+    dependantsMaybe = reverseGraph at: current
+    dependantsMaybe ifNotNull: [dependantsValue ->
+      dependantsValue values sortedBy: [it], forEach: [dependant ->
         result contains: dependant, ifFalse: [
           result add: dependant
           queue add: dependant
@@ -160,12 +164,14 @@ Set(String) incrementalTransitiveDependants(reverseGraph): Map(String, Increment
   result
 ]
 
-Set(String) CompilerSession bodyModulesFor(snapshot): WorkspaceSnapshot apiHashes(apiHashes): Map(String, String) config(config): CompilerConfigFingerprint -> Set(String) = [
+CompilerSession bodyModulesFor(snapshot): WorkspaceSnapshot apiHashes: Map(String, String) config: CompilerConfigFingerprint -> Set(String) = [
   result::mut Set(String) = #()!
 
   apiHashes forEach: [moduleId, newApiHash ->
     source = snapshot sourceFor: moduleId
-    sourceHash = source unpack: [Sha256 digest: it content] or: (Sha256 digest: "")
+    sourceHash = | source
+      | null => Sha256 digest: ""
+      |=> Sha256 digest: source content
     old = modules at: moduleId
     | old
     | null => result add: moduleId
@@ -185,13 +191,16 @@ Set(String) CompilerSession bodyModulesFor(snapshot): WorkspaceSnapshot apiHashe
   changedInterfaces::mut Set(String) = #()!
   apiHashes forEach: [moduleId, newApiHash ->
     old = modules at: moduleId
-    old unpack: [oldState ->
-      oldState apiHash != newApiHash ifTrue: [changedInterfaces add: moduleId]
-    ]
+    | old
+    | null => []
+    |=> old apiHash != newApiHash ifTrue: [changedInterfaces add: moduleId]
   ]
   result addAll: (changedInterfaces incrementalTransitiveDependants: reverseDependencies)
 
-  resolutionChanged = compilerConfig unpack: [it resolutionKey != config resolutionKey] or: true
+  compilerConfigMaybe = compilerConfig
+  resolutionChanged = | compilerConfigMaybe
+    | null => true
+    |=> compilerConfigMaybe resolutionKey != config resolutionKey
   resolutionChanged ifTrue: [apiHashes forEach: [moduleId, ignored -> result add: moduleId]]
   result
 ]
@@ -222,25 +231,31 @@ CompilerCandidate emitBackend -> CompilerBackendArtifact = [
   cljMode = compilerConfig hotReload
     ifTrue: [CljEmitMode.HotReload]
     ifFalse: [CljEmitMode.Program]
-  content =
-    | backend
-    | "clj" => [CljBackend fullFromIrModule: irModule debug: false mode: cljMode]
-    |=> [TO DO: "incremental backend is not available for " + backend]
+  // lsp builds only need diagnostics so the go artifact stays empty
+  content = backend == "clj" ifTrue: [
+    CljBackend fullFromIrModule: irModule debug: false mode: cljMode
+  ] ifFalse: [
+    backend == "go" ifTrue: [""] ifFalse: [
+      TO DO: "incremental backend is not available for " + backend
+      ""
+    ]
+  ]
   cljTarget = compilerConfig target == "bb"
     ifTrue: [CljTarget.Bb]
     ifFalse: [CljTarget.Jvm]
-  output = backend == "clj"
-    ifTrue: [CljBackend fullOutputFromIrModuleForTarget: irModule
-      debug: false mode: cljMode target: cljTarget]
-    ifFalse: [null]
+  mut output::CljOutput? = null
+  backend == "clj" ifTrue: [
+    output <- CljBackend fullOutputFromIrModuleForTarget: irModule
+      debug: false mode: cljMode target: cljTarget
+  ]
   CompilerBackendArtifact
-    backend: backend
+    :backend
     target: compilerConfig target
-    content: content
+    :content
     cljOutput: output
 ]
 
-CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot ir(ir): IrModule specializationUses(specializationUses): Map(String, Set(String)) apiHashes(apiHashes): Map(String, String) config(config): CompilerConfigFingerprint -> CompilerCandidate = [
+CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot ir: IrModule specializationUses(candidateSpecializationUses): Map(String, Set(String)) apiHashes: Map(String, String) config: CompilerConfigFingerprint -> CompilerCandidate = [
   newDependencies::mut Map(String, IncrementalDependencyTargets) = #{}!
   ir packages forEach: [pkg ->
     newDependencies at: pkg name put: (IncrementalDependencyTargets values: pkg dependencyPackageNames)
@@ -253,13 +268,19 @@ CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot ir(ir): IrModule s
   interfaceInvalidated::mut Set(String) = #()!
   specializationInvalidated::mut Set(String) = #()!
 
-  configResolutionChanged = compilerConfig unpack: [it resolutionKey != config resolutionKey] or: true
-  configBackendChanged = compilerConfig unpack: [it backendKey != config backendKey] or: true
+  compilerConfigMaybe = compilerConfig
+  configResolutionChanged = | compilerConfigMaybe
+    | null => true
+    |=> compilerConfigMaybe resolutionKey != config resolutionKey
+  configBackendChanged = | compilerConfigMaybe
+    | null => true
+    |=> compilerConfigMaybe backendKey != config backendKey
 
   ir packages forEach: [pkg ->
-    sourceHash = snapshot sourceFor: pkg name,
-      unpack: [Sha256 digest: it content]
-      or: (Sha256 digest: "")
+    sourceMaybe = snapshot sourceFor: pkg name
+    sourceHash = | sourceMaybe
+      | null => Sha256 digest: ""
+      |=> Sha256 digest: sourceMaybe content
     oldState = modules at: pkg name
     | oldState
     | null => [
@@ -268,7 +289,14 @@ CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot ir(ir): IrModule s
       ]
     |=> [
       oldState sourceHash != sourceHash ifTrue: [sourceInvalidated add: pkg name]
-      oldState apiHash != (newApiHashes at: pkg name, unpackOrPANIC) ifTrue: [interfaceInvalidated add: pkg name]
+      currentApiMaybe = newApiHashes at: pkg name
+      currentApi = | currentApiMaybe
+        | null => [
+          TO DO: "Missing API hash for $pkg name"
+          ""
+        ]
+        |=> currentApiMaybe
+      oldState apiHash != currentApi ifTrue: [interfaceInvalidated add: pkg name]
     ]
   ]
 
@@ -280,12 +308,18 @@ CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot ir(ir): IrModule s
   ]
 
   specializationKeys::mut Set(String) = #()!
-  specializationUses forEach: [key, contributors -> specializationKeys add: key]
+  candidateSpecializationUses forEach: [key, contributors -> specializationKeys add: key]
   this specializationUses forEach: [key, contributors -> specializationKeys add: key]
   specializationKeys forEach: [key ->
-    oldContributors = this specializationUses at: key, unpack: [it toList sortedBy: [it]] or: {}
-    newContributors = specializationUses at: key, unpack: [it toList sortedBy: [it]] or: {}
-    oldContributors != newContributors ifTrue: [
+    oldContributorsMaybe = this specializationUses at: key
+    oldContributors::List(String) = | oldContributorsMaybe
+      | null => {}
+      |=> oldContributorsMaybe toList sortedBy: [it]
+    newContributorsMaybe = candidateSpecializationUses at: key
+    newContributors::List(String) = | newContributorsMaybe
+      | null => {}
+      |=> newContributorsMaybe toList sortedBy: [it]
+    (oldContributors toString) != (newContributors toString) ifTrue: [
       owner = key substringBefore: "|"
       specializationInvalidated add: owner
     ]
@@ -297,7 +331,7 @@ CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot ir(ir): IrModule s
     combinedMaybe = allReverse at: key
     combined::List(String) =
       | combinedMaybe
-      | null => {String}
+      | null => {}
       |=> combinedMaybe values
     allReverse at: key put: (IncrementalDependencyTargets
       values: ((combined + values values) toSet toList sortedBy: [it]))
@@ -316,22 +350,31 @@ CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot ir(ir): IrModule s
 
   newModules::mut Map(String, IncrementalModuleState) = #{}!
   ir packages forEach: [pkg ->
-    sourceHash = snapshot sourceFor: pkg name,
-      unpack: [Sha256 digest: it content]
-      or: (Sha256 digest: "")
+    sourceMaybe = snapshot sourceFor: pkg name
+    sourceHash = | sourceMaybe
+      | null => Sha256 digest: ""
+      |=> Sha256 digest: sourceMaybe content
     depApi = pkg dependencyPackageNames map: [dep ->
-      newApiHashes at: dep, unpackOrValue: "<missing>"
+      depApiMaybe = newApiHashes at: dep
+      depApiMaybe orElse: "<missing>"
     ], joinWith: "|"
+    currentApiMaybe = newApiHashes at: pkg name
+    currentApi = | currentApiMaybe
+      | null => [
+        TO DO: "Missing API hash for $pkg name"
+        ""
+      ]
+      |=> currentApiMaybe
     specializationParts::mut List(String) = {}!
-    specializationUses forEach: [key, contributors ->
+    candidateSpecializationUses forEach: [key, contributors ->
       key startsWith: (pkg name + "|"), ifTrue: [
         specializationParts add: (key + "=" + (contributors toList sortedBy: [it], joinWith: ","))
       ]
     ]
     state = IncrementalModuleState
       moduleId: pkg name
-      sourceHash: sourceHash
-      apiHash: (newApiHashes at: pkg name, unpackOrPANIC)
+      :sourceHash
+      apiHash: currentApi
       dependencyApiHash: (Sha256 digest: depApi)
       dependencies: pkg dependencyPackageNames
       specializationHash: (Sha256 digest: (specializationParts sortedBy: [it], joinWith: "|"))
@@ -339,19 +382,30 @@ CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot ir(ir): IrModule s
     oldState = modules at: pkg name
     canReuse = (outputInvalidated contains: pkg name, not) && (oldState != null)
     canReuse
-      ifTrue: [newModules at: pkg name put: oldState unpackOrPANIC]
+      ifTrue: [
+        oldStateMaybe = oldState
+        | oldStateMaybe
+        | null => [
+          TO DO: "Missing prior module state for $pkg name"
+          ()
+        ]
+        |=> newModules at: pkg name put: oldStateMaybe
+      ]
       ifFalse: [newModules at: pkg name put: state]
   ]
 
+  mut cljManifestMaybe::CljManifest? = null
+  config backend == "clj" ifTrue: [
+    cljManifestMaybe <- CljBackend manifestFromIrModule: ir
+  ]
+
   CompilerCandidate
-    baseRevision: revision snapshot: snapshot modules: newModules irModule: ir
+    baseRevision: revision :snapshot modules: newModules irModule: ir
     dependencies: newDependencies reverseDependencies: newReverse
-    specializationUses: specializationUses compilerConfig: config
-    sourceInvalidated: sourceInvalidated interfaceInvalidated: interfaceInvalidated
-    bodyInvalidated: bodyInvalidated outputInvalidated: outputInvalidated
-    cljManifest: (config backend == "clj"
-      ifTrue: [CljBackend manifestFromIrModule: ir]
-      ifFalse: [null])
+    specializationUses: candidateSpecializationUses compilerConfig: config
+    :sourceInvalidated :interfaceInvalidated
+    :bodyInvalidated :outputInvalidated
+    cljManifest: cljManifestMaybe
 ]
 
 CompilerSession commit(candidate): CompilerCandidate -> CompilerSession =
@@ -367,11 +421,27 @@ CompilerSession commit(candidate): CompilerCandidate -> CompilerSession =
     specializationUses: candidate specializationUses
     compilerConfig: candidate compilerConfig
     cljManifest: candidate cljManifest
+    hostDeps: (candidate irModule hostDeps)
 
 type CompilerDiagnostic
   requestVersion: Int
   path: String
   message: String
+  line: Int
+  start: Int end: Int
+
+constructor CompilerDiagnostic plain(path): String requestVersion: Int message: String
+    -> CompilerDiagnostic =
+  CompilerDiagnostic :requestVersion :path :message line: 0 start: 0 end: 0
+
+// token lines and columns are one based
+// lsp wants zero based lines and columns with an exclusive end
+constructor CompilerDiagnostic fromError(error): ResolveErrors requestVersion: Int -> CompilerDiagnostic = [
+  tok = error tok
+  ^ CompilerDiagnostic :requestVersion path: tok file path
+    message: error msg line: (tok line - 1)
+      start: (tok start - 1) end: (tok end - 1)
+]
 
 type CompilerCompilationResult
   requestVersion: Int
@@ -388,46 +458,64 @@ CompilerCompilationResult commitReady -> Bool =
 
 CompilerSession compilationFailure(requestVersion): Int diagnostics: List(CompilerDiagnostic) -> CompilerCompilationResult =
   CompilerCompilationResult
-    requestVersion: requestVersion candidate: null backendArtifact: null
-    diagnostics: diagnostics cancelled: false
+    :requestVersion candidate: null backendArtifact: null
+    :diagnostics cancelled: false
 
-CompilerCompilationResult publishCljOutput(root): String withIO(io): IO_Container -> CljGenerationResult = [
+CompilerCompilationResult publishCljOutput(root): String withIO(io): IO_Container hotReload: Bool -> CljGenerationResult = [
   | true
-  | .commitReady not => CljGenerationResult notPublished
+  | this commitReady not => CljGenerationResult notPublished
   |=> [
-    artifact = backendArtifact unpackOrPANIC
-    output = artifact cljOutput unpackOrPANIC
-    output publishTo: root withIO: io
+    artifactMaybe = backendArtifact
+    | artifactMaybe
+    | null => [
+      TO DO: "Clj compilation result has no backend artifact"
+      CljGenerationResult notPublished
+    ]
+    |=> [
+      cljOutputMaybe = artifactMaybe cljOutput
+      | cljOutputMaybe
+      | null => [
+        TO DO: "Clj backend artifact has no output"
+        CljGenerationResult notPublished
+      ]
+      |=> cljOutputMaybe publishTo: root withIO: io :hotReload
+    ]
   ]
 ]
 
 CompilerSession commitResult(result): CompilerCompilationResult -> CompilerSession =
   | true
   | result commitReady not => this
-  |=> this commit: result candidate unpackOrPANIC
+  |=> [
+    candidateMaybe = result candidate
+    | candidateMaybe
+    | null => [
+      TO DO: "Ready compiler result has no candidate"
+      this
+    ]
+    |=> this commit: candidateMaybe
+  ]
 
-CompilerSession commitResult(result): CompilerCompilationResult incremental(incremental): Bool -> CompilerSession =
+CompilerSession commitResult(result): CompilerCompilationResult incremental: Bool -> CompilerSession =
   | true
   | incremental not => CompilerSession empty
   |=> this commitResult: result
 
-CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot resolver(resolver): ResolverHelper config(config): CompilerConfigFingerprint -> CompilerCandidate = [
-  ir = resolver toIrModule
+CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot resolver: ResolverHelper config: CompilerConfigFingerprint -> CompilerCandidate = [
+  ir = resolver toIrModuleForBackend: (config backend)
   genericFunctionIds = ir functions filter: [it generics isNotEmpty], map: [it id]
   genericUses::mut Map(String, Set(String)) = #{}!
   resolver specializationUses forEach: [key, contributors ->
     isGeneric = genericFunctionIds any: [key contains: ("|" + it + "|")]
     isGeneric ifTrue: [genericUses at: key put: contributors]
   ]
-  .prepareCandidate: snapshot ir: ir specializationUses: genericUses
-      apiHashes: resolver interfaceApiHashes config: config
+  this prepareCandidate: snapshot :ir specializationUses: genericUses
+      apiHashes: resolver interfaceApiHashes :config
 ]
 
-CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot(interfaceSnapshot): ResolverInterfaceSnapshot bodyResolver(bodyResolver): ResolverHelper bodyModules(bodyModules): Set(String) config(config): CompilerConfigFingerprint -> CompilerCandidate = [
+CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot: ResolverInterfaceSnapshot bodyResolver: ResolverHelper bodyModules: Set(String) config: CompilerConfigFingerprint -> CompilerCandidate = [
   apiHashes = interfaceSnapshot interfaceApiHashes
-  bodyModules = this bodyModulesFor: snapshot apiHashes: apiHashes config: config
-  bodyResolver = interfaceSnapshot resolveBodiesFor: bodyModules
-  bodyIr = bodyResolver toIrModule
+  bodyIr = bodyResolver toIrModuleForBackend: (config backend)
 
   // Keep the last typed/IR result for modules outside the body frontier.  The
   // new resolver contains only the selected packages, so a changed body
@@ -440,11 +528,19 @@ CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot(
   mergedEntry = (bodyModules contains: interfaceSnapshot entryPointName)
     ifTrue: [bodyIr entry]
     ifFalse: [entry]
+  // host deps accumulate during a session because removed entries only
+  // reset on the next full build
+  mergedHostDeps::mut List(String) = {}!
+  hostDeps forEach: [mergedHostDeps add: it]
+  bodyIr hostDeps forEach: [dep ->
+    (mergedHostDeps any: [it == dep]) ifFalse: [mergedHostDeps add: dep]
+  ]
   mergedIr = IrModule
     version: bodyIr version
     pkg: interfaceSnapshot entryPointName
     packages: mergedPackages
     entry: mergedEntry
+    hostDeps: mergedHostDeps toList
 
   mergedSpecializationUses::mut Map(String, Set(String)) = #{}!
   specializationUses forEach: [key, contributors ->
@@ -467,57 +563,59 @@ CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot(
 
   this prepareCandidate: snapshot ir: mergedIr
       specializationUses: mergedSpecializationUses
-      apiHashes: apiHashes config: config
+      :apiHashes :config
 ]
 
-CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot(interfaceSnapshot): ResolverInterfaceSnapshot config(config): CompilerConfigFingerprint -> CompilerCandidate = [
+CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot: ResolverInterfaceSnapshot config: CompilerConfigFingerprint -> CompilerCandidate = [
   apiHashes = interfaceSnapshot interfaceApiHashes
-  bodyModules = this bodyModulesFor: snapshot apiHashes: apiHashes config: config
+  bodyModules = this bodyModulesFor: snapshot :apiHashes :config
   bodyResolver = interfaceSnapshot resolveBodiesFor: bodyModules
-  this prepareCandidate: snapshot interfaceSnapshot: interfaceSnapshot
-      bodyResolver: bodyResolver bodyModules: bodyModules config: config
+  this prepareCandidate: snapshot :interfaceSnapshot
+      :bodyResolver :bodyModules :config
 ]
 
-CompilerSession compileCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot(interfaceSnapshot): ResolverInterfaceSnapshot config(config): CompilerConfigFingerprint requestVersion(requestVersion): Int cancelled(cancelled): Bool -> CompilerCompilationResult = [
+CompilerSession compileCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot: ResolverInterfaceSnapshot config: CompilerConfigFingerprint requestVersion: Int cancelled: Bool -> CompilerCompilationResult = [
   | true
   | cancelled => CompilerCompilationResult cancelled: requestVersion
   |=> [
     apiHashes = interfaceSnapshot interfaceApiHashes
-    bodyModules = this bodyModulesFor: snapshot apiHashes: apiHashes config: config
+    bodyModules = this bodyModulesFor: snapshot :apiHashes :config
     bodyResolver = interfaceSnapshot resolveBodiesFor: bodyModules
 
     diagnostics::mut List(CompilerDiagnostic) = {}!
     // A working TyperDB starts with the declaration-pass errors, so reading it
     // once avoids publishing duplicate diagnostics for the same source token.
     bodyResolver db listOfErrors forEach: [error ->
-      diagnostics add: (CompilerDiagnostic requestVersion: requestVersion
-        path: error tok file path message: error toConsoleMsg)
+      diagnostics add: (CompilerDiagnostic fromError: error :requestVersion)
     ]
     diagnostics isEmpty ifFalse: [
       this compilationFailure: requestVersion diagnostics: diagnostics toList
     ] ifTrue: [
-      candidate = this prepareCandidate: snapshot interfaceSnapshot: interfaceSnapshot
-        bodyResolver: bodyResolver bodyModules: bodyModules config: config
+      candidate = this prepareCandidate: snapshot :interfaceSnapshot
+        :bodyResolver :bodyModules :config
       artifact = candidate emitBackend
-      shapeChanges = config backend == "clj"
-        ifTrue: [
-          candidate cljManifest unpack: [currentManifest ->
-            cljManifest unpack: [previousManifest ->
-              currentManifest incompatibleChanges: previousManifest
-            ] or: {String}
-          ] or: {String}
+      currentManifestMaybe = candidate cljManifest
+      previousManifestMaybe = cljManifest
+      shapeChanges::mut List(String) = {}!
+      config backend == "clj" ifTrue: [
+        currentManifestMaybe ifNotNull: [currentManifestValue ->
+          | previousManifestMaybe
+          | null => []
+          |=> [
+            shapeChanges addAll: (currentManifestValue incompatibleChanges: previousManifestMaybe)
+            ()
+          ]
         ]
-        ifFalse: [{String}]
+      ]
       shapeChanges forEach: [change ->
-        diagnostics add: (CompilerDiagnostic requestVersion: requestVersion
-          path: snapshot entryPoint + ".niva"
-          message: "hard restart required: " + change +
+        diagnostics add: (CompilerDiagnostic plain: (snapshot entryPoint + ".niva")
+          :requestVersion message: "hard restart required: " + change +
             "; automatic state migration is not supported")
       ]
       diagnostics isEmpty ifFalse: [
         this compilationFailure: requestVersion diagnostics: diagnostics toList
       ] ifTrue: [
-        CompilerCompilationResult requestVersion: requestVersion candidate: candidate
+        CompilerCompilationResult :requestVersion :candidate
           backendArtifact: artifact diagnostics: {} cancelled: false
       ]
     ]
@@ -525,22 +623,22 @@ CompilerSession compileCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot(
 ]
 
 // entry point for watch and lsp clients
-CompilerSession compileSnapshot(snapshot): WorkspaceSnapshot config(config): CompilerConfigFingerprint
-    requestVersion(requestVersion): Int cancelled(cancelled): Bool -> CompilerCompilationResult = [
+CompilerSession compileSnapshot(snapshot): WorkspaceSnapshot config: CompilerConfigFingerprint
+    requestVersion: Int cancelled: Bool -> CompilerCompilationResult = [
   | true
   | cancelled => CompilerCompilationResult cancelled: requestVersion
   |=> [
     interfaceSnapshot = ResolverInterfaceSnapshot
       collectSources: snapshot sources entryPoint: snapshot entryPoint backend: config backend
-    this compileCandidate: snapshot interfaceSnapshot: interfaceSnapshot
-      config: config requestVersion: requestVersion cancelled: false
+    this compileCandidate: snapshot :interfaceSnapshot
+      :config :requestVersion cancelled: false
   ]
 ]
 
 // shared routing point for future watch and lsp adapters
-CompilerSession compileSnapshot(snapshot): WorkspaceSnapshot config(config): CompilerConfigFingerprint
-    requestVersion(requestVersion): Int cancelled(cancelled): Bool incremental(incremental): Bool -> CompilerCompilationResult = [
+CompilerSession compileSnapshot(snapshot): WorkspaceSnapshot config: CompilerConfigFingerprint
+    requestVersion: Int cancelled: Bool incremental: Bool -> CompilerCompilationResult = [
   activeSession = incremental ifTrue: [this] ifFalse: [CompilerSession empty]
-  activeSession compileSnapshot: snapshot config: config
-    requestVersion: requestVersion cancelled: cancelled
+  activeSession compileSnapshot: snapshot :config
+    :requestVersion :cancelled
 ]

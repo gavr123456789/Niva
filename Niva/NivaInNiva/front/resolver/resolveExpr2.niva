@@ -12,7 +12,12 @@ Expr collectExprRefNames(refs): mut Set(String) -> Unit = [
     value collectExprRefNames: refs
   ]
   | DestructingAssign => value collectExprRefNames: refs
-  | ReturnStatement => value unpack: [it collectExprRefNames: refs]
+  | ReturnStatement => [
+    returnValue = value
+    | returnValue
+    | null => []
+    |=> returnValue collectExprRefNames: refs
+  ]
   | UnaryMsg => [
     // compile time info about type
     (selector name == "info") || (selector name == "infoFull")
@@ -35,9 +40,26 @@ Expr collectExprRefNames(refs): mut Set(String) -> Unit = [
       br additionalConditions unTypedBody forEach: [it collectExprRefNames: refs]
       br body unTypedBody forEach: [it collectExprRefNames: refs]
     ]
-    elseBranch unpack: [it unTypedBody forEach: [it collectExprRefNames: refs]]
+    elseBranchMaybe = elseBranch
+    | elseBranchMaybe
+    | null => []
+    |=> elseBranchMaybe unTypedBody forEach: [it collectExprRefNames: refs]
+  ]
+  | MultiMatch => [
+    subjects forEach: [it collectExprRefNames: refs]
+    branches forEach: [br ->
+      br groups forEach: [group ->
+        group forEach: [it collectExprRefNames: refs]
+      ]
+      br body unTypedBody forEach: [it collectExprRefNames: refs]
+    ]
+    elseBranchMaybe = elseBranch
+    | elseBranchMaybe
+    | null => []
+    |=> elseBranchMaybe unTypedBody forEach: [it collectExprRefNames: refs]
   ]
   | CollectionLiteral => elements unTypedBody forEach: [it collectExprRefNames: refs]
+  | InterpolatedString => parts forEach: [it collectExprRefNames: refs]
   | LiteralExpr => []
   | TypedExpr => exprAst collectExprRefNames: refs
   |=> []
@@ -60,9 +82,9 @@ UnaryMsgT firstNonGetterInCopyUpdate -> Token? = [
 UnaryMsg expandImmutableCopyUpdate(value): Expr -> Expr = [
   localReceiver = receiver
   shadowCopy = KeywordMsg
-    args: {(NameAndExpr name: selector expr: value)}
     receiver: localReceiver
-    token: token
+    :token
+    args: {(NameAndExpr name: selector expr: value)}
     kind: MessageSendKind.Call
 
   | localReceiver
@@ -72,11 +94,15 @@ UnaryMsg expandImmutableCopyUpdate(value): Expr -> Expr = [
 
 extend Body [
   on resolveBody2(db): TyperDB withContext(upperContext): Context  -> TypedBody =
-    .resolveBody2: db withContext: upperContext expectedType: null
+    this resolveBody2: db withContext: upperContext expectedType: null
 
   /// resolve body inside expressions
   /// expected type comes from surrounding expression
   on resolveBody2(db): TyperDB withContext(upperContext): Context expectedType: NivaType? -> TypedBody = [
+    this resolveBody2: db withContext: upperContext :expectedType includeNonLocalReturns: false
+  ]
+
+  on resolveBody2(db): TyperDB withContext(upperContext): Context expectedType: NivaType? includeNonLocalReturns: Bool -> TypedBody = [
 
     c = Context fromParent: upperContext
 
@@ -98,10 +124,23 @@ extend Body [
           |=> (isLast ifTrue: [expectedType] ifFalse: [null])
         ]
 
-      typed = expr toTypedExprFromDb2: db withContext: c expectedType: expectedForExpr
+      // a match in statement position may stay partial
+      // its value is discarded so the result type is unit anyway
+      isStatementExpr =
+        | expr
+        | ReturnStatement => false
+        |=> [
+          (isLast not) || (| expectedForExpr
+            | null => false
+            |=> (expectedForExpr sameTypeAs: (db dtc unit)))
+        ]
+
+      typed = isStatementExpr
+        ifTrue: [expr toTypedExprFromDb2AsStatement: db withContext: c expectedType: expectedForExpr]
+        ifFalse: [expr toTypedExprFromDb2: db withContext: c expectedType: expectedForExpr]
       typeOfExpr = typed typeInfo t
       | typeOfExpr | Unknown => [
-        TO DO: "Unknown type of expr is not possible $expr"
+        TO DO: "unknown expression type at " + typed token toPosition + " for " + expr toString
       ] |=> []
 
       typed
@@ -109,18 +148,20 @@ extend Body [
 
 
     returnTypes::mut List(NivaType) = {}!
-    listOfTypedExpr2 forEach: [expr ->
-      | expr
-      | ReturnStatementT => returnTypes add: expr typeInfo t
-      |=> []
+    includeNonLocalReturns ifTrue: [
+      listOfTypedExpr2 forEach: [expr ->
+        | expr
+        | ReturnStatementT => [
+          returnTypes add: expr typeInfo t
+          ()
+        ]
+        |=> expr collectNonLocalReturnTypesInto: returnTypes
+      ]
     ]
 
-    bodyErrors::mut List(NivaType) = {}!
-    listOfTypedExpr2 forEach: [expr ->
-      expr typeInfo listOfErrors forEach: [bodyErrors add: it]
-    ]
+    bodyErrors = listOfTypedExpr2 collectBodyErrors
 
-    bodyType =
+    inferredBodyType =
       returnTypes isNotEmpty
         ifTrue: [
           merged = db mergeTypesByUnion: returnTypes
@@ -130,6 +171,17 @@ extend Body [
         ]
         ifFalse: [listOfTypedExpr2 last typeInfo t]
 
+    // when the caller wants unit the last value is a statement
+    // so its type is discarded like in kotlin
+    expectedIsUnit =
+      | expectedType
+      | null => false
+      |=> (expectedType sameTypeAs: (db dtc unit))
+    bodyType =
+      (expectedIsUnit && (returnTypes isEmpty))
+        ifTrue: [db dtc unit]
+        ifFalse: [inferredBodyType]
+
     TypedBody v: listOfTypedExpr2
                 t: bodyType
                 listOfErrors: (bodyErrors normalizeErrorList)
@@ -137,28 +189,43 @@ extend Body [
 
   /// resolve collection elements with expected type
   on resolveCollectionElements(db): TyperDB withContext(upperContext): Context expectedEven: NivaType? expectedOdd: NivaType? -> TypedBody = [
-    (expectedEven == null) && (expectedOdd == null) ifTrue: [
-      ^ .resolveBody2: db withContext: upperContext
+    | true
+    | (expectedEven == null) && (expectedOdd == null) => this resolveBody2: db withContext: upperContext
+    |=> [
+      c = Context fromParent: upperContext
+      unTypedBody forEach: [it collectExprRefNames: c currentBlockRefNames]
+
+      typedElems = unTypedBody mapIndexed: [ i, elem ->
+        expectedForElem = i % 2 == 0 ifTrue: [expectedEven] ifFalse: [expectedOdd]
+        elem toTypedExprFromDb2: db withContext: c expectedType: expectedForElem
+      ]
+
+      bodyErrors = typedElems collectBodyErrors
+
+      TypedBody
+          v: typedElems
+          t: (typedElems isEmpty ifTrue: [db dtc unit] ifFalse: [typedElems last typeInfo t])
+          listOfErrors: (bodyErrors normalizeErrorList)
     ]
-
-    c = Context fromParent: upperContext
-    unTypedBody forEach: [it collectExprRefNames: c currentBlockRefNames]
-
-    typedElems = unTypedBody mapIndexed: [ i, elem ->
-      expectedForElem = i % 2 == 0 ifTrue: [expectedEven] ifFalse: [expectedOdd]
-      elem toTypedExprFromDb2: db withContext: c expectedType: expectedForElem
-    ]
-
-    bodyErrors::mut List(NivaType) = {}!
-    typedElems forEach: [expr ->
-      expr typeInfo listOfErrors forEach: [bodyErrors add: it]
-    ]
-
-    TypedBody
-        v: typedElems
-        t: (typedElems isEmpty ifTrue: [db dtc unit] ifFalse: [typedElems last typeInfo t])
-        listOfErrors: (bodyErrors normalizeErrorList)
   ]
+]
+
+// a branch that ends with ^ has no value, so it doesn't decide the match's type
+TypedBody matchBranchType(db): TyperDB -> NivaType = [
+  endsWithReturn = v isEmpty ifTrue: [false] ifFalse: [
+    // also in brackets, (^ x)
+    lastExpr = v last withoutBrackets
+    | lastExpr
+    | ReturnStatementT => true
+    |=> false
+  ]
+  endsWithReturn ifTrue: [db dtc nothing] ifFalse: [t]
+]
+
+List(TypedExpr2) collectBodyErrors -> List(NivaType) = [
+  errors::mut List(NivaType) = {}!
+  this forEach: [expr -> expr typeInfo listOfErrors forEach: [errors add: it]]
+  ^ errors toList
 ]
 
 List(NivaType) normalizeErrorList -> List(NivaType) = [
@@ -209,13 +276,108 @@ List(NivaType) errorsToString -> String =
   this normalizeErrorList joinWith: ", " transform: [it name]
 
 NivaType sameTypeAsMany(types): List(NivaType) -> Int? = [
+  mut result::Int? = null
   types forEachIndexed: [i, it ->
-    this sameTypeAs: it, ifFalse: [^ i]
+    result == null ifTrue: [
+      this sameTypeAs: it, ifFalse: [result <- i]
+    ]
   ]
-  null
+  result
+]
+
+// the item type of a collection literal, widened to the union its context expects when the items are branches of it, so {(Sym name: "x")} given as a List(Expr) is a List(Expr), not a List(Sym)
+NivaType widenedTo(expected): NivaType? db: TyperDB -> NivaType = | expected
+  | null => this
+  |=> [
+    | expected
+    | TypeT => .isAssignableTo: expected :db, ifTrue: [expected] ifFalse: [this]
+    |=> this
+  ]
+
+MatchBranchT coversEnumValue(value): String -> Bool = [
+  conditionMatches = this condition isEnumValuePattern: value
+  conditionMatches ifTrue: [true] ifFalse: [
+    this additionalConditions v any: [it isEnumValuePattern: value]
+  ]
+]
+
+TypedExpr2 isEnumValuePattern(value): String -> Bool =
+  | this
+  | IdentifierT => [
+      pathMaybe = this path
+      | pathMaybe
+      | null => this name == value
+      |=> (pathMaybe last) == value
+    ]
+  |=> false
+
+MatchBranchT coversBoolLiteral(lit): String -> Bool = [
+  conditionMatches =
+    | this condition
+    | BooleanExprT => this condition token lexeme == lit
+    |=> false
+  conditionMatches ifTrue: [true] ifFalse: [
+    this additionalConditions v any: [expr ->
+      | expr
+      | BooleanExprT => expr token lexeme == lit
+      |=> false
+    ]
+  ]
 ]
 
 extend TyperDB [
+  // one slot of a multi subject match must cover its own subject
+  // returns true when the slot is exhaustive
+  on checkSlotExhaustiveness(subjectType): NivaType branches: List(MatchBranchT) token: Token -> Bool = [
+    | subjectType
+    | TypeT => [
+      isUnionLike = (this isUnionRoot: subjectType) || ((this findUnionParent: subjectType) != null)
+      isUnionLike ifTrue: [
+        this checkUnionMatchExhaustiveness: subjectType branches: branches elseBranch: null token: token
+        true
+      ] ifFalse: [
+        enumValuesMaybe = this enumValuesFor: subjectType
+        | enumValuesMaybe
+        | null => [
+          this addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+          false
+        ]
+        |=> [
+          missing = enumValuesMaybe filter: [value ->
+            branches any: [it coversEnumValue: value], not
+          ]
+          missing isNotEmpty ifTrue: [
+            missingStr = missing joinWith: ", "
+            this addErrorMessage: (LazyError tok: token msg: "Match used as a value is missing enum values: " + missingStr)
+          ]
+          missing isEmpty
+        ]
+      ]
+    ]
+    | NullableT => [
+      this addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+      false
+    ]
+    | BoolT => [
+      hasTrue = branches any: [it coversBoolLiteral: "true"]
+      hasFalse = branches any: [it coversBoolLiteral: "false"]
+      (hasTrue && hasFalse) ifTrue: [true] ifFalse: [
+        this addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+        false
+      ]
+    ]
+    |=> [
+      this addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+      false
+    ]
+  ]
+
+  // generic unions keep their branches under the plain type id
+  on isUnionRoot(t): TypeT -> Bool = [
+    direct = unionRootToBranches at: (t pkgName + "." + t name)
+    direct != null
+  ]
+
   on checkUnionMatchExhaustiveness(subjectType): NivaType branches: List(MatchBranchT) elseBranch: TypedBody? token: Token = [
     | subjectType
     | TypeT => [
@@ -254,17 +416,21 @@ extend TyperDB [
           ]
         ]
 
-        missing = unionLeaves
+        allLeaves = unionLeaves toList
+        missing = allLeaves
                     filter: [branchId -> checkedLeaves contains: branchId, not],
                     map: [branchId ->
                           branchType = typesById at: branchId
-                          name = branchType unpack: [it name] or: branchId
+                          branchTypeMaybe = branchType
+                          name = | branchTypeMaybe
+                            | null => branchId
+                            |=> branchTypeMaybe name
                           name]
 
         missing isNotEmpty ifTrue: [
           missingSorted = missing sortedBy: [it]
           msg = "Not all possible variants have been checked (" + (missingSorted joinWith: ", " transform: [it]) + ")"
-          this addErrorMessage: (LazyError tok: token msg: msg)
+          this addErrorMessage: (LazyError tok: token :msg)
         ]
       ]
     ]
@@ -273,7 +439,7 @@ extend TyperDB [
 
   on checkErrorMatchExhaustiveness(subjectErrors): List(NivaType) branches: List(MatchBranchT) token: Token = [
     | true
-    | subjectErrors isEmpty => Unit
+    | subjectErrors isEmpty => ()
     |=> [
       leaves::mut Set(String) = #()!
       subjectErrors forEach: [err ->
@@ -283,11 +449,11 @@ extend TyperDB [
           (errLeaves count == 0)
             ifTrue: [
               leaves add: err toIdString
-              Unit
+              ()
             ]
             ifFalse: [
               leaves addAll: errLeaves
-              Unit
+              ()
             ]
         ]
         |=> []
@@ -300,8 +466,9 @@ extend TyperDB [
         | TypeT => [
           leaves forEach: [leafId ->
             leafType = typesById at: leafId
-            leafType unpack: [
-              this isAssignable: it toExpected: branchType, ifTrue: [
+            leafTypeMaybe = leafType
+            leafTypeMaybe ifNotNull: [leafTypeValue ->
+              this isAssignable: leafTypeValue toExpected: branchType, ifTrue: [
                 checked add: leafId
               ]
             ]
@@ -310,174 +477,245 @@ extend TyperDB [
         |=> []
       ]
 
-      missing = leaves
+      allLeaves = leaves toList
+      missing = allLeaves
         filter: [leafId -> checked contains: leafId, not],
         map: [leafId ->
           branchType = typesById at: leafId
-          branchType unpack: [it name] or: leafId
+          branchTypeMaybe = branchType
+          | branchTypeMaybe
+          | null => leafId
+          |=> branchTypeMaybe name
         ]
 
       missing isNotEmpty ifTrue: [
         missingSorted = missing sortedBy: [it]
         msg = "Not all possible errors have been handled (" + (missingSorted joinWith: ", " transform: [it]) + ")"
-        this addErrorMessage: (LazyError tok: token msg: msg)
+        this addErrorMessage: (LazyError tok: token :msg)
       ]
     ]
   ]
 ]
 
 CodeBlock resolveWithExpectedType(db): TyperDB withContext(upperContext): Context expectedType: FuntionT -> CodeBlockT = [
-  c = Context fromParent: upperContext
+  ^ this resolveWithExpectedType: db withContext: upperContext :expectedType allowNonLocalReturn: false
+]
+
+CodeBlock resolveWithExpectedType(db): TyperDB withContext(upperContext): Context expectedType: FuntionT allowNonLocalReturn: Bool -> CodeBlockT = [
+  c = Context fromParent: upperContext allowsNonLocalReturn: allowNonLocalReturn
 
   expectedFields = expectedType fields
 
-  typeTFields = args isNotEmpty
-    ifTrue: [
-      args map: [
-        {name astType} = it
-        t = astType toNivaTypefromDB: db inPkg: null
-        errorsList = astType toErrorsFromDb: db inPkg: null
-        c defineVar: name withType: (TypeInfo t: t isMut: false listOfErrors: errorsList)
-        TypeTField name: name typeT: t isMut: false
-      ]
-    ]
-    ifFalse: [
-      untypedArgs isNotEmpty
-        ifTrue: [
-          expectedFields count != untypedArgs count ifTrue: [
-            db addErrorMessage: (ErrorWrongArgCount tok: token msg: "Wrong number of block args, expected " + expectedFields count toString)
-          ]
+  typeTFields::List(TypeTField) = | true
+    | args isNotEmpty => c typedBlockArgFields: args fromDB: db
+    | untypedArgs isNotEmpty => [
+        expectedFields count != untypedArgs count ifTrue: [
+          db addErrorMessage: (ErrorWrongArgCount tok: token msg: "Wrong number of block args, expected " + expectedFields count toString)
+        ]
 
-          expectedFields count != untypedArgs count
-            ifTrue: [{}]
-            ifFalse: [
-              untypedArgs mapIndexed: [i, ident ->
-                expectedField = expectedFields at: i
-                c defineVar: ident name withType: expectedField typeT toTypeInfoDefault
-                TypeTField name: ident name typeT: expectedField typeT isMut: expectedField isMut
-              ]
+        expectedFields count != untypedArgs count
+          ifTrue: [
+            noTypeTFields::List(TypeTField) = {}
+            noTypeTFields
+          ]
+          ifFalse: [
+            untypedArgs mapIndexed: [i, ident ->
+              expectedField = expectedFields at: i
+              c defineVar: ident name withType: expectedField typeT toTypeInfoDefault
+              TypeTField name: ident name typeT: expectedField typeT isMut: expectedField isMut
             ]
+          ]
+      ]
+    | expectedFields count == 1 => [
+        expectedField = expectedFields first
+        // a nameless expected arg still gets the it var inside the block
+        blockArgName = (expectedField name) isEmpty ifTrue: ["it"] ifFalse: [expectedField name]
+        c defineVar: blockArgName withType: expectedField typeT toTypeInfoDefault
+        blockArgField = TypeTField name: (expectedField name) typeT: expectedField typeT isMut: expectedField isMut
+        { blockArgField }
+      ]
+    |=> [
+        expectedFields isNotEmpty ifTrue: [
+          db addErrorMessage: (ErrorWrongArgCount tok: token msg: "Block has no args, but expected " + expectedFields count toString)
         ]
-        ifFalse: [
-          expectedFields count == 1
-            ifTrue: [
-              expectedField = expectedFields first
-              c defineVar: expectedField name withType: expectedField typeT toTypeInfoDefault
-              { expectedField }
-            ]
-            ifFalse: [
-              expectedFields isNotEmpty ifTrue: [
-                db addErrorMessage: (ErrorWrongArgCount tok: token msg: "Block has no args, but expected " + expectedFields count toString)
-              ]
-              {}
-            ]
-        ]
-    ]
+        noTypeTFields::List(TypeTField) = {}
+        noTypeTFields
+      ]
 
   genericList = typeTFields
                   filter: [
-                    {typeT} = it
+                    typeT = it typeT
                     | typeT
                     | UnresolvedGenericT => [true]
                     |=> [false]
                   ],
                   map: [it typeT]
 
-  typedArgs = untypedArgs isNotEmpty
-    ifTrue: [
-      expectedFields count == untypedArgs count
-        ifTrue: [
-          untypedArgs mapIndexed: [i, ident ->
-            expectedField = expectedFields at: i
-            IdentifierT
-              name: ident name
-              path: ident path
-              token: ident token
-              typeInfo: expectedField typeT toTypeInfoDefault
-              isNameOfTheType: false
-          ]
-        ]
-        ifFalse: [
-          untypedArgs map: [ident ->
-            IdentifierT
-              name: ident name
-              path: ident path
-              token: ident token
-              typeInfo: db dtc any toTypeInfoDefault
-              isNameOfTheType: false
-          ]
-        ]
-    ]
-    ifFalse: [{}]
+  typedArgs::List(IdentifierT) = | true
+    | untypedArgs isEmpty => [
+        noTypedArgs::List(IdentifierT) = {}
+        noTypedArgs
+      ]
+    | expectedFields count == untypedArgs count => untypedArgs mapIndexed: [i, ident ->
+        expectedField = expectedFields at: i
+        IdentifierT
+          token: ident token
+          typeInfo: expectedField typeT toTypeInfoDefault
+          name: ident name
+          path: ident path
+          isNameOfTheType: false
+      ]
+    |=> untypedArgs map: [ident ->
+        IdentifierT
+          token: ident token
+          typeInfo: db dtc any toTypeInfoDefault
+          name: ident name
+          path: ident path
+          isNameOfTheType: false
+      ]
 
   expectedReturnType = expectedType returnType
-  typedBody = body resolveBody2: db withContext: c expectedType: expectedReturnType
-  returnType = typedBody t
+  bodyExpectedType = expectedReturnType isContainsUnresolvedGenerics
+    ifTrue: [null]
+    ifFalse: [expectedReturnType]
+  typedBody = body resolveBody2: db withContext: c expectedType: bodyExpectedType
+  returnType = (c allowsNonLocalReturn && typedBody containsNonLocalReturn)
+    ifTrue: [expectedReturnType]
+    ifFalse: [typedBody t]
 
-  name = args isNotEmpty
-    ifTrue: [args joinWith: "__" transform: [it astType name]]
-    ifFalse: [
-      typedArgs isNotEmpty
-        ifTrue: [typedArgs joinWith: "__" transform: [it name]]
-        ifFalse: [expectedType name]
-    ]
+  name = | true
+    | args isNotEmpty => args joinWith: "__" transform: [it astType name]
+    | typedArgs isNotEmpty => typedArgs joinWith: "__" transform: [it name]
+    |=> expectedType name
 
-  CodeBlockT :args typedArgs: typedArgs
-    body: typedBody
-    :token
+  CodeBlockT :token
     typeInfo: (FuntionT
+                :name
+                pkgName: c currentPkg name
                 fields: typeTFields toMutableList
-                returnType: returnType
-                returnErrors: typedBody listOfErrors
                 genericArgs: genericList toMutableList
-                name: name
-                pkgName: c currentPkg name) toTypeInfoDefault
+                :returnType
+                returnErrors: typedBody listOfErrors) toTypeInfoDefault
+    :args
+    :typedArgs
+    body: typedBody
 ]
 
 
-Expr toTypedExprFromDb2: TyperDB withContext: Context -> TypedExpr2 =
-  .:toTypedExprFromDb2 :withContext expectedType: null
+/// interpolated string becomes a chain of string concat calls
+/// parts that are not strings get a toString call
+InterpolatedString resolveInterpolatedString(db): TyperDB withContext(c): Context -> TypedExpr2 = [
+  typedParts::mut List::TypedExpr2 = {}!
+  allErrors::mut List::NivaType = {}!
 
-Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaType? -> TypedExpr2 = [
-  result = | this
+  parts forEach: [part ->
+    typed = part toTypedExprFromDb2: db withContext: c
+    isString = (typed typeInfo t) sameTypeAs: (db dtc str)
+    partExpr = isString ifTrue: [typed] ifFalse: [
+      toStringMethod = db findMsgFromReceiver: typed byName: "toString" currentPkg: c currentPkg bucket: MethodBucketKind.Unary
+      UnaryMsgT
+        receiver: typed
+        token: part token
+        typeInfo: toStringMethod returnTypeInfo
+        dbMsg: toStringMethod
+        selector: (Identifier token: part token name: "toString" path: null)
+        kind: toStringMethod kind
+    ]
+    typed typeInfo listOfErrors forEach: [err -> allErrors add: err]
+    typedParts add: partExpr
+  ]
+
+  | true
+  | (typedParts count == 1) => typedParts first
+  |=> [
+    mut acc::TypedExpr2 = typedParts first
+    (typedParts drop: 1) forEach: [next ->
+      plusMethod = db findMsgFromReceiver: acc byName: "+" currentPkg: c currentPkg bucket: MethodBucketKind.Binary
+      partTypeInfo = TypeInfo t: (db dtc str) isMut: false listOfErrors: (allErrors toMutableList)
+      plusArg = NameAndExprT name: (Identifier :token name: "+" path: null) expr: next dbMsg: plusMethod
+      acc <- BinaryMsgT
+        receiver: acc
+        :token
+        typeInfo: partTypeInfo
+        dbMsg: plusMethod
+        args: {plusArg}
+    ]
+    acc
+  ]
+]
+
+Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context -> TypedExpr2 =
+  this toTypedExprFromDb2Full: db withContext: c expectedType: null asStatement: false
+
+Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaType? -> TypedExpr2 =
+  this toTypedExprFromDb2Full: db withContext: c :expectedType asStatement: false
+
+// statement position only matters for match exhaustiveness
+Expr toTypedExprFromDb2AsStatement(db): TyperDB withContext(c): Context expectedType: NivaType? -> TypedExpr2 =
+  this toTypedExprFromDb2Full: db withContext: c :expectedType asStatement: true
+
+Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: NivaType? asStatement: Bool -> TypedExpr2 = [
+  result::TypedExpr2 = | this
   | CharExpr    => CharExprT :token typeInfo: db dtc char toTypeInfoDefault
   | IntExpr     => IntExprT :token typeInfo: db dtc int toTypeInfoDefault
   | FloatExpr   => FloatExprT :token typeInfo: db dtc float toTypeInfoDefault
   | DoubleExpr  => DoubleExprT :token typeInfo: db dtc double toTypeInfoDefault
   | StringExpr  => StringExprT :token typeInfo: db dtc str toTypeInfoDefault
+  | InterpolatedString => this resolveInterpolatedString: db withContext: c
   | BooleanExpr => BooleanExprT :token typeInfo: db dtc bool toTypeInfoDefault
   | NullExpr    => NullExprT :token typeInfo: (NullableT v: db dtc nothing) toTypeInfoDefault
   | UnitExpr    => UnitExprT :token typeInfo: db dtc unit toTypeInfoDefault
-  | AtomIdentifier => AtomExprT :name :token typeInfo: db dtc str toTypeInfoDefault
+  | AtomIdentifier => AtomExprT :token typeInfo: db dtc str toTypeInfoDefault :name
   | Identifier   => [
 
     varType = c lookupForVar: this name
     | varType
     | null => [
       name first isUpperCase ifTrue: [
-        q = db findByTypeName: name
-
-        IdentifierT :name :path :token typeInfo: q toTypeInfoDefault isNameOfTheType: true
+        (name contains: ".") ifTrue: [
+          q = db findByTypeName: name
+          IdentifierT :token typeInfo: q toTypeInfoDefault :name :path isNameOfTheType: true
+        ] ifFalse: [
+          qMaybe = db tryFindTypeByName: name
+          | qMaybe
+          | null => [
+              typeHint = Suggestions suffixFor: name candidates: (db allTypeNames)
+              IdentifierT
+                :token
+                typeInfo: (db errorTypeInfoFrom: token withMsg: ("Unknown type $name" + typeHint))
+                :name
+                :path
+                isNameOfTheType: true
+            ]
+          |=> IdentifierT :token typeInfo: qMaybe toTypeInfoDefault :name :path isNameOfTheType: true
+        ]
       ] ifFalse: [
         thisType = c lookupForVar: "this"
         | thisType
         | null => [
           contextString = c allKnownVars
-          pos = token toPosition toString
-          TO DO: "Cant find $this in the current context: \n$contextString " + pos
+          nameHint = Suggestions suffixFor: name candidates: (c knownVarNames)
+          IdentifierT
+            :token
+            typeInfo: (db errorTypeInfoFrom: token
+              withMsg: ("Cant find $this in the current context: \n$contextString" + nameHint + " at " + (token toPosition)))
+            :name
+            :path
+            isNameOfTheType: false
         ]
         |=> [
           thisIdent = IdentifierT
+            :token
+            typeInfo: thisType
             name: "this"
             path: null
-            token: token
-            typeInfo: thisType
             isNameOfTheType: false
 
           methodMaybe = db
             findMethodInAllProtocols: name
             forType: thisType t
             receiver: thisIdent
+            bucket: MethodBucketKind.Unary
 
           | methodMaybe
           | null => [
@@ -489,12 +727,20 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
               | unionField
               | null => [
                 contextString = c allKnownVars
-                TO DO: "Cant find $this in the current context: \n$contextString"
+                nameHint = Suggestions suffixFor: name candidates: (c knownVarNames)
+                IdentifierT
+                  :token
+                  typeInfo: (db errorTypeInfoFrom: token
+                    withMsg: "cant find " + name + " on " + (thisType t toString) + " at " + (token toPosition) + " in " + contextString + nameHint)
+                  :name
+                  :path
+                  isNameOfTheType: false
               ]
               |=> [
                 getter = NivaMethod
-                  name: name
+                  :name
                   receiverType: thisTypeT
+                  genericTypeArgs: {}
                   args: {}
                   returnType: unionField typeT
                   returnErrors: {}!
@@ -504,74 +750,122 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
                   decl: null
                   protocolName: "getters"
                   pkgName: thisTypeT pkgName
+                  isInline: false
 
                 UnaryMsgT
-                  selector: (Identifier name: name token: token path: null)
-                  kind: getter kind
                   receiver: thisIdent
-                  token: token
+                  :token
                   typeInfo: getter returnTypeInfo
                   dbMsg: getter
+                  selector: (Identifier :token :name path: null)
+                  kind: getter kind
               ]
             ]
             |=> [
               contextString = c allKnownVars
-              TO DO: "Cant find $this in the current context: \n$contextString"
+              nameHint = Suggestions suffixFor: name candidates: (c knownVarNames)
+              IdentifierT
+                :token
+                typeInfo: (db errorTypeInfoFrom: token
+                  withMsg: ("Cant find $this in the current context: \n$contextString" + nameHint))
+                :name
+                :path
+                isNameOfTheType: false
             ]
           ]
           |=> [
-            methodMaybe kind != MessageSendKind.Getter ifTrue: [
-              contextString = c allKnownVars
-              TO DO: "Cant find $this in the current context: \n$contextString"
-            ]
-
-            UnaryMsgT
-              selector: (Identifier name: name token: token path: null)
-              kind: methodMaybe kind
-              receiver: thisIdent
-              token: token
-              typeInfo: methodMaybe returnTypeInfo
-              dbMsg: methodMaybe
+            contextString = c allKnownVars
+            nameHint = Suggestions suffixFor: name candidates: (c knownVarNames)
+            | methodMaybe kind != MessageSendKind.Getter
+            | true => IdentifierT
+                :token
+                typeInfo: (db errorTypeInfoFrom: token
+                  withMsg: ("Cant find $this in the current context: \n$contextString" + nameHint))
+                :name
+                :path
+                isNameOfTheType: false
+            |=> UnaryMsgT
+                receiver: thisIdent
+                :token
+                typeInfo: methodMaybe returnTypeInfo
+                dbMsg: methodMaybe
+                selector: (Identifier :token :name path: null)
+                kind: methodMaybe kind
           ]
         ]
       ]
     ]
-    |=> IdentifierT :name :path :token typeInfo: varType isNameOfTheType: false
+    |=> IdentifierT :token typeInfo: varType :name :path isNameOfTheType: false
 
   ]
   | MutableTypeIdentifier => [
     typeIdentifier = identifier
-    q = db findByTypeName: typeIdentifier name
+    qMaybe = db tryFindTypeByName: typeIdentifier name
+    mutTypeInfo = | qMaybe
+      | null => [
+          typeHint = Suggestions suffixFor: typeIdentifier name candidates: (db allTypeNames)
+          db addErrorFromTok: typeIdentifier token
+            withMsg: ("Unknown type " + typeIdentifier name + typeHint)
+          TypeInfo t: (db dtc nothing) isMut: true listOfErrors: {}
+        ]
+      |=> (TypeInfo t: qMaybe isMut: true listOfErrors: {})
     IdentifierT
+      token: typeIdentifier token
+      typeInfo: mutTypeInfo
       name: typeIdentifier name
       path: typeIdentifier path
-      token: typeIdentifier token
-      typeInfo: (TypeInfo t: q isMut: true listOfErrors: {})
       isNameOfTheType: true
   ]
   | ExprInBrackets => [
     valueT = value toTypedExprFromDb2: db withContext: c
-    ExprInBracketsT value: valueT :token typeInfo: valueT typeInfo
+    ExprInBracketsT :token typeInfo: valueT typeInfo value: valueT
   ]
   | MapLiteral     => [
-    this elements unTypedBody count % 2 != 0 ? [
-      db addErrorMessage: (ErrorWrongArgCount tok: this token msg: "Number of arguments for Map should be even")
-    ]
-    this elements unTypedBody isEmpty ? [
-      TO DO: "Can't infer type of the Map collection without elements"
-    ]
-    expectedMap = expectedType unpack: [ et ->
-      unwrapped = et unwrapNullable
+    expectedTypeMaybe = expectedType
+    expectedMap = | expectedTypeMaybe
+      | null => null
+      |=> [
+      unwrapped = expectedTypeMaybe unwrapNullable
       | unwrapped
       | MapT => unwrapped
       |=> null
-    ] or: null
+    ]
+
+    this elements unTypedBody count % 2 != 0 ifTrue: [
+      db addErrorMessage: (ErrorWrongArgCount tok: this token msg: "Number of arguments for Map should be even")
+    ]
+    this elements unTypedBody isEmpty ifTrue: [
+      // an empty map can be typed later so keep a poison map and continue
+      expectedMapMaybe = expectedMap
+      expectedMapMaybe == null ifTrue: [
+        db addErrorFromTok: token
+          withMsg: "Cant infer type of an empty map at " + (token file path) + ":" + (token line toString)
+      ]
+      mapType = | expectedMapMaybe
+        | null => [
+            itemType = db dtc nothing
+            db addCollectionInstantiationIfAbsent: (MapT k: itemType v: itemType)
+          ]
+        |=> expectedMapMaybe
+      typedBody = TypedBody v: {} t: db dtc unit listOfErrors: {}
+      ^ MapLiteralT
+        :token
+        elements: typedBody
+        typeInfo: (TypeInfo t: mapType isMut: isMutable listOfErrors: {})
+    ]
+
+    expectedKey = | expectedMap
+      | null => null
+      |=> expectedMap k
+    expectedValue = | expectedMap
+      | null => null
+      |=> expectedMap v
 
     typedBody = elements
       resolveCollectionElements: db
       withContext: c
-      expectedEven: (expectedMap unpack: [m -> m k] or: null)
-      expectedOdd: (expectedMap unpack: [m -> m v] or: null)
+      expectedEven: expectedKey
+      expectedOdd: expectedValue
 
     elems = typedBody v
     typesOfElems = elems map: [it typeInfo t]
@@ -579,23 +873,38 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
     keyTypes::mut List(NivaType) = {}!
     valueTypes::mut List(NivaType) = {}!
     typesOfElems forEachIndexed: [i, it ->
-      i % 2 == 0 ? [keyTypes add: it] ! [valueTypes add: it]
+      i % 2 == 0 ifTrue: [keyTypes add: it] ifFalse: [valueTypes add: it]
     ]
 
     mergedKeyType = db mergeTypesByUnion: keyTypes
     mergedValueType = db mergeTypesByUnion: valueTypes
     first = | mergedKeyType
-            | null => keyTypes first
+            | null => [
+              keyTypes isEmpty ifTrue: [
+                expectedMapMaybe = expectedMap
+                | expectedMapMaybe
+                | null => keyTypes first
+                |=> expectedMapMaybe k
+              ] ifFalse: [keyTypes first]
+            ]
             |=> mergedKeyType
     second = | mergedValueType
-             | null => valueTypes first
+             | null => [
+               valueTypes isEmpty ifTrue: [
+                 expectedMapMaybe = expectedMap
+                 | expectedMapMaybe
+                 | null => valueTypes first
+                 |=> expectedMapMaybe v
+               ] ifFalse: [valueTypes first]
+             ]
              |=> mergedValueType
 
     wrongKeyIndex = | mergedKeyType
                     | null => first sameTypeAsMany: (keyTypes drop: 1)
                     |=> null
-    wrongKeyIndex unpack: [i ->
-      wrongElement = elems at: (i * 2 + 2)
+    wrongKeyIndexMaybe = wrongKeyIndex
+    wrongKeyIndexMaybe ifNotNull: [wrongKeyIndexValue ->
+      wrongElement = elems at: (wrongKeyIndexValue * 2 + 2)
       db addErrorMessage: (ErrorWrongArgType tok: this token
                             msg: "Wrong type of $wrongElement element, $first key type expected")
     ]
@@ -603,57 +912,77 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
     wrongValueIndex = | mergedValueType
                       | null => second sameTypeAsMany: (valueTypes drop: 1)
                       |=> null
-    wrongValueIndex unpack: [i ->
-      wrongElement = elems at: (i * 2 + 3)
+    wrongValueIndexMaybe = wrongValueIndex
+    wrongValueIndexMaybe ifNotNull: [wrongValueIndexValue ->
+      wrongElement = elems at: (wrongValueIndexValue * 2 + 3)
       db addErrorMessage: (ErrorWrongArgType tok: this token
                             msg: "Wrong type of $wrongElement element, $second value type expected")
     ]
 
 
-    mapType = db addCollectionInstantiationIfAbsent: (MapT k: first v: second)
+    mapType = db addCollectionInstantiationIfAbsent: (MapT k: (first widenedTo: expectedKey :db) v: (second widenedTo: expectedValue :db))
 
     MapLiteralT
       :token
       elements: typedBody
-      typeInfo: mapType toTypeInfoDefault
+      typeInfo: (TypeInfo t: mapType isMut: isMutable listOfErrors: {})
   ]
-  | ListLiteral | SetLiteral => [
-    this elements unTypedBody isEmpty ? [
+  | CollectionLiteral => [
+    this elements unTypedBody isEmpty ifTrue: [
       // if expectedType is null then error, if not then
       //
-      expectedCollectionType =
-        expectedType unpack: [t ->
-          | t
-          | NullableT => t v
+      expectedTypeMaybe = expectedType
+      expectedCollectionType = | expectedTypeMaybe
+        | null => null
+        |=> [
+          | expectedTypeMaybe
+          | NullableT => expectedTypeMaybe v
           | Unknown => null
-          |=> t
-        ] or: null
+          |=> expectedTypeMaybe
+        ]
 
       | expectedCollectionType
-      | null => TO DO: "Can't infer type of the ListLiteral | SetLiteral without elements"
+      | null => [
+          db addErrorFromTok: token
+            withMsg: "Cant infer type of an empty collection at " + (token file path) + ":" + (token line toString)
+          emptyItemType = db dtc nothing
+          emptyListType = db addCollectionInstantiationIfAbsent: (ListT t: emptyItemType)
+          emptyBody = TypedBody v: {} t: (db dtc unit) listOfErrors: {}
+          ListLiteralT :token elements: emptyBody typeInfo: (TypeInfo t: emptyListType isMut: isMutable listOfErrors: {})
+        ]
       |=> [
         | expectedCollectionType
         | ListT => [
           typedBody = TypedBody v: {} t: db dtc unit listOfErrors: {}
           db addCollectionInstantiationIfAbsent: expectedCollectionType
-          ^ ListLiteralT :token elements: typedBody typeInfo: expectedCollectionType toTypeInfoDefault
+          ^ ListLiteralT :token elements: typedBody typeInfo: (TypeInfo t: expectedCollectionType isMut: isMutable listOfErrors: {})
         ]
         | SetT => [
           typedBody = TypedBody v: {} t: db dtc unit listOfErrors: {}
           db addCollectionInstantiationIfAbsent: expectedCollectionType
-          ^ SetLiteralT :token elements: typedBody typeInfo: expectedCollectionType toTypeInfoDefault
+          ^ SetLiteralT :token elements: typedBody typeInfo: (TypeInfo t: expectedCollectionType isMut: isMutable listOfErrors: {})
         ]
-        |=> [TO DO: "Expected List|Set for empty collection, got " + expectedCollectionType toString]
+        |=> [
+            db addErrorFromTok: token
+              withMsg: "Expected List or Set for an empty collection, got " + (expectedCollectionType toString) + " at " + (token file path) + ":" + (token line toString)
+            fallbackItemType = db dtc nothing
+            fallbackListType = db addCollectionInstantiationIfAbsent: (ListT t: fallbackItemType)
+            fallbackBody = TypedBody v: {} t: (db dtc unit) listOfErrors: {}
+            ListLiteralT :token elements: fallbackBody typeInfo: (TypeInfo t: fallbackListType isMut: isMutable listOfErrors: {})
+          ]
 
       ]
     ]
-    expectedElem = expectedType unpack: [ et ->
-      unwrapped = et unwrapNullable
+    expectedTypeMaybe = expectedType
+    expectedElem = | expectedTypeMaybe
+      | null => null
+      |=> [
+      unwrapped = expectedTypeMaybe unwrapNullable
       | unwrapped
       | ListT => unwrapped t
       | SetT => unwrapped t
       |=> null
-    ] or: null
+    ]
 
     typedBody = elements
       resolveCollectionElements: db
@@ -667,30 +996,37 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
     // Reuse the same common-union-root merge used for match return types.
     mergedElementType = db mergeTypesByUnion: typesOfElems
     f = | mergedElementType
-        | null => typesOfElems first
+        | null => [
+          typesOfElems isEmpty ifTrue: [
+            expectedElemMaybe = expectedElem
+            | expectedElemMaybe
+            | null => typesOfElems first
+            |=> expectedElemMaybe
+          ] ifFalse: [typesOfElems first]
+        ]
         |=> mergedElementType
     numberOfWrongElementType = | mergedElementType
       | null => f sameTypeAsMany: (typesOfElems drop: 1)
       |=> null
-    numberOfWrongElementType unpack: [
-      wrongElement = elems at: it
+    wrongElementIndex = numberOfWrongElementType
+    wrongElementIndex ifNotNull: [wrongElementIndexValue ->
+      wrongElement = elems at: wrongElementIndexValue
       db addErrorMessage: (ErrorWrongArgType tok: this token msg: "Wrong type of $wrongElement element, $f type expected")
     ]
 
-    astType =
-      | this
-      | ListLiteral => [
-        newType = db addCollectionInstantiationIfAbsent: (ListT t: f)
-        ListLiteralT :token elements: typedBody typeInfo: newType toTypeInfoDefault
+    itemType = f widenedTo: expectedElem :db
+    astType = token kind == TokenType.OpenParenHash
+      ifTrue: [
+        newType = db addCollectionInstantiationIfAbsent: (SetT t: itemType)
+        SetLiteralT :token elements: typedBody typeInfo: (TypeInfo t: newType isMut: isMutable listOfErrors: {})
       ]
-      | SetLiteral => [
-        newType = db addCollectionInstantiationIfAbsent: (SetT t: f)
-        SetLiteralT :token elements: typedBody typeInfo: newType toTypeInfoDefault
+      ifFalse: [
+        newType = db addCollectionInstantiationIfAbsent: (ListT t: itemType)
+        ListLiteralT :token elements: typedBody typeInfo: (TypeInfo t: newType isMut: isMutable listOfErrors: {})
       ]
-      | MapLiteral => [TO DO:"Impossible, we are inside ListLiteral | SetLiteral, but niva dont shrinc enougth"]
 
-      astType
-  ]
+    astType
+    ]
   | UnaryMsg   => [
     isFullInfo = selector name == "infoFull"
     (selector name == "info") || isFullInfo ifTrue: [
@@ -698,45 +1034,53 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
       (db compileTimeInfoFor: receiverTyped typeInfo t showSourceLocations: isFullInfo) echo
       ^ UnitExprT :token typeInfo: db dtc unit toTypeInfoDefault
     ]
-    ^ .resolveUnaryFromDb2: db withContext: c
+    ^ this resolveUnaryFromDb2: db withContext: c
   ]
   | BinaryMsg  => [
     this args isEmpty, ifTrue: [TO DO: "Compiler bug: binary without args"]
-    ^ .replaceArgsWithTypedfromDb2: db withContext: c
+    ^ this replaceArgsWithTypedfromDb2: db withContext: c
   ]
   | KeywordMsg =>[
     this args isEmpty, ifTrue: [TO DO: "Compiler bug: keyword without args is like a single identifier"]
-    ^ .resolveKeywordFromDb2: db withContext: c nameOverride: null expectedType: expectedType
+    ^ this resolveKeywordFromDb2: db withContext: c nameOverride: null :expectedType
   ]
 
   | ImmutableCopyUpdate => [
     typedTarget = target resolveUnaryFromDb2: db withContext: c
     invalidGetter = typedTarget firstNonGetterInCopyUpdate
-    invalidGetter unpack: [badToken ->
+    invalidGetterMaybe = invalidGetter
+    | invalidGetterMaybe
+    | null => typedTarget
+    |=> [
       value toTypedExprFromDb2: db withContext: c
-      db addErrorFromTok: badToken withMsg: "Immutable copy update path can contain only unary getters"
+      db addErrorFromTok: invalidGetterMaybe withMsg: "Immutable copy update path can contain only unary getters"
       ^ typedTarget
     ]
 
     expanded = target expandImmutableCopyUpdate: value
-    ^ expanded toTypedExprFromDb2: db withContext: c expectedType: expectedType
+    ^ expanded toTypedExprFromDb2: db withContext: c :expectedType
   ]
 
   | VarDeclaration  => [
 
     mut declaredType::NivaType? = null
     mut declaredTypeInfo::TypeInfo? = null
-    this astType unpack: [ declaredAstType ->
-      nivaType = declaredAstType toNivaTypefromDB: db inPkg: null
-      errorsList = declaredAstType toErrorsFromDb: db inPkg: null
+    declaredAstTypeMaybe = this astType
+    | declaredAstTypeMaybe
+    | null => ()
+    |=> [
+      nivaType = declaredAstTypeMaybe toNivaTypefromDB: db inPkg: null
       declaredType <- nivaType
-      declaredTypeInfo <- (TypeInfo t: nivaType isMut: isMut listOfErrors: errorsList)
+      declaredTypeInfo <- declaredAstTypeMaybe toTypeInfoFromDb: db inPkg: null
     ]
 
     typedExpr = this value toTypedExprFromDb2: db withContext: c expectedType: declaredType
 
-    declaredType unpack: [ nivaType ->
-      db isAssignable: typedExpr typeInfo t toExpected: nivaType,
+    declaredTypeMaybe = declaredType
+    | declaredTypeMaybe
+    | null => ()
+    |=> [
+      db isAssignable: typedExpr typeInfo t toExpected: declaredTypeMaybe,
         ifFalse: [
           valName = name
           astTypeName = declaredType toString
@@ -745,7 +1089,10 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
         ]
     ]
 
-    varTypeInfo = declaredTypeInfo unpackOrValue: typedExpr typeInfo
+    declaredTypeInfoMaybe = declaredTypeInfo
+    varTypeInfo = | declaredTypeInfoMaybe
+      | null => typedExpr typeInfo
+      |=> declaredTypeInfoMaybe
     untypedValue = this value
     valueIsTry = | untypedValue
                  | UnaryMsg => untypedValue selector name == "try"
@@ -753,18 +1100,19 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
     bindingTypeInfo = valueIsTry
       ifTrue: [TypeInfo t: typedExpr typeInfo t isMut: typedExpr typeInfo isMut listOfErrors: {}]
       ifFalse: [varTypeInfo]
-    c defineVar: name withType: bindingTypeInfo
+    declarationErrors = c defineVar: name withType: bindingTypeInfo tok: this token isMut: this isMut
+    declarationErrors forEach: [db addErrorMessage: it]
 
     isVarUsed = c currentBlockRefNames contains: name
 
     VarDeclarationT
+      :token
+      typeInfo: (TypeInfo t: db dtc unit isMut: false listOfErrors: typedExpr typeInfo listOfErrors)
       :name
       value: typedExpr
       :astType
-      :token
       :isMut
       isUsed: isVarUsed
-      typeInfo: (TypeInfo t: db dtc unit isMut: false listOfErrors: typedExpr typeInfo listOfErrors)
 
   ]
   | Assign => [
@@ -778,7 +1126,22 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
                   |=>       AssignKind.TO_THIS_FIELD
               ]
 
-      AssignT :name value: (value toTypedExprFromDb2: db withContext: c) :token typeInfo: db dtc unit toTypeInfoDefault :kind
+      | kind
+      | AssignKind.TO_THIS_FIELD => ()
+      |=> [
+          targetMaybe = c lookupForVar: name
+          | targetMaybe
+          | null => ()
+          |=> [
+              mutable = c isVarMutable: name
+              mutable ifFalse: [
+                db addErrorFromTok: this token withMsg: "Variable $name is immutable, can't assign with `<-`"
+              ]
+              ()
+            ]
+        ]
+
+    AssignT :token typeInfo: db dtc unit toTypeInfoDefault :name value: (value toTypedExprFromDb2: db withContext: c) :kind
   ]
   | DestructingAssign => [
     typedValue = value toTypedExprFromDb2: db withContext: c
@@ -802,41 +1165,68 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
         db addErrorMessage: (LazyError tok: token msg: errMsg)
       ]
       |=> [
-        c defineVar: binding localName withType: field typeT toTypeInfoDefault
+        destructureErrors = c defineVar: binding localName withType: field typeT toTypeInfoDefault
+        destructureErrors forEach: [db addErrorMessage: it]
+        ()
       ]
     ]
 
     DestructingAssignT
-      bindings: typedBindings
-      value: typedValue
       :token
       typeInfo: db dtc unit toTypeInfoDefault
+      bindings: typedBindings
+      value: typedValue
   ]
   | ReturnStatement =>[
-    valueT = value unpack: [expr -> expr toTypedExprFromDb2: db withContext: c expectedType: expectedType] or: null
+    valueMaybe = value
+    expectedReturnTypeMaybe = c allowsNonLocalReturn
+      ifTrue: [c currentReturnType]
+      ifFalse: [expectedType]
+    valueT = | valueMaybe
+      | null => null
+      |=> valueMaybe toTypedExprFromDb2: db withContext: c expectedType: expectedReturnTypeMaybe
+    (c hasNonInlineLambdaBoundary && (c allowsNonLocalReturn not)) ifTrue: [
+      nonInlineReturnError::ResolveErrors = LazyError tok: token msg: "non-local return requires an inline function"
+      db addErrorMessage: nonInlineReturnError
+      db addNonInlineReturnError: token error: nonInlineReturnError
+    ]
+    c allowsNonLocalReturn ifTrue: [
+      outerReturnTypeMaybe = c currentReturnType
+      | outerReturnTypeMaybe
+      | null => ()
+      |=> [
+        returnValueType = | valueT
+          | null => db dtc unit
+          |=> valueT typeInfo t
+        db isAssignable: returnValueType toExpected: outerReturnTypeMaybe, ifFalse: [
+          db addErrorMessage: (ErrorWrongArgType
+            tok: token
+            msg: "non-local return expects " + outerReturnTypeMaybe toString + " but got " + returnValueType toString)
+        ]
+      ]
+    ]
     returnInfo =
-      | valueT
-      | null => db dtc unit toTypeInfoDefault
-      |=> valueT typeInfo
+      c allowsNonLocalReturn ifTrue: [
+        expectedReturnTypeMaybe = expectedType
+        | expectedReturnTypeMaybe
+        | null => db dtc unit toTypeInfoDefault
+        |=> expectedReturnTypeMaybe toTypeInfoDefault
+      ] ifFalse: [
+        | valueT
+        | null => db dtc unit toTypeInfoDefault
+        |=> valueT typeInfo
+      ]
 
-    ReturnStatementT value: valueT
-                     :token
+    ReturnStatementT :token
                      typeInfo: returnInfo
+                     value: valueT
   ]
 
   | CodeBlock => [
-    c = Context fromParent: c
+    c = Context fromParent: c allowsNonLocalReturn: false
 
-    typeTFields = args isNotEmpty
-      ifTrue: [
-        args map: [
-          {name astType} = it
-          t = astType toNivaTypefromDB: db inPkg: null
-          errorsList = astType toErrorsFromDb: db inPkg: null
-          c defineVar: name withType: (TypeInfo t: t isMut: false listOfErrors: errorsList)
-          TypeTField name: name typeT: t isMut: false
-        ]
-      ]
+    typeTFields::List(TypeTField) = args isNotEmpty
+      ifTrue: [c typedBlockArgFields: args fromDB: db]
       ifFalse: [
         untypedArgs isNotEmpty
           ifTrue: [
@@ -846,31 +1236,37 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
               TypeTField name: ident name typeT: unresolvedT isMut: false
             ]
           ]
-          ifFalse: [{}]
+          ifFalse: [
+            noTypeTFields::List(TypeTField) = {}
+            noTypeTFields
+          ]
       ]
 
     genericList = typeTFields
                     filter: [
-                      {typeT} = it
+                      typeT = it typeT
                       | typeT
                       | UnresolvedGenericT => [true]
                       |=> [false]
                     ],
                     map: [it typeT]
 
-    typedUntypedArgs = untypedArgs isNotEmpty
+    typedUntypedArgs::List(IdentifierT) = untypedArgs isNotEmpty
       ifTrue: [
         untypedArgs mapIndexed: [i, ident ->
           typeField = typeTFields at: i
           IdentifierT
-            name: ident name
-            path: ident path
             token: ident token
             typeInfo: typeField typeT toTypeInfoDefault
+            name: ident name
+            path: ident path
             isNameOfTheType: false
         ]
       ]
-      ifFalse: [{}]
+      ifFalse: [
+        noTypedArgs::List(IdentifierT) = {}
+        noTypedArgs
+      ]
 
 
     typedBody = body resolveBody2: db withContext: c
@@ -884,16 +1280,17 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
           ifFalse: [""]
       ]
 
-    CodeBlockT :args typedArgs: typedUntypedArgs
-      body: typedBody
-      :token
+    CodeBlockT :token
       typeInfo: (FuntionT
+                  :name
+                  pkgName: c currentPkg name
                   fields: typeTFields toMutableList
-                  returnType: returnType
-                  returnErrors: typedBody listOfErrors
                   genericArgs: genericList toMutableList
-                  name: name
-                  pkgName: c currentPkg name) toTypeInfoDefault
+                  :returnType
+                  returnErrors: typedBody listOfErrors) toTypeInfoDefault
+      :args
+      typedArgs: typedUntypedArgs
+      body: typedBody
   ]
   | Match     => [
 
@@ -915,8 +1312,10 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
     //// resolve branches ////
 
     // type narrowing to non-nullable inside else branch
-    elseBranchT =
-      rawElseBranch unpack: [elseBody ->
+    rawElseBranchMaybe = rawElseBranch
+    elseBranchT = | rawElseBranchMaybe
+      | null => null
+      |=> [
         mut elseContext = c
         isErrorMatch ifTrue: [
           elseContext <- Context fromParent: c
@@ -935,9 +1334,9 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
           ]
         ]
         |=> []
-        typedElseBody = elseBody resolveBody2: db withContext: elseContext expectedType: expectedType
+        typedElseBody = rawElseBranchMaybe resolveBody2: db withContext: elseContext :expectedType
         typedElseBody
-      ] or: null
+      ]
 
 
     returnTypes::mut List(NivaType) = {}!
@@ -959,34 +1358,61 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
         |=> false
 
       conditionTypeInfo = conditionT typeInfo
+      // alternatives of this branch share one body so they are resolved
+      // before the subject is narrowed, they all match the original subject
+      conditionsT = br additionalConditions resolveBody2: db withContext: contextIfThisMatching
+      patternsTypeInfo::mut List(TypeInfo) = {conditionTypeInfo}!
+      conditionsT v forEach: [it -> patternsTypeInfo add: (it typeInfo)]
       mut narrowedTypeInfo = conditionTypeInfo
+      mut subjectTypeInfo = conditionTypeInfo
       (isTypeBranch && (isErrorMatch not)) ifTrue: [
         conditionType = conditionTypeInfo t
-        | conditionType
+        // many patterns on one line narrow the subject to the first common
+        // ancestor of all of them, not to the first pattern
+        mut narrowedSubjectType = conditionType
+        (patternsTypeInfo count > 1) ifTrue: [
+          patternsTypeTs = patternsTypeInfo map: [it t]
+          ancestorMaybe = db findFirstCommonUnionAncestor: patternsTypeTs
+          | ancestorMaybe
+          | null => [
+            names = patternsTypeTs joinWith: ", " transform: [it name]
+            db addErrorMessage: (LazyError tok: br condition token msg: ("Cant find common ancestor of " + names))
+          ]
+          |=> [
+            ancestorType::NivaType = ancestorMaybe
+            narrowedSubjectType <- ancestorType
+          ]
+        ]
+        narrowedFrom = narrowedSubjectType
+        | narrowedFrom
         | TypeT => [
           | subjectType
           | TypeT => [
             letterToType::mut Map(String, NivaType) = #{}!
             sameType = ((conditionType name) == (subjectType name)) && ((conditionType pkgName) == (subjectType pkgName))
             sameType ifTrue: [
-              conditionType collectGenericMappingsFrom: subjectType into: letterToType db: db
+              conditionType collectGenericMappingsFrom: subjectType into: letterToType :db
             ] ifFalse: [
               parentMaybe = db findUnionParent: subjectType
-              genericSource = parentMaybe unpackOrValue: subjectType
+              genericSource = parentMaybe orElse: subjectType
               ((genericSource genericArgs count) == (subjectType genericArgs count)) ifTrue: [
                 genericSource genericArgs forEachIndexed: [i, g ->
                   letterToType at: g name put: (subjectType genericArgs at: i)
                 ]
               ]
             ]
-            letterToType isNotEmpty ifTrue: [
-              narrowed = conditionType replaceGenericsFromTableDeep: letterToType db: db
+            (letterToType count > 0) ifTrue: [
+              narrowed = conditionType replaceGenericsFromTableDeep: letterToType :db
               narrowedTypeInfo <- TypeInfo t: narrowed isMut: conditionTypeInfo isMut listOfErrors: conditionTypeInfo listOfErrors
+              narrowedSubjectType <- narrowedFrom replaceGenericsFromTableDeep: letterToType :db
             ]
           ]
           |=> []
         ]
         |=> []
+        (narrowedSubjectType sameTypeAs: conditionType) ifFalse: [
+          subjectTypeInfo <- TypeInfo t: narrowedSubjectType isMut: conditionTypeInfo isMut listOfErrors: conditionTypeInfo listOfErrors
+        ]
       ]
       conditionForBranch =
         (isTypeBranch && (isErrorMatch not))
@@ -994,10 +1420,10 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
             | conditionT
             | IdentifierT => [
               IdentifierT
-                name: conditionT name
-                path: conditionT path
                 token: conditionT token
                 typeInfo: narrowedTypeInfo
+                name: conditionT name
+                path: conditionT path
                 isNameOfTheType: conditionT isNameOfTheType
             ]
             |=> conditionT
@@ -1011,12 +1437,12 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
             | subjectT
             | IdentifierT => [
               (subjectT isNameOfTheType || (subjectT name == "this")) ifFalse: [
-                newC defineVar: subjectT name withType: narrowedTypeInfo
+                newC defineVar: subjectT name withType: subjectTypeInfo
               ]
             ]
             |=> []
             isMatchingOnThis ifTrue: [
-              newC defineVar: "this" withType: narrowedTypeInfo
+              newC defineVar: "this" withType: subjectTypeInfo
             ]
             newC
           ]
@@ -1031,18 +1457,18 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
           ]
           ifFalse: [contextWithNarrowedSubject]
 
-      conditionsT = br additionalConditions resolveBody2: db withContext: contextWithNarrowedSubject
-
-      bodyT = br body resolveBody2: db withContext: contextForBody expectedType: expectedType
-      returnTypes add: bodyT t
+      bodyT = br body resolveBody2: db withContext: contextForBody :expectedType
+      returnTypes add: (bodyT matchBranchType: db)
 
       MatchBranchT condition: conditionForBranch
                    additionalConditions: conditionsT
                    body: bodyT
     ]
 
-    elseBranchT unpack: [
-      returnTypes add: it t
+    elseBranchTMaybe = elseBranchT
+    elseBranchTMaybe ifNotNull: [elseBranchTValue ->
+      returnTypes add: (elseBranchTValue matchBranchType: db)
+      ()
     ]
 
     matchType =
@@ -1067,20 +1493,20 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
       branch additionalConditions listOfErrors forEach: [matchErrors add: it]
       branch body listOfErrors forEach: [matchErrors add: it]
     ]
-    elseBranchT unpack: [
-      it listOfErrors forEach: [matchErrors add: it]
-    ]
+    | elseBranchTMaybe
+    | null => []
+    |=> elseBranchTMaybe listOfErrors forEach: [matchErrors add: it]
 
     newAst = MatchT
+      :token
+      typeInfo: (TypeInfo t: matchType isMut: false listOfErrors: (matchErrors normalizeErrorList))
       subject: subjectT
       branches: branchesT
       elseBranch: elseBranchT
-      token: token
-      typeInfo: (TypeInfo t: matchType isMut: false listOfErrors: (matchErrors normalizeErrorList))
 
     // union exhaustiveness check
-    db checkUnionMatchExhaustiveness: (subjectT typeInfo t) branches: branchesT elseBranch: elseBranchT token: token
-    db checkErrorMatchExhaustiveness: subjectErrors branches: branchesT token: token
+    db checkUnionMatchExhaustiveness: (subjectT typeInfo t) branches: branchesT elseBranch: elseBranchT :token
+    db checkErrorMatchExhaustiveness: subjectErrors branches: branchesT :token
 
     // nullable exhaustiveness check
     | subjectType
@@ -1090,6 +1516,165 @@ Expr toTypedExprFromDb2(db): TyperDB withContext(c): Context expectedType: NivaT
       ]
     ]
     |=> []
+
+    // a match used as a value must be exhaustive
+    // statement position is allowed to stay partial
+    asStatement ifFalse: [
+      isErrorMatch ifFalse: [
+        elseBranchT == null ifTrue: [
+          | subjectType
+          | TypeT => [
+            isUnionLike = (db isUnionRoot: subjectType) || ((db findUnionParent: subjectType) != null)
+            isUnionLike ifTrue: [] ifFalse: [
+              enumValuesMaybe = db enumValuesFor: subjectType
+              | enumValuesMaybe
+              | null => [
+                db addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+              ]
+              |=> [
+                missing = enumValuesMaybe filter: [value ->
+                  branchesT any: [it coversEnumValue: value], not
+                ]
+                missing isNotEmpty ifTrue: [
+                  missingStr = missing joinWith: ", "
+                  db addErrorMessage: (LazyError tok: token msg: "Match used as a value is missing enum values: " + missingStr)
+                ]
+              ]
+            ]
+          ]
+          | NullableT => [] // checked above
+          | BoolT => [
+            hasTrue = branchesT any: [it coversBoolLiteral: "true"]
+            hasFalse = branchesT any: [it coversBoolLiteral: "false"]
+            (hasTrue && hasFalse) ifFalse: [
+              db addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+            ]
+          ]
+          |=> [
+            db addErrorMessage: (LazyError tok: token msg: "Match used as a value must be exhaustive (add |=> branch)")
+          ]
+        ]
+      ]
+    ]
+
+    ^ newAst
+  ]
+  | MultiMatch => [
+
+    rawElseBranch = this elseBranch // local smart cast
+    subjectsT = subjects map: [it toTypedExprFromDb2: db withContext: c]
+    hasErrorSubject = subjectsT any: [it typeInfo listOfErrors isNotEmpty]
+
+    branches forEach: [br ->
+      br groups count == subjects count ifFalse: [
+        db addErrorMessage: (LazyError tok: br token msg: "Match branch has " + (br groups count toString) + " condition groups but there are " + (subjects count toString) + " subjects")
+      ]
+    ]
+
+    branchesT = branches map: [br ->
+      (br groups count == subjects count) ifFalse: [
+        MultiMatchBranchT
+          token: br token
+          groups: {}
+          body: (TypedBody v: {}! t: db dtc unit listOfErrors: {}!)
+      ] ifTrue: [
+        mut slotContext = c
+        groupsT = br groups mapIndexed: [slotIdx, group ->
+          subjectT = subjectsT at: slotIdx
+          conditionT = (group first) toTypedExprFromDb2: db withContext: slotContext
+          additionalBody = Body unTypedBody: ((group drop: 1) toMutableList)
+          additionalT = additionalBody resolveBody2: db withContext: slotContext
+          isTypeBranch = | conditionT
+            | IdentifierT => conditionT isNameOfTheType
+            |=> false
+          isTypeBranch ifTrue: [
+            newC = Context fromParent: slotContext
+            | subjectT
+            | IdentifierT => [
+              (subjectT isNameOfTheType || (subjectT name == "this")) ifFalse: [
+                newC defineVar: subjectT name withType: conditionT typeInfo
+              ]
+            ]
+            |=> []
+            slotContext <- newC
+          ] ifFalse: []
+          conds::mut List(TypedExpr2) = {conditionT}!
+          additionalT v forEach: [conds add: it]
+          conds
+        ]
+        bodyT = br body resolveBody2: db withContext: slotContext :expectedType
+        MultiMatchBranchT token: br token groups: groupsT body: bodyT
+      ]
+    ]
+
+    returnTypes::mut List(NivaType) = {}!
+    branchesT forEach: [br -> returnTypes add: (br body t)]
+    elseT = | rawElseBranch
+      | null => null
+      |=> rawElseBranch resolveBody2: db withContext: c :expectedType
+    elseT ifNotNull: [it -> returnTypes add: (it t)]
+
+    matchType =
+      returnTypes isEmpty
+        ifTrue: [db dtc unit]
+        ifFalse: [
+          merged = db mergeTypesByUnion: returnTypes
+          | merged
+          | null => [
+            db addErrorMessage: (ErrorWrongArgType
+                                  tok: token
+                                  msg: "Match branches return incompatible types")
+            returnTypes first
+          ]
+          |=> merged
+        ]
+
+    matchErrors::mut List(NivaType) = {}!
+    subjectsT forEach: [sub ->
+      sub typeInfo listOfErrors forEach: [matchErrors add: it]
+    ]
+    branchesT forEach: [br ->
+      br groups forEach: [group ->
+        group forEach: [expr ->
+          expr typeInfo listOfErrors forEach: [matchErrors add: it]
+        ]
+      ]
+      br body listOfErrors forEach: [matchErrors add: it]
+    ]
+    elseT ifNotNull: [it ->
+      it listOfErrors forEach: [matchErrors add: it]
+    ]
+
+    newAst = MultiMatchT
+      :token
+      typeInfo: (TypeInfo t: matchType isMut: false listOfErrors: (matchErrors normalizeErrorList))
+      subjects: subjectsT
+      branches: branchesT
+      elseBranch: elseT
+
+    // a multi match used as a value must have every slot exhaustive
+    asStatement ifFalse: [
+      hasErrorSubject ifFalse: [
+        elseT == null ifTrue: [
+          wrongArity = branches any: [it groups count != subjects count]
+          wrongArity ifFalse: [
+            mut slotOk = true
+            subjectsT forEachIndexed: [slotIdx, subjectT ->
+              slotOk ifTrue: [
+                synthBranches = branchesT map: [br ->
+                  group = br groups at: slotIdx
+                  MatchBranchT
+                    condition: (group first)
+                    additionalConditions: (TypedBody v: ((group drop: 1) toMutableList) t: db dtc bool listOfErrors: {}!)
+                    body: (TypedBody v: {}! t: db dtc unit listOfErrors: {}!)
+                ]
+                slotOk <- (db checkSlotExhaustiveness: (subjectT typeInfo t) branches: synthBranches token: token)
+              ]
+            ]
+          ]
+        ]
+      ]
+    ]
 
     ^ newAst
   ]

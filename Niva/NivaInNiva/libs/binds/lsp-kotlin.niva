@@ -1,0 +1,94 @@
+// kotlin provider of the lsp stdio bindings
+// it exists so the jvm bootstrap build compiles the tree
+// the lsp server itself runs only on the go backend
+Bind package: "java.lang" content: [
+  @emit: """run {
+  val reader = java.io.BufferedReader(java.io.InputStreamReader(java.lang.System.`in`, Charsets.UTF_8))
+  var line = reader.readLine()
+  var contentLength = -1
+  while (line != null && line.isNotEmpty()) {
+    if (line.startsWith("Content-Length:")) {
+      contentLength = line.substring(15).trim().toIntOrNull() ?: -1
+    }
+    line = reader.readLine()
+  }
+  var payload = ""
+  if (contentLength >= 0) {
+    val buffer = CharArray(contentLength)
+    var offset = 0
+    while (offset < contentLength) {
+      val read = reader.read(buffer, offset, contentLength - offset)
+      if (read <= 0) break
+      offset += read
+    }
+    payload = buffer.concatToString(0, offset)
+  }
+  payload
+}"""
+  constructor LspStdio readFrame -> String
+
+  @emit: """run {
+  java.lang.System.out.write($1.toByteArray(Charsets.UTF_8))
+  java.lang.System.out.flush()
+}"""
+  constructor LspStdio writeFrame::String -> Unit
+
+  @emit: "java.lang.System.exit($1)"
+  constructor LspStdio exitWith::Int -> Unit
+
+  @emit: "$0.toByteArray(Charsets.UTF_8).size"
+  String lspUtf8Length -> Int
+
+  @emit: "$0.length"
+  String lspUtf16Length -> Int
+
+  @emit: """run { val text = $0.trim(); text.startsWith("{") && text.endsWith("}") }"""
+  String lspValidJson -> Bool
+
+  @emit: "java.lang.System.err.println($0)"
+  String lspLogStderr -> Unit
+
+  @emit: "java.io.File($0).canonicalPath"
+  String lspRealPath -> String
+
+  @emit: """run {
+    val s = $0
+    val out = StringBuilder()
+    var i = 0
+    while (i < s.length) {
+      if (s[i].code == 27 && i + 1 < s.length && s[i + 1] == '[') {
+        var j = i + 2
+        while (j < s.length && !s[j].isLetter()) { j++ }
+        if (j < s.length) { j++ }
+        i = j
+        continue
+      }
+      out.append(s[i])
+      i++
+    }
+    out.toString()
+  }"""
+  String lspStripAnsi -> String
+
+  @emit: """run {
+    val s = $0
+    val out = StringBuilder()
+    var i = 0
+    while (i < s.length) {
+      if (s[i].code == 27 && i + 1 < s.length && s[i + 1] == '[') {
+        var j = i + 2
+        while (j < s.length && !s[j].isLetter()) { j++ }
+        if (j < s.length) { j++ }
+        i = j
+        continue
+      }
+      out.append(s[i])
+      i++
+    }
+    out.toString()
+  }"""
+  String lspStripAnsi -> String
+
+  @emit: """run { $0.map { if (it.code < 32 || it.code == 127) ' ' else it }.joinToString("") }"""
+  String lspSafeText -> String
+]

@@ -3,25 +3,89 @@
 type Context
   parent: Context?
   vars: mut Map(String, TypeInfo)
+  varTokens: mut Map(String, Token)
+  varMutFlags: mut Map(String, Bool)
   currentPkg: NivaPkg
   currentBlockRefNames: mut Set(String)
+  currentReturnType: NivaType?
+  allowsNonLocalReturn: Bool
+  hasNonInlineLambdaBoundary: Bool
 
 
 
 constructor Context [
   /// no parents no vars(yet)
-  on rootWithPkg(currentPkg): NivaPkg = Context parent: null vars: #{}! :currentPkg currentBlockRefNames: #()!
+  on rootWithPkg(currentPkg): NivaPkg = Context
+    parent: null vars: #{}! varTokens: #{}! varMutFlags: #{}! :currentPkg currentBlockRefNames: #()!
+    currentReturnType: null allowsNonLocalReturn: false hasNonInlineLambdaBoundary: false
+  on rootWithPkg(currentPkg): NivaPkg returnType: NivaType? = Context
+    parent: null vars: #{}! varTokens: #{}! varMutFlags: #{}! :currentPkg currentBlockRefNames: #()!
+    currentReturnType: returnType allowsNonLocalReturn: false hasNonInlineLambdaBoundary: false
   on fromParent::Context =
-    Context parent: fromParent vars: #{}! currentPkg: fromParent currentPkg currentBlockRefNames: #()!
+    Context
+      parent: fromParent vars: #{}! varTokens: #{}! varMutFlags: #{}! currentPkg: fromParent currentPkg currentBlockRefNames: #()!
+      currentReturnType: fromParent currentReturnType
+      allowsNonLocalReturn: fromParent allowsNonLocalReturn
+      hasNonInlineLambdaBoundary: fromParent hasNonInlineLambdaBoundary
+  on fromParent::Context allowsNonLocalReturn(allowed): Bool =
+    Context
+      parent: fromParent vars: #{}! varTokens: #{}! varMutFlags: #{}! currentPkg: fromParent currentPkg currentBlockRefNames: #()!
+      currentReturnType: fromParent currentReturnType
+      allowsNonLocalReturn: allowed && (fromParent hasNonInlineLambdaBoundary not)
+      hasNonInlineLambdaBoundary: (fromParent hasNonInlineLambdaBoundary) || (allowed not)
 ]
 
 extend Context [
 
-  on defineVar(name): String withType: TypeInfo = [
+  // resolve typed block args into type fields and define vars
+  on typedBlockArgFields(args): List(NameAndAstType) fromDB(db): TyperDB -> List(TypeTField) = [
+    args map: [
+      name = it name
+      astType = it astType
+      t = astType toNivaTypefromDB: db inPkg: null
+      errorsList = astType toErrorsFromDb: db inPkg: null
+      this defineVar: name withType: (TypeInfo :t isMut: false listOfErrors: errorsList)
+      TypeTField :name typeT: t isMut: false
+    ]
+  ]
+
+  on defineVar(name): String withType(typeInfo): TypeInfo -> List(ResolveErrors) =
+    this defineVar: name withType: typeInfo tok: (Token fake) isMut: false
+
+  on defineVar(name): String withType: TypeInfo tok: Token isMut: Bool -> List(ResolveErrors) = [
+    errors::mut List(ResolveErrors) = {}!
     varType = vars at: name
     | varType
-    | null => vars at: name put: withType
-    |=> [ TO DO: "variable $name with type $varType was already declared, declare it with mut and use <- instead of = for mutation" ]
+    | null => [
+        vars at: name put: withType
+        varTokens at: name put: tok
+        varMutFlags at: name put: isMut
+      ]
+    |=> [
+        msg = "variable $name with type $varType was already declared, declare it with mut and use <- instead of = for mutation"
+        errors add: (LazyError :tok :msg)
+        originalTokenMaybe = varTokens at: name
+        | originalTokenMaybe
+        | null => ()
+        |=> [
+            errors add: (LazyError tok: originalTokenMaybe :msg)
+            ()
+          ]
+      ]
+    ^ errors toList
+  ]
+
+  // mutable flags live with declarations because type info tracks value mutability
+  on isVarMutable(name): String -> Bool = [
+    flagMaybe = varMutFlags at: name
+    localParent = parent
+    | flagMaybe
+    | null => [
+        | localParent
+        | null => false
+        |=> localParent isVarMutable: name
+      ]
+    |=> flagMaybe
   ]
 
   /// if not found, try to search in the parent
@@ -37,22 +101,44 @@ extend Context [
     |=> result
   ]
 
+  // plain names of every var visible in this context and its parents
+  // used to build did you mean hints for unknown name errors
+  on knownVarNames -> List(String) = [
+    names::mut List(String) = {}!
+    mut c::Context? = this
+    [c != null] whileTrue: [
+      current = c expect: "Context parent disappeared during traversal"
+      current vars forEach: [key, ignoredType -> names add: key]
+      c <- current parent
+    ]
+    ^ names toList
+  ]
+
   on allKnownVars -> String = [
     compute = [c::Context ->
-      c vars map: [k, v -> "$k: $v"], joinWith: ", "
+      pairs::mut List(String) = {}!
+      c vars forEach: [k, v -> pairs add: "$k: $v"]
+      pairs joinWith: ", "
     ]
 
-    result::{String}! = {(compute c: this)}!
+    result = {(compute c: this)}!
 
     mut p = parent
     [p != null] whileTrue: [
-      nonNullP = p unpackOrPANIC
+      parentMaybe = p
+      nonNullP = parentMaybe expect: "Context parent disappeared during traversal"
       newLine = compute c: nonNullP
       result add: newLine
       p <- nonNullP parent
     ]
+    reversed::mut List(String) = {}!
+    mut i = result count - 1
+    [i >= 0] whileTrue: [
+      reversed add: (result at: i)
+      i <- i - 1
+    ]
     mut level = -1
-    ^result reversed joinWith: "\n" transform: [
+    ^reversed joinWith: "\n" transform: [
       level <- level inc
       levelStr = "  " repeat: level
       levelStr + it
