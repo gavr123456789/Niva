@@ -40,37 +40,49 @@ union Complex
   returnType: NivaType // method or lambda
   returnErrors: List(NivaType) // latent errors produced when the function is called
 
-/// nullable names use a prefixed form
-static NULLABLE_MANGLE_PREFIX = "Nullable__"
-
 extend NivaType [
 
   /// type name used in user-facing project information.
   on nameForInfo -> String = [
-    ^ | this
+    nivaType = this
+    ^ | nivaType
       | TypeT => [
-        genericArgs isNotEmpty
-          ifTrue: [name + "(" + (genericArgs joinWith: ", " transform: [it nameForInfo]) + ")"]
+        nivaType genericArgs isNotEmpty
+          ifTrue: [name + "(" + (nivaType genericArgs joinWith: ", " transform: [it nameForInfo]) + ")"]
           ifFalse: [name]
       ]
       | FuntionT => [
-        argsStr = fields joinWith: ", " transform: [it typeT nameForInfo]
-        errorsStr = returnErrors isEmpty
+        argsStr = nivaType fields joinWith: ", " transform: [it typeT nameForInfo]
+        errorsStr = nivaType returnErrors isEmpty
           ifTrue: [""]
-          ifFalse: ["!{" + (returnErrors joinWith: " " transform: [it nameForInfo]) + "}"]
-        "[" + argsStr + " -> " + returnType nameForInfo + errorsStr + "]"
+          ifFalse: ["!{" + (nivaType returnErrors joinWith: " " transform: [it nameForInfo]) + "}"]
+        "[" + argsStr + " -> " + (nivaType returnType nameForInfo) + errorsStr + "]"
       ]
-      | ListT => "List(" + t nameForInfo + ")"
-      | SetT => "Set(" + t nameForInfo + ")"
-      | MapT => "Map(" + k nameForInfo + ", " + v nameForInfo + ")"
-      | NullableT => v nameForInfo + "?"
+      | ListT => [
+        elementType = nivaType t
+        "List(" + (elementType nameForInfo) + ")"
+      ]
+      | SetT => [
+        elementType = nivaType t
+        "Set(" + (elementType nameForInfo) + ")"
+      ]
+      | MapT => [
+        keyType = nivaType k
+        valueType = nivaType v
+        "Map(" + (keyType nameForInfo) + ", " + (valueType nameForInfo) + ")"
+      ]
+      | NullableT => [
+        valueType = nivaType v
+        (valueType nameForInfo) + "?"
+      ]
       |=> name
   ]
 
-  on unwrapNullable -> NivaType =
-    | this
-    | NullableT => v
-    |=> this
+  on unwrapNullable -> NivaType = [
+    ^ | this
+      | NullableT => this v
+      |=> this
+  ]
 
 
   on toNullable -> NullableT =
@@ -81,26 +93,53 @@ extend NivaType [
 
   /// generate unique identifiers for instantiated types (Box__Int)
   on toMangledName -> String = [
-    ^ | this
+    nivaType = this
+    ^ | nivaType
     | TypeT => [
-      genericArgsStr = genericArgs isNotEmpty
-                        ifTrue:  ["__" + (genericArgs joinWith: "_" transform: [it toMangledName])]
+      genericArgsStr = nivaType genericArgs isNotEmpty
+                        ifTrue:  ["__" + (nivaType genericArgs joinWith: "_" transform: [it toMangledName])]
                         ifFalse: [""]
       pkgName + "_" + name + genericArgsStr
     ]
     | UnresolvedGenericT => [name]
-    | NullableT => [NULLABLE_MANGLE_PREFIX + this v toMangledName]
+    | ListT => [
+      elementType = nivaType t
+      pkgName + "_" + name + "__" + (elementType toMangledName)
+    ]
+    | SetT => [
+      elementType = nivaType t
+      pkgName + "_" + name + "__" + (elementType toMangledName)
+    ]
+    | MapT => [
+      keyType = nivaType k
+      valueType = nivaType v
+      pkgName + "_" + name + "__" + (keyType toMangledName) + "__" + (valueType toMangledName)
+    ]
+    | NullableT => [
+      valueType = nivaType v
+      "Nullable__" + (valueType toMangledName)
+    ]
     | Unknown => ["Unknown"]
     |=> [
       pkgName + "_" + name
     ]
   ]
 
+  on typeArgsForComparison -> List(NivaType) = [
+    nivaType = this
+    | nivaType
+    | ListT => {(nivaType t)}
+    | SetT => {(nivaType t)}
+    | MapT => {(nivaType k) (nivaType v)}
+    | NullableT => {(nivaType v)}
+    |=> {}
+  ]
+
   on replaceGenericsFromTableDeep(letterToType): Map(String, NivaType) db: TyperDB -> NivaType = [
     ^| this
     | TypeT => [
       db addGenericInstantiationIfAbsent: this
-         letterToType: letterToType
+         :letterToType
     ]
     | UnresolvedGenericT => [
       maybe = letterToType at: this name
@@ -109,34 +148,34 @@ extend NivaType [
       |=> maybe
     ]
     | ListT => [
-      ListT t: (this t replaceGenericsFromTableDeep: letterToType db: db)
+      ListT t: (this t replaceGenericsFromTableDeep: letterToType :db)
     ]
     | SetT => [
-      SetT t: (this t replaceGenericsFromTableDeep: letterToType db: db)
+      SetT t: (this t replaceGenericsFromTableDeep: letterToType :db)
     ]
     | MapT => [
-      MapT k: (this k replaceGenericsFromTableDeep: letterToType db: db)
-           v: (this v replaceGenericsFromTableDeep: letterToType db: db)
+      MapT k: (this k replaceGenericsFromTableDeep: letterToType :db)
+           v: (this v replaceGenericsFromTableDeep: letterToType :db)
     ]
     | FuntionT => [
       newFields = fields map: [
         TypeTField name: it name
-                  typeT: (it typeT replaceGenericsFromTableDeep: letterToType db: db)
+                  typeT: (it typeT replaceGenericsFromTableDeep: letterToType :db)
                   isMut: it isMut
       ]
-      newGenericArgs = genericArgs map: [it replaceGenericsFromTableDeep: letterToType db: db]
-      newReturnType = returnType replaceGenericsFromTableDeep: letterToType db: db
-      newReturnErrors = returnErrors map: [it replaceGenericsFromTableDeep: letterToType db: db]
+      newGenericArgs = genericArgs map: [it replaceGenericsFromTableDeep: letterToType :db]
+      newReturnType = returnType replaceGenericsFromTableDeep: letterToType :db
+      newReturnErrors = returnErrors map: [it replaceGenericsFromTableDeep: letterToType :db]
       FuntionT
+        :name
+        :pkgName
         fields: newFields toMutableList
-        name: name
         genericArgs: newGenericArgs toMutableList
-        pkgName: pkgName
         returnType: newReturnType
         returnErrors: newReturnErrors
     ]
     | NullableT => [
-      NullableT v: (this v replaceGenericsFromTableDeep: letterToType db: db)
+      NullableT v: (this v replaceGenericsFromTableDeep: letterToType :db)
     ]
     |=> this
   ]
@@ -148,11 +187,12 @@ extend NivaType [
     | SetT => this t isContainsUnresolvedGenerics
     | MapT => (this k isContainsUnresolvedGenerics) || (this v isContainsUnresolvedGenerics)
     | FuntionT => [
+      hasGenericInGenericArgs = genericArgs any: [it isContainsUnresolvedGenerics]
       hasGenericInFields = fields any: [ it typeT isContainsUnresolvedGenerics ]
       hasGenericInReturn = returnType isContainsUnresolvedGenerics
       hasGenericInErrors = returnErrors any: [it isContainsUnresolvedGenerics]
 
-      hasGenericInFields || hasGenericInReturn || hasGenericInErrors
+      hasGenericInGenericArgs || hasGenericInFields || hasGenericInReturn || hasGenericInErrors
     ]
     | TypeT => [
       genericArgs any: [ it isContainsUnresolvedGenerics ]
@@ -163,7 +203,12 @@ extend NivaType [
 
   on collectUnresolvedGenericsInto(visitedTypes): mut Set(String) -> List(NivaType) = [
     ^ | this
-      | UnresolvedGenericT => {this}
+      | UnresolvedGenericT => [
+        result::mut List(NivaType) = {}!
+        genericArg::NivaType = this
+        result add: genericArg
+        result toList
+      ]
       | ListT => this t collectUnresolvedGenericsInto: visitedTypes
       | SetT => this t collectUnresolvedGenericsInto: visitedTypes
       | MapT => [
@@ -174,6 +219,7 @@ extend NivaType [
       ]
       | FuntionT => [
         res::mut List::NivaType = {}!
+        genericArgs forEach: [it collectUnresolvedGenericsInto: visitedTypes, forEach: [res add: it]]
         fields forEach: [it typeT collectUnresolvedGenericsInto: visitedTypes, forEach: [res add: it]]
         returnType collectUnresolvedGenericsInto: visitedTypes, forEach: [res add: it]
         returnErrors forEach: [it collectUnresolvedGenericsInto: visitedTypes, forEach: [res add: it]]
@@ -181,7 +227,10 @@ extend NivaType [
       ]
       | TypeT => [
         typeKey = pkgName + "." + name
-        visitedTypes contains: typeKey, ifTrue: [^ {NivaType}]
+        visitedTypes contains: typeKey, ifTrue: [
+          empty::mut List(NivaType) = {}!
+          ^ empty toList
+        ]
         visitedTypes add: typeKey
         res::mut List::NivaType = {}!
         genericArgs forEach: [it collectUnresolvedGenericsInto: visitedTypes, forEach: [res add: it]]
@@ -190,7 +239,7 @@ extend NivaType [
         res toList
       ]
       | NullableT => this v collectUnresolvedGenericsInto: visitedTypes
-      |=> {NivaType} // empty list
+      |=> {} // empty list
   ]
 
   on collectUnresolvedGenerics -> List(NivaType) = [
@@ -214,11 +263,7 @@ extend NivaType [
         existing sameTypeAs: actual, ifFalse: [
           merged = db mergeTypesByUnion: {existing actual}
           | merged
-          | null => [
-            l = letter
-            to = actual
-            TO DO: "Cant resolve $l to $to, it was already resolved to $existing"
-          ]
+          | null => []
           |=> into at: letter put: merged
 
         ]
@@ -245,6 +290,12 @@ extend NivaType [
     | FuntionT => [
       | actual
       | FuntionT => [
+          genericArgs count == actual genericArgs count ifTrue: [
+            genericArgs forEachIndexed: [i, gExp ->
+              gAct = actual genericArgs at: i
+              gExp collectGenericMappingsFrom: gAct :into :db
+            ]
+          ]
         fields count == actual fields count ifTrue: [
           fields forEachIndexed: [i, fExp ->
             fAct = actual fields at: i
@@ -335,9 +386,10 @@ extend TypeT [
 ]
 
 
-constructor UnresolvedGenericT name: String = UnresolvedGenericT name: name letter: name pkgName: "core"
+constructor UnresolvedGenericT name: String = UnresolvedGenericT :name pkgName: "core" letter: name
 constructor UnitT new    = UnitT    name: "Unit"    pkgName: "core"
 constructor IntegerT new = IntegerT name: "Int"     pkgName: "core"
+constructor IntegerT long = IntegerT name: "Long"   pkgName: "core"
 constructor FloatT new   = FloatT   name: "Float"   pkgName: "core"
 constructor DoubleT new  = DoubleT  name: "Double"  pkgName: "core"
 constructor BoolT new    = BoolT    name: "Bool"    pkgName: "core"
@@ -348,22 +400,23 @@ constructor AnyT new     = AnyT     name: "Any"     pkgName: "core"
 constructor NothingT new = NothingT name: "Nothing" pkgName: "core"
 constructor Unknown new  = Unknown  name: "Unknown" pkgName: "core"
 
-constructor ListT t::NivaType            = ListT t: t     name: "List" pkgName: "core"
-constructor SetT t::NivaType             = SetT t: t      name: "Set"  pkgName: "core"
-constructor MapT k::NivaType v::NivaType = MapT k: k v: v name: "Map"  pkgName: "core"
+constructor ListT t::NivaType            = ListT name: "List" pkgName: "core" :t
+constructor SetT t::NivaType             = SetT name: "Set" pkgName: "core" :t
+constructor MapT k::NivaType v::NivaType = MapT name: "Map" pkgName: "core" :k :v
 
-constructor NullableT v::NivaType = NullableT v: v name: v name pkgName: v pkgName
+constructor NullableT v::NivaType = NullableT name: v name pkgName: v pkgName :v
 
 // keep core function types error free
 constructor FuntionT [
-  on fields(fields): mut List::TypeTField name(name): String genericArgs(genericArgs): mut List::NivaType pkgName(pkgName): String returnType(returnType): NivaType -> FuntionT =
-    FuntionT :fields :name :genericArgs :pkgName :returnType returnErrors: {}
+  on fields: mut List::TypeTField name: String genericArgs: mut List::NivaType pkgName: String returnType: NivaType -> FuntionT =
+    FuntionT :name :pkgName :fields :genericArgs :returnType returnErrors: {}
 ]
 
 
 type NivaMethod
   name: String
   receiverType: NivaType
+  genericTypeArgs: List(NivaType)
   args: List(TypeTField)
   returnType: NivaType
   returnErrors: List::NivaType
@@ -373,6 +426,7 @@ type NivaMethod
   decl: MessageDecl? // getters, default constructors(new and fields) and messages from Core pkg does not have decls
   protocolName: String
   pkgName: String
+  isInline: Bool
 
 extend NivaMethod [
   on infoSignature -> String = [
@@ -395,18 +449,43 @@ extend NivaMethod [
       |=> false
     ]
 
+  on genericTypeArgsFrom(mapping): Map(String, NivaType) -> List(NivaType) = [
+    seen::mut Set(String) = #()!
+    result::mut List(NivaType) = {}!
+    methodTypes::mut List::NivaType = {}!
+    methodTypes add: receiverType
+    args forEach: [arg -> methodTypes add: arg typeT]
+    methodTypes add: returnType
+    returnErrors forEach: [methodTypes add: it]
+    methodTypes forEach: [methodType ->
+      methodType collectUnresolvedGenerics forEach: [generic ->
+        seen contains: generic name, ifFalse: [
+          seen add: generic name
+          actual = mapping at: generic name
+          | actual
+          | null => result add: generic
+          |=> result add: actual
+        ]
+      ]
+    ]
+    result toList
+  ]
+
 
   on replaceGenericsFromTable(letterToType): Map(String, NivaType) dontMangle: Set(String) mangle: Bool db: TyperDB -> NivaMethod = [
 
     recType = receiverType
     retType = returnType
-    instantiatedReceiverOrDefaultT = recType replaceGenericsFromTableDeep: letterToType db: db
-    instantiatedReturnOrDefaultT = retType replaceGenericsFromTableDeep: letterToType db: db
-    instantiatedReturnErrors = returnErrors map: [it replaceGenericsFromTableDeep: letterToType db: db]
+    instantiatedReceiverOrDefaultT = recType replaceGenericsFromTableDeep: letterToType :db
+    instantiatedGenericTypeArgs = genericTypeArgs isNotEmpty
+      ifTrue: [genericTypeArgs map: [it replaceGenericsFromTableDeep: letterToType :db]]
+      ifFalse: [this genericTypeArgsFrom: letterToType]
+    instantiatedReturnOrDefaultT = retType replaceGenericsFromTableDeep: letterToType :db
+    instantiatedReturnErrors = returnErrors map: [it replaceGenericsFromTableDeep: letterToType :db]
 
     newArgs = args map: [
       TypeTField name: it name
-                typeT: (it typeT replaceGenericsFromTableDeep: letterToType db: db)
+                typeT: (it typeT replaceGenericsFromTableDeep: letterToType :db)
                 isMut: it isMut
     ]
 
@@ -416,12 +495,12 @@ extend NivaMethod [
     // if the method itself has generics, the method name must include concrete types
     // tGeneric -> tGeneric__String
 
-    methodGenericArgs = .getGenericArgs
+    methodGenericArgs = this getGenericArgs
     genericsToMangle = methodGenericArgs filter: [
          dontMangle contains: it typeT name, not
     ]
 
-    newMethodName = (mangle and: genericsToMangle isNotEmpty)
+    newMethodName = (mangle && genericsToMangle isNotEmpty)
       ifTrue: [
         genericMangled = genericsToMangle map: [
           // find what this generic arg resolves to
@@ -444,6 +523,7 @@ extend NivaMethod [
     ^ NivaMethod
         name: newMethodName
         receiverType: instantiatedReceiverOrDefaultT
+        genericTypeArgs: instantiatedGenericTypeArgs
         args: newArgs
         returnType: instantiatedReturnOrDefaultT
         returnErrors: instantiatedReturnErrors
@@ -453,21 +533,20 @@ extend NivaMethod [
         :decl
         :protocolName
         :pkgName
+        :isInline
   ]
 
   on copyWithDifferentReturnType(rt): NivaType =
-    NivaMethod :name  :receiverType :args returnType: rt returnErrors: returnErrors :forMut :possibleErrors :kind :decl :protocolName :pkgName
+    NivaMethod :name :receiverType :genericTypeArgs :args returnType: rt :returnErrors :forMut :possibleErrors :kind :decl :protocolName :pkgName :isInline
 
   on copyWithDifferentReturnErrors(errors): List::NivaType =
-    NivaMethod :name :receiverType :args :returnType returnErrors: errors :forMut :possibleErrors :kind :decl :protocolName :pkgName
+    NivaMethod :name :receiverType :genericTypeArgs :args :returnType returnErrors: errors :forMut :possibleErrors :kind :decl :protocolName :pkgName :isInline
 
-  /// sort args and checks them with fields, so any arg order should work probably
-  on isConstructorForReceiver(receiver): TypeT -> Bool = [
-    {fields} = receiver
-    argsSorted = args map: [it name], sortedBy: [it], joinWith: ", "
-    fieldsSorted = fields map: [it name], sortedBy: [it], joinWith: ", "
-    ^ argsSorted == fieldsSorted
-  ]
+  on markedInline -> NivaMethod = NivaMethod
+    :name :receiverType :genericTypeArgs :args :returnType
+    :returnErrors :forMut :possibleErrors
+    :kind :decl :protocolName :pkgName isInline: true
+
   on toString -> String = [
     isMut = forMut ifTrue: ["mut"] ifFalse: [""]
     possibleErrorsStr = (possibleErrors joinWith: ", " transform: [it name])
@@ -476,28 +555,38 @@ extend NivaMethod [
     ^ "(NivaMethod " + isMut + " " + name + "(" + argsStr + ")" + p2 + " -> " + returnType toString + ")"
   ]
 
-  on returnTypeInfo -> TypeInfo =
-    TypeInfo t: returnType isMut: forMut listOfErrors: returnErrors
+  on returnTypeInfo -> TypeInfo = [
+    getterFieldMaybe = | kind
+      | MessageSendKind.Getter => receiverType findField: name
+      |=> null
+    isMut = | getterFieldMaybe
+      | null => forMut
+      |=> getterFieldMaybe isMut
+    TypeInfo t: returnType :isMut listOfErrors: returnErrors
+  ]
 ]
 
 constructor NivaMethod [
 
   on name::String receiverType::NivaType args::List::TypeTField returnType::NivaType forMut::Bool protocolName::String pkgName::String = NivaMethod
-    name: name
+    :name
     :receiverType
-    args: args
-    returnType: returnType
+    genericTypeArgs: {}
+    :args
+    :returnType
     returnErrors: {}!
-    forMut: forMut
+    :forMut
     possibleErrors: {}
     kind: MessageSendKind.Call
     decl: null
-    protocolName: protocolName
+    :protocolName
     :pkgName
+    isInline: false
 
   on defaultConstructorWithName(name): String receiverType: NivaType args: List(TypeTField) returnType: NivaType decl: MessageDecl? protocolName::String pkgName::String -> NivaMethod = NivaMethod
     :name
     :receiverType
+    genericTypeArgs: {}
     :args
     :returnType
     returnErrors: {}!
@@ -507,6 +596,7 @@ constructor NivaMethod [
     :decl
     :protocolName
     :pkgName
+    isInline: false
 
 ]
 
@@ -517,7 +607,7 @@ type NivaProtocol
 constructor NivaProtocol [
   on common = NivaProtocol name: "common" methods: #{}!
   on constructors = NivaProtocol name: "constructors" methods: #{}!
-  on name: String = NivaProtocol name: name methods: #{}!
+  on name: String = NivaProtocol :name methods: #{}!
 ]
 
 extend NivaProtocol [
@@ -557,6 +647,7 @@ extend NivaPkg [
 type DefaultTypesContainer
   char: CharT
   int: IntegerT
+  long: IntegerT
   float: FloatT
   double: DoubleT
   str: StringT
@@ -587,6 +678,7 @@ constructor DefaultTypesContainer new -> DefaultTypesContainer = [
   w = (UnresolvedGenericT name: "W")
   char = CharT new
   int = IntegerT new
+  long = IntegerT long
   float = FloatT new
   double = DoubleT new
   str = StringT new
@@ -598,11 +690,11 @@ constructor DefaultTypesContainer new -> DefaultTypesContainer = [
   any = AnyT new
   error = TypeT noFieldsWithName: "Error" pkgName: "core"
 
-  list = (ListT t: t)
+  list = (ListT :t)
   list2 = (ListT t: q)
   map = (MapT k: t v: g)
   map2 = (MapT k: q v: w)
-  set = (SetT t: t)
+  set = (SetT :t)
   set2 = (SetT t: q)
 
   intRangeFields = {(TypeTField name: "start" typeT: int isMut: false)
@@ -622,7 +714,7 @@ constructor DefaultTypesContainer new -> DefaultTypesContainer = [
     genericArgs: {}!
 
   dtc = DefaultTypesContainer
-    :char :int :float :double :str :bool :bind :compiler :error :unit :nothing :any :t :g :list :list2 :map :map2 :set :set2 :intRange :charRange
+    :char :int :long :float :double :str :bool :bind :compiler :error :unit :nothing :any :t :g :list :list2 :map :map2 :set :set2 :intRange :charRange
   ^ dtc
 ]
 
@@ -639,6 +731,7 @@ DefaultTypesContainer collection-with-different-generic(collection): NivaType ->
 constructor NivaPkg core -> Tuple(NivaPkg, DefaultTypesContainer) = [
   dtc = DefaultTypesContainer new
   {char, int, float, double, str, bool, bind, compiler, error, unit,
+  long,
   // utils
   nothing, any,
   // T
@@ -653,6 +746,7 @@ constructor NivaPkg core -> Tuple(NivaPkg, DefaultTypesContainer) = [
     "String" str
     "Char" char
     "Int" int
+    "Long" long
     "Float" float
     "Double" double
     "Bind" bind
@@ -684,11 +778,28 @@ constructor NivaPkg core -> Tuple(NivaPkg, DefaultTypesContainer) = [
 
 Project protocol: "toString"
 
+NivaType toTypeShapeString -> String = [
+  nivaType = this
+  ^ | nivaType
+    | TypeT => [
+      genericArgs = nivaType genericArgs
+      genericArgsString = genericArgs isNotEmpty
+        ifTrue: [" <" + (genericArgs joinWith: " " transform: [it name]) + ">"]
+        ifFalse: [""]
+      " Type(" + nivaType name + genericArgsString + ")"
+    ]
+    | ListT => " Type(" + nivaType name + " <" + (nivaType t toTypeShapeString) + ">)"
+    | SetT => " Type(" + nivaType name + " <" + (nivaType t toTypeShapeString) + ">)"
+    | MapT => " Type(" + nivaType name + " <key: " + (nivaType k toTypeShapeString) + " val: " + (nivaType v toTypeShapeString) + ">)"
+    | NullableT => (nivaType v toTypeShapeString) + "?"
+    |=> " Type(" + nivaType name + ")"
+]
+
 TypeT toString -> String = [
   strFields = fields joinWith: " " transform: [
-    it name + ": " + it typeT toString
+    it name + ": " + (it typeT toTypeShapeString)
   ]
-  strGenericArgs =  genericArgs joinWith: " " transform: [
+  strGenericArgs = genericArgs joinWith: " " transform: [
     it name
   ]
   strGenerics2 = genericArgs isNotEmpty ifTrue: [" <$strGenericArgs> "] ifFalse: [""]

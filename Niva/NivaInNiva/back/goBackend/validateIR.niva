@@ -1,11 +1,22 @@
 IrExpr validateGoIrExpr(knownFuncIds): Set(String) knownTypeIds: Set(String) goErrors: mut List(GoIrError) -> Unit = [
-  typeRef validateGoTypeRefs: knownTypeIds goErrors: goErrors
+  typeRef validateGoTypeRefs: knownTypeIds :goErrors
   | this
-  | IrVarRef      => []
-  | IrLiteralExpr => []
-  | IrThisRef     => []
+  | IrVarRef | IrLiteralExpr | IrThisRef => []
   | IrFieldGet    => [receiver validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors]
   | IrCall        => [
+      bindMaybe = bind
+      | bindMaybe
+      | null => ()
+      |=> [
+        | bindMaybe
+        | IrBindEmit => [
+          bindMaybe hasImports ifFalse: [
+            goErrors add: (GoIrError message:
+              "Go backend requires explicit imports for Bind emit templates")
+          ]
+        ]
+        |=> []
+      ]
       // inlined bind calls (emit / by-name) don't resolve a funcId, they are
       // substituted directly by the backend, so skip funcId validation for them
       bind == null ifTrue: [
@@ -17,16 +28,27 @@ IrExpr validateGoIrExpr(knownFuncIds): Set(String) knownTypeIds: Set(String) goE
             ]
           ]
         |=> [
-            isCore = declPkg unpack: [it == "core"] or: false
-            (isCore not) && (knownFuncIds contains: fid, not) ifTrue: [
-              goErrors add: (GoIrError message: ("unknown Go IR func id: " + fid))
+            declPkgMaybe = declPkg
+            isCore = | declPkgMaybe
+              | null => false
+              |=> declPkgMaybe == "core"
+            validationId = fid
+            (isCore not) && (knownFuncIds contains: validationId, not) ifTrue: [
+              goErrors add: (GoIrError message: ("unknown Go IR func id: " + validationId))
             ]
           ]
       ]
-      callee unpack: [it validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors]
+      calleeMaybe = callee
+      | calleeMaybe
+      | null => []
+      |=> calleeMaybe validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors
       args forEach: [it validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors]
-      paramTypes forEach: [it validateGoTypeRefs: knownTypeIds goErrors: goErrors]
-      receiverType unpack: [it validateGoTypeRefs: knownTypeIds goErrors: goErrors]
+      paramTypes forEach: [it validateGoTypeRefs: knownTypeIds :goErrors]
+      genericArgs forEach: [it validateGoTypeRefs: knownTypeIds :goErrors]
+      receiverTypeMaybe = receiverType
+      | receiverTypeMaybe
+      | null => []
+      |=> receiverTypeMaybe validateGoTypeRefs: knownTypeIds :goErrors
     ]
   | IrLambda    => [body validateGoIrBlock: knownFuncIds :knownTypeIds :goErrors]
   | IrBlockExpr => [block validateGoIrBlock: knownFuncIds :knownTypeIds :goErrors]
@@ -37,12 +59,30 @@ IrExpr validateGoIrExpr(knownFuncIds): Set(String) knownTypeIds: Set(String) goE
         c additionalConditions forEach: [it validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors]
         c body validateGoIrBlock: knownFuncIds :knownTypeIds :goErrors
       ]
-      elseBranch unpack: [it validateGoIrBlock: knownFuncIds :knownTypeIds :goErrors]
+      elseBranchMaybe = elseBranch
+      | elseBranchMaybe
+      | null => []
+      |=> elseBranchMaybe validateGoIrBlock: knownFuncIds :knownTypeIds :goErrors
     ]
   | IrNewExpr => [
       baseId = typeId goNormalizeTypeId
-      (baseId isGeneric not) && ((baseId hasPrefix: "core_") not) && (knownTypeIds contains: baseId, not) ifTrue: [
+      (baseId isGeneric not) && ((baseId startsWith: "core_") not) && (knownTypeIds contains: baseId, not) ifTrue: [
         goErrors add: (GoIrError message: ("unknown Go IR constructor type id: " + baseId))
+      ]
+      constructorBindMaybe = constructorBind
+      | constructorBindMaybe
+      | null => ()
+      |=> [
+        | constructorBindMaybe
+        | IrConstructorBindEmit => [
+          bindingBackend = constructorBindMaybe backend
+          isGoMapped = (baseId == "core_StringBuilder") && (bindingBackend == "clojure")
+          isGoMapped ifFalse: [
+            goErrors add: (GoIrError message:
+              ("Go backend does not support constructor binding for " + baseId + " with backend " + bindingBackend))
+          ]
+        ]
+        |=> []
       ]
       args forEach: [it validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors]
     ]
@@ -51,7 +91,7 @@ IrExpr validateGoIrExpr(knownFuncIds): Set(String) knownTypeIds: Set(String) goE
       left validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors
       right validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors
     ]
-  | IrTypeRefExpr => [ref validateGoTypeRefs: knownTypeIds goErrors: goErrors]
+  | IrTypeRefExpr => [ref validateGoTypeRefs: knownTypeIds :goErrors]
 
 ]
 
@@ -60,28 +100,38 @@ IrTypeRef validateGoTypeRefs(knownTypeIds): Set(String) goErrors: mut List(GoIrE
   shouldCheck =
     (kind == IrTypeRefKind.Custom) &&
     (baseId isGeneric not) &&
-    (baseId hasPrefix: "core_", not)
+    (baseId startsWith: "core_", not) &&
+    ((baseId contains: "/") not)
 
   shouldCheck && (knownTypeIds contains: baseId, not) ifTrue: [
     goErrors add: (GoIrError message: ("unknown Go IR type id: " + baseId))
   ]
 
-  args forEach: [it validateGoTypeRefs: knownTypeIds goErrors: goErrors]
-  returnType unpack: [it validateGoTypeRefs: knownTypeIds goErrors: goErrors]
-  errors forEach: [it validateGoTypeRefs: knownTypeIds goErrors: goErrors]
+  args forEach: [it validateGoTypeRefs: knownTypeIds :goErrors]
+  returnTypeMaybe = returnType
+  | returnTypeMaybe
+  | null => []
+  |=> returnTypeMaybe validateGoTypeRefs: knownTypeIds :goErrors
+  errors forEach: [it validateGoTypeRefs: knownTypeIds :goErrors]
 ]
 
 IrBlock validateGoIrBlock(knownFuncIds): Set(String) knownTypeIds: Set(String) goErrors: mut List(GoIrError) -> Unit = [
-  resultType validateGoTypeRefs: knownTypeIds goErrors: goErrors
+  resultType validateGoTypeRefs: knownTypeIds :goErrors
   stmts forEach: [it validateGoIrStmt: knownFuncIds :knownTypeIds :goErrors]
-  result unpack: [it validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors]
+  resultMaybe = result
+  | resultMaybe
+  | null => []
+  |=> resultMaybe validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors
 ]
 
 IrStmt validateGoIrStmt(knownFuncIds): Set(String) knownTypeIds: Set(String) goErrors: mut List(GoIrError) -> Unit = [
   | this
   | IrLet => [
-      typeRef validateGoTypeRefs: knownTypeIds goErrors: goErrors
-      value unpack: [it validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors]
+      typeRef validateGoTypeRefs: knownTypeIds :goErrors
+      valueMaybe = value
+      | valueMaybe
+      | null => []
+      |=> valueMaybe validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors
     ]
   | IrSetLocal => [value validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors]
   | IrSetField => [
@@ -89,11 +139,16 @@ IrStmt validateGoIrStmt(knownFuncIds): Set(String) knownTypeIds: Set(String) goE
       value validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors
     ]
   | IrDestructure => [
-      bindings forEach: [it typeRef validateGoTypeRefs: knownTypeIds goErrors: goErrors]
+      bindings forEach: [it typeRef validateGoTypeRefs: knownTypeIds :goErrors]
       value validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors
     ]
   | IrExprStmt => [expr validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors]
-  | IrReturn   => [expr unpack: [it validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors]]
+  | IrReturn   => [
+      exprMaybe = expr
+      | exprMaybe
+      | null => []
+      |=> exprMaybe validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors
+    ]
   | IrWhile    => [
       cond validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors
       body validateGoIrExpr: knownFuncIds :knownTypeIds :goErrors

@@ -12,22 +12,29 @@ type ArgsParsed
   replLine: Int
   nativeBuild: Bool
   incremental: Bool
+  capability: Bool
+  runtimeArgs: List::String
 
 String compilerRuntimeFromCli -> CompilerRuntime? =
   | true
   | this == "jvm" => CompilerRuntime.Jvm
   | this == "bb" => CompilerRuntime.Bb
+  | this == "jolt" => CompilerRuntime.Jolt
   |=> null
 
 String compilerTargetFromCli -> CompilerTarget? =
   | true
   | this == "jvm" => CompilerTarget.Jvm
   | this == "bb" => CompilerTarget.Bb
+  | this == "go" => CompilerTarget.Go
+  | this == "ixgo" => CompilerTarget.Ixgo
+  | this == "jolt" => CompilerTarget.Jolt
   |=> null
 
 constructor ArgsParsed help = ArgsParsed path: null option: CompilerOption.Help
-  backend: CompilerBackend.Js runtime: CompilerRuntime.Jvm target: CompilerTarget.Jvm
-  verbose: false debug: false repl: false replLine: 0 nativeBuild: false incremental: false
+  backend: CompilerBackend.Clj runtime: CompilerRuntime.Jvm target: CompilerTarget.Jvm
+  verbose: false debug: false repl: false replLine: 0 nativeBuild: false incremental: false capability: false
+  runtimeArgs: {}
 
 /// prints help if its explicit
 /// if there a mistake in args, returns Help flag
@@ -39,42 +46,46 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
         niva build [FILE] [OPTIONS]
         niva watch [FILE] [OPTIONS]
         niva ir [FILE] [OPTIONS]
+        niva lsp [OPTIONS] — run the lsp server
         niva info — print packages, types, fields, and methods as Markdown
         niva info PACKAGE.TYPE — print information about one type
+        niva infofull — print all packages including core types
 
       FILE defaults to main.niva.
 
       Options:
-        --backend=go|js|clj|lsp — select backend (default: clj)
+        --backend=go|clj — select backend (default: clj)
         --debug — include Niva stack traces in the Clojure backend
-        --repl — emit a loadable Clojure REPL module without -main (build + Clojure only)
-        --repl-line=N — emit entry expressions starting at source line N
+        --repl — with run start a watched niva with nrepl , with build emit a loadable module
+        --repl-line=N — with build --repl emit entry expressions starting at source line N
         --native — compile a Clojure build to a native executable with GraalVM native-image
         --incremental — opt in to a persistent compiler session
-        --runtime=jvm|bb — select the runtime for run/watch
-        --target=jvm|bb — select the Clojure output target
+        --capability — allow bind calls only in the entry module
+        --runtime=jvm|bb|jolt — select the Clojure runtime for run/watch
+        --args="..." — extra space-separated arguments for the delegated runtime
+        --target=jvm|bb|jolt|go|ixgo — select the Clojure output target or the Go toolchain
         --verbose
         --help
     """ trimIndent
 
   command = args isEmpty ifTrue: ["run"] ifFalse: [args first]
-  command == "--help" ifTrue: [
-    help echo
-    ^ ArgsParsed help
-  ]
+  commandIsHelp = command == "--help"
+  commandIsHelp ifTrue: [help echo
+    ()]
 
-  option = | command
+  mut option::CompilerOption = | command
     | "run" => CompilerOption.Run
     | "build" => CompilerOption.Build
     | "watch" => CompilerOption.Watch
     | "ir" => CompilerOption.Ir
     | "info" => CompilerOption.Info
+    | "infofull" => CompilerOption.InfoFull
+    | "lsp" => CompilerOption.LspServer
     |=> CompilerOption.Help
 
-  option == CompilerOption.Help ifTrue: [
-    "$command arg is unknown" echo
-    ^ ArgsParsed help
-  ]
+  unknownCommand = (option == CompilerOption.Help) && (commandIsHelp not)
+  unknownCommand ifTrue: ["$command arg is unknown" echo
+    ()]
 
   mut verbose = false
   mut debug = false
@@ -82,40 +93,62 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   mut replLine = 0
   mut nativeBuild = false
   mut incremental = false
+  mut capability = false
+  mut runtimeArgs::List::String = {}
   mut backend = CompilerBackend.Clj
+  mut backendExplicit = false
   mut runtime = CompilerRuntime.Bb
+  mut runtimeExplicit = false
   mut target = CompilerTarget.Bb
   mut invalid = false
   mut explicitHelp = false
 
-  path::String? = args count > 1 ifTrue: [
+  mut path::String? = null
+  args count > 1 ifTrue: [
     second = args at: 1
-    second startsWith: "--", ifTrue: [null] ifFalse: [second]
-  ] ifFalse: [null]
+    (second startsWith: "--") ifFalse: [path <- second]
+    ()
+  ]
   optionStart = path == null ifTrue: [1] ifFalse: [2]
 
   readSeparatedValue = [index: Int ->
     nextIndex = index + 1
 
+    mut value::String? = null
     nextIndex < args count ifTrue: [
       candidate = args at: nextIndex
-      candidate startsWith: "--", ifTrue: [
-        invalid <- true
-        null
-      ] ifFalse: [
-        candidate
-      ]
-    ] ifFalse: [
-      invalid <- true
-      null
+      isOption = candidate startsWith: "--"
+      isOption ifTrue: [invalid <- true]
+      isOption ifFalse: [value <- candidate]
     ]
+    (nextIndex < args count) ifFalse: [invalid <- true]
+    value
+  ]
+
+  applyRuntime = [value: String ->
+    runtimeExplicit <- true
+    parsed = value compilerRuntimeFromCli
+    | parsed
+    | null => [invalid <- true]
+    |=> [runtime <- parsed]
+  ]
+
+  applyTarget = [value: String ->
+    parsed = value compilerTargetFromCli
+    | parsed
+    | null => [invalid <- true]
+    |=> [target <- parsed]
+  ]
+
+  applyRuntimeArgs = [value: String ->
+    runtimeArgs <- value split: " ", filter: [it isNotEmpty]
   ]
 
   args forEachIndexed: [i, arg ->
     i >= optionStart ifTrue: [
-      previous = i > optionStart ifTrue: [args at: i - 1] ifFalse: [null]
-      isSeparatedValue = ((previous == "--runtime") || (previous == "--target")) &&
-        ((arg startsWith: "--") not)
+      previous = i > optionStart ifTrue: [args at: i - 1] ifFalse: [""]
+      isSeparatedValue = ((previous == "--runtime") || (previous == "--target") ||
+        (previous == "--args")) && ((arg startsWith: "--") not)
       isSeparatedValue ifFalse: [
         | arg
         | "--verbose" => verbose <- true
@@ -123,72 +156,87 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
         | "--repl" => repl <- true
         | "--native" => nativeBuild <- true
         | "--incremental" => incremental <- true
+        | "--capability" => capability <- true
         | "--help" => explicitHelp <- true
         | "--runtime" => [
-          value = readSeparatedValue do: i
-          value unpack: [raw ->
-            parsed = raw compilerRuntimeFromCli
-            parsed == null ifTrue: [invalid <- true] ifFalse: [
-              parsed unpack: [runtime <- it]
-            ]
-          ]
+          value = readSeparatedValue index: i
+          value ifNotNull: [valueValue -> applyRuntime value: valueValue]
         ]
         | "--target" => [
-          value = readSeparatedValue do: i
-          value unpack: [raw ->
-            parsed = raw compilerTargetFromCli
-            parsed == null ifTrue: [invalid <- true] ifFalse: [
-              parsed unpack: [target <- it]
-            ]
-          ]
+          value = readSeparatedValue index: i
+          value ifNotNull: [valueValue -> applyTarget value: valueValue]
+        ]
+        | "--args" => [
+          value = readSeparatedValue index: i
+          value ifNotNull: [valueValue -> applyRuntimeArgs value: valueValue]
         ]
         |=> [
+          mut handled = false
           arg startsWith: "--backend=", ifTrue: [
+            handled <- true
+            backendExplicit <- true
             backendValue = arg substringAfter: "="
             | backendValue
             | "go" => backend <- CompilerBackend.Go
-            | "js" => backend <- CompilerBackend.Js
             | "clj" | "clojure" => backend <- CompilerBackend.Clj
-            | "lsp" => backend <- CompilerBackend.Lsp
             |=> invalid <- true
-          ] ifFalse: [
-            arg startsWith: "--repl-line=",
-              ifTrue: [replLine <- (arg substringAfter: "=") toInt]
-              ifFalse: [
-                arg startsWith: "--runtime=",
-                  ifTrue: [
-                    value = arg substringAfter: "="
-                    parsed = value compilerRuntimeFromCli
-                    parsed == null ifTrue: [invalid <- true] ifFalse: [
-                      parsed unpack: [runtime <- it]
-                    ]
-                  ]
-                  ifFalse: [
-                    arg startsWith: "--target=",
-                      ifTrue: [
-                        value = arg substringAfter: "="
-                        parsed = value compilerTargetFromCli
-                        parsed == null ifTrue: [invalid <- true] ifFalse: [
-                          parsed unpack: [target <- it]
-                        ]
-                      ]
-                      ifFalse: [invalid <- true]
-                  ]
-              ]
           ]
+          arg startsWith: "--repl-line=", ifTrue: [
+            handled <- true
+            replLine <- (arg substringAfter: "=") toInt
+          ]
+          arg startsWith: "--runtime=", ifTrue: [
+            handled <- true
+            applyRuntime value: (arg substringAfter: "=")
+          ]
+          arg startsWith: "--target=", ifTrue: [
+            handled <- true
+            applyTarget value: (arg substringAfter: "=")
+          ]
+          arg startsWith: "--args=", ifTrue: [
+            handled <- true
+            applyRuntimeArgs value: (arg substringAfter: "=")
+          ]
+          handled ifFalse: [invalid <- true]
         ]
       ]
     ]
   ]
 
-  explicitHelp ifTrue: [help echo; ^ ArgsParsed help]
-  | true
-  | invalid => ArgsParsed help
-  |=> ArgsParsed :path :option :backend :runtime :target :verbose :debug :repl
-    replLine: replLine nativeBuild: nativeBuild incremental: incremental
+  // go and ixgo targets mean the go toolchain so the backend follows from the target
+  goTarget = (target == CompilerTarget.Go) || (target == CompilerTarget.Ixgo)
+  goTarget ifTrue: [backend <- CompilerBackend.Go]
+
+  // a jolt target or runtime selects the clojure backend
+  target == CompilerTarget.Jolt ifTrue: [
+    backend <- CompilerBackend.Clj
+    runtime <- CompilerRuntime.Jolt
+    runtimeExplicit <- true
+  ]
+  runtime == CompilerRuntime.Jolt ifTrue: [
+    backend <- CompilerBackend.Clj
+    target <- CompilerTarget.Jolt
+  ]
+
+  // lsp mode compiles user code with the go backend unless another one is explicit
+  (option == CompilerOption.LspServer) && (backendExplicit not) ifTrue: [backend <- CompilerBackend.Go]
+
+  // a repl run is a watched niva session so edits recompile into the live session
+  replWatch = (option == CompilerOption.Run) && repl && (backend == CompilerBackend.Clj)
+  replSession = repl && ((option == CompilerOption.Run) || (option == CompilerOption.Watch)) &&
+    (backend == CompilerBackend.Clj)
+  replSession && (runtimeExplicit not) ifTrue: [runtime <- CompilerRuntime.Jvm]
+  replWatch ifTrue: [option <- CompilerOption.Watch]
+
+  explicitHelp ifTrue: [help echo
+    ()]
+  shouldReturnHelp = invalid || explicitHelp || commandIsHelp || (option == CompilerOption.Help)
+  | shouldReturnHelp
+  | true => ArgsParsed help
+  |=> ArgsParsed :path :option :backend :runtime :target :verbose :debug :repl :replLine :nativeBuild :incremental :capability :runtimeArgs
 ]
 
-enum CompilerOption = Run | Build | Watch | Ir | Daemon | RunTests | Info | Help
-enum CompilerBackend = Go | Js | Clj | Lsp
-enum CompilerRuntime = Jvm | Bb
-enum CompilerTarget = Jvm | Bb
+enum CompilerOption = Run | Build | Watch | Ir | Daemon | RunTests | Info | InfoFull | LspServer | Help
+enum CompilerBackend = Go  | Clj
+enum CompilerRuntime = Jvm | Bb | Jolt
+enum CompilerTarget = Jvm | Bb | Go | Ixgo | Jolt

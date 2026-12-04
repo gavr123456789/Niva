@@ -11,7 +11,7 @@ Test irTypeAndMethod = [
     p greet
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   ir = result toIrModule
 
   typeDef = ir types first
@@ -32,7 +32,7 @@ Test irTypeAndMethod = [
   ]
 ]
 
-Test irFieldAliasesAreIrLetBindings = [
+Test irFieldNamesAreNotAliases = [
   fileMain = """
     type Person
       name: String
@@ -43,7 +43,7 @@ Test irFieldAliasesAreIrLetBindings = [
     ]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   ir = result toIrModule
 
   fnMaybe = ir functions find: [it name == "describe"]
@@ -51,12 +51,17 @@ Test irFieldAliasesAreIrLetBindings = [
   | null => [TO DO: "describe function not found"]
   |=> [
     fn = fnMaybe
-    Assert that: fn body stmts count equals: 2
+    Assert that: (fn body stmts isEmpty) equals: true
 
-    firstStmt = fn body stmts at: 0
-    | firstStmt
-    | IrLet => [Assert that: firstStmt name equals: "name"]
-    |=> [TO DO: "expected IrLet for name field"]
+    resultMaybe = fn body result
+    | resultMaybe
+    | null => [TO DO: "expected field get result"]
+    |=> [
+      fieldGet = resultMaybe
+      | fieldGet
+      | IrFieldGet => [Assert that: fieldGet field equals: "name"]
+      |=> [TO DO: "expected IrFieldGet for name field"]
+    ]
   ]
 ]
 
@@ -95,7 +100,8 @@ Test irDependenciesCoverCrossPackageTypesCallsConstructorsAndGenerics = [
   } entryPoint: "main"
   ir = result toIrModule
 
-  mainPkg = ir packages find: [it name == "main"], unpackOrPANIC
+  mainPkgMaybe = ir packages find: [it name == "main"]
+  mainPkg = mainPkgMaybe expect: "Missing main package"
   Assert that: mainPkg dependencyPackageNames equals: {"box" "envelope" "person"}
 
   personCall = mainPkg dependencies find: [
@@ -113,21 +119,24 @@ Test irDependenciesCoverCrossPackageTypesCallsConstructorsAndGenerics = [
   ]
   Assert that: (personConstructor != null) equals: true
 
-  envelopePkg = ir packages find: [it name == "envelope"], unpackOrPANIC
+  envelopePkgMaybe = ir packages find: [it name == "envelope"]
+  envelopePkg = envelopePkgMaybe expect: "Missing envelope package"
   Assert that: envelopePkg dependencyPackageNames equals: {"box" "person"}
   genericPersonType = envelopePkg dependencies find: [
     (it toPkg == "person") && (it kind == IrDependencyKind.Type)
   ]
   Assert that: (genericPersonType != null) equals: true
 
-  boxPkg = ir packages find: [it name == "box"], unpackOrPANIC
+  boxPkgMaybe = ir packages find: [it name == "box"]
+  boxPkg = boxPkgMaybe expect: "Missing box package"
   Assert that: boxPkg dependencyPackageNames equals: {"person"}
   genericInstantiationType = boxPkg dependencies find: [
     (it toPkg == "person") && (it kind == IrDependencyKind.Type)
   ]
   Assert that: (genericInstantiationType != null) equals: true
 
-  personPkg = ir packages find: [it name == "person"], unpackOrPANIC
+  personPkgMaybe = ir packages find: [it name == "person"]
+  personPkg = personPkgMaybe expect: "Missing person package"
   Assert that: personPkg dependencyPackageNames isEmpty equals: true
 ]
 
@@ -147,7 +156,8 @@ Test irDependenciesCoverTypeMatchAndKeepProvenance = [
 
   result = ResolverHelper resolve: #{"main" mainFile "shapes" shapeFile} entryPoint: "main"
   ir = result toIrModule
-  mainPkg = ir packages find: [it name == "main"], unpackOrPANIC
+  mainPkgMaybe = ir packages find: [it name == "main"]
+  mainPkg = mainPkgMaybe expect: "Missing main package"
 
   Assert that: mainPkg dependencyPackageNames equals: {"shapes"}
   matchType = mainPkg dependencies find: [
@@ -163,21 +173,33 @@ Test irDependenciesCoverTypeMatchAndKeepProvenance = [
   ]
 ]
 
-Test irDependenciesExcludeExternalBindPackages = [
-  bindFile = """
+Test irDependenciesForBindPackages = [
+  typeBindFile = """
     type Clock
-    static Clock now -> Clock = []
+    static Clock now -> Clock = Bind pkg: "java.time" name: "now"
   """
   mainFile = """
     Clock now
   """
 
-  result = ResolverHelper resolve: #{"main" mainFile "java.time.bind" bindFile}
+  result = ResolverHelper resolve: #{"main" mainFile "java.time.bind" typeBindFile}
     entryPoint: "main" backend: "clj"
   ir = result toIrModule
-  mainPkg = ir packages find: [it name == "main"], unpackOrPANIC
+  mainPkgMaybe = ir packages find: [it name == "main"]
+  mainPkg = mainPkgMaybe expect: "Missing main package"
 
-  Assert that: mainPkg dependencyPackageNames isEmpty equals: true
+  // the bind package provides the Clock type so main depends on it
+  Assert that: mainPkg dependencyPackageNames equals: {"java/time"}
+
+  methodBindFile = "Int double -> Int = Bind pkg: \"clojure.core\" name: \"*\""
+  methodResult = ResolverHelper resolve: #{"main" "2 double" "math.bind" methodBindFile}
+    entryPoint: "main" backend: "clj"
+  methodIr = methodResult toIrModule
+  methodMainPkgMaybe = methodIr packages find: [it name == "main"]
+  methodMainPkg = methodMainPkgMaybe expect: "Missing main package"
+
+  // a bind package with only inlined calls adds no dependency
+  Assert that: methodMainPkg dependencyPackageNames isEmpty equals: true
 ]
 
 Test irDependencyCyclesReportTwoNodeCycleWithSourceEvidence = [
@@ -239,3 +261,4 @@ Test irDependencyCyclesIgnoreAcyclicGraphAndSamePackageReferences = [
 
   Assert that: ir dependencyCycles isEmpty equals: true
 ]
+

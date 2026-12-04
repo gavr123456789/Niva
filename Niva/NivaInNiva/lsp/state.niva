@@ -1,0 +1,310 @@
+// open documents and the workspace snapshot they overlay
+
+type LspDocument
+  uri: String
+  path: String
+  version: Double
+  content: String
+
+constructor LspDocument open(params): JsonValue? -> LspDocument? = [
+  textDocumentMaybe = LspJson member: params key: "textDocument"
+  uriMaybe = LspJson stringOf: (LspJson member: textDocumentMaybe key: "uri")
+  // didopen keeps the full text inside textDocument
+  textMaybe = LspJson stringOf: (LspJson member: textDocumentMaybe key: "text")
+  pathMaybe = | uriMaybe
+    | null => null
+    |=> LspDocument pathFromUri: uriMaybe
+  | pathMaybe
+  | null => null
+  |=> [
+      uri = uriMaybe expect: "document uri must be file"
+      versionMaybe = LspJson doubleOf: (LspJson member: textDocumentMaybe key: "version")
+      version = | versionMaybe
+        | null => 0.0
+        |=> versionMaybe
+      text = | textMaybe
+        | null => ""
+        |=> textMaybe
+      ^ LspDocument :uri path: pathMaybe version: version content: text
+    ]
+]
+
+static LspDocument pathFromUri(uri): String -> String? =
+  (uri startsWith: "file://")
+    ifTrue: [uri substringAfter: "file://"]
+    ifFalse: [null]
+
+// nearest ancestor directory holding a main.niva for this document
+// the server may start in a parent folder so the real project sits deeper
+static LspDocument nearestRootFor(docPath): String io: IO_Container -> String? = [
+  mut dir::String = docPath substringBeforeLast: "/"
+  mut found::String? = null
+  mut keepWalking::Bool = true
+  [keepWalking && (dir contains: "/")] whileTrue: [
+    (io exists path: (dir + "/main.niva")) ifTrue: [
+      found <- (dir + "/main.niva")
+      keepWalking <- false
+      ()
+    ] ifFalse: [
+      dir <- (dir substringBeforeLast: "/")
+      ()
+    ]
+    ()
+  ]
+  ^ found
+]
+
+constructor LspDocument changed(params): JsonValue? previous: LspDocument -> LspDocument? = [
+  changesMaybe = LspJson member: params key: "contentChanges"
+  versionMaybe = LspJson doubleOf: (LspJson member: (LspJson member: params key: "textDocument") key: "version")
+  version = | versionMaybe
+    | null => previous version
+    |=> versionMaybe
+  | changesMaybe
+  | null => null
+  |=> [
+      | changesMaybe
+      | JArray => [
+          content = LspDocument applyChanges: (previous content)
+            changes: (changesMaybe list) index: 0
+          ^ LspDocument uri: previous uri path: previous path :version content: content
+        ]
+      |=> null
+    ]
+]
+
+
+// changes apply in order on top of the previous content
+static LspDocument applyChanges(content): String changes: List(JsonValue) index: Int -> String =
+  index >= (changes count)
+    ifTrue: [content]
+    ifFalse: [
+        next = LspDocument applyChange: (changes at: index) to: content
+        LspDocument applyChanges: next :changes index: (index + 1)
+      ]
+
+
+// a change is either a full text or a range edit
+static LspDocument applyChange(change): JsonValue to: String -> String = [
+  textMaybe = LspJson stringOf: (LspJson member: change key: "text")
+  text = | textMaybe
+    | null => ""
+    |=> textMaybe
+  rangeMaybe = LspJson member: change key: "range"
+  | rangeMaybe
+  | null => text
+  |=> [
+      startOffset = LspDocument offsetIn: to line: (LspJson member: rangeMaybe key: "start")
+        character: (LspJson member: rangeMaybe key: "start")
+      endOffset = LspDocument offsetIn: to line: (LspJson member: rangeMaybe key: "end")
+        character: (LspJson member: rangeMaybe key: "end")
+      | startOffset
+      | null => to
+      |=> [
+          | endOffset
+          | null => to
+          |=> [
+              count = to count
+              prefix = startOffset <= 0 ifTrue: [""] ifFalse: [to slice: 0..(startOffset - 1)]
+              suffix = endOffset >= count ifTrue: [""] ifFalse: [to slice: endOffset..(count - 1)]
+              prefix + text + suffix
+            ]
+        ]
+    ]
+]
+
+
+// lsp offsets are utf16 code units and this uses string chars so ascii works
+static LspDocument offsetIn(content): String line: JsonValue? character: JsonValue? -> Int? = [
+  lineDouble = LspJson doubleOf: line
+  charDouble = LspJson doubleOf: character
+  | lineDouble
+  | null => null
+  |=> [
+      | charDouble
+      | null => null
+      |=> [
+          lineIndex = LspPosition intOf: lineDouble
+          charIndex = LspPosition intOf: charDouble
+          lines = content split: "\n"
+          linesCount = lines count
+          linesCount == 0 ifTrue: [0] ifFalse: [
+              lineIndex <= 0 ifTrue: [
+                  firstLen = (lines at: 0) count
+                  charIndex <= 0 ifTrue: [0] ifFalse: [
+                      charIndex < firstLen ifTrue: [charIndex] ifFalse: [firstLen]
+                    ]
+                ] ifFalse: [
+                    target = lineIndex >= linesCount ifTrue: [linesCount - 1] ifFalse: [lineIndex]
+                    offset = LspDocument offsetBefore: lines lineIndex: target index: 0 acc: 0
+                    lineLen = (lines at: target) count
+                    charIndex < lineLen ifTrue: [offset + charIndex] ifFalse: [offset + lineLen]
+                  ]
+            ]
+        ]
+    ]
+]
+
+
+// start offset of a line is the sum of previous line lengths plus newlines
+static LspDocument offsetBefore(lines): List(String) lineIndex: Int index: Int acc: Int -> Int =
+  index >= lineIndex
+    ifTrue: [acc]
+    ifFalse: [
+        LspDocument offsetBefore: lines lineIndex: lineIndex index: (index + 1)
+          acc: (acc + ((lines at: index) count) + 1)
+      ]
+
+
+type LspWorkspace
+  rootFile: String
+  io: IO_Container
+  entryPoint: String
+  config: CompilerConfigFingerprint
+  docs: Map(String, LspDocument)
+  session: CompilerSession
+  requestVersion: Int
+  verbose: Bool
+
+constructor LspWorkspace fresh(rootFile): String withIO(io): IO_Container verbose: Bool -> LspWorkspace = [
+  rootPath = rootFile toPath
+  rootFileText = rootPath value
+  absoluteRoot = (rootFileText startsWith: "/")
+    ifTrue: [rootFileText]
+    ifFalse: [(io currentDir + "/" + rootFileText) lspRealPath]
+  entry = rootPath
+  projectRoot = io getParent path: absoluteRoot
+  lspBackend = NivaBuildSystem lspBackendFromManifest: projectRoot withIO: io
+  ^ LspWorkspace rootFile: absoluteRoot :io
+    entryPoint: (entry name substringBeforeLast: ".")
+    config: (CompilerConfigFingerprint compilerVersion: "nin-lsp" irSchema: "nir/v0"
+      backend: lspBackend target: "jvm" abiOptions: "" hotReload: false coreAbiHash: "")
+    docs: #{} session: (CompilerSession empty) requestVersion: 0 :verbose
+]
+
+LspWorkspace logEvent(text): String -> Unit = [
+  verbose ifTrue: [("lsp " + text) lspLogStderr] ifFalse: [()]
+]
+
+LspWorkspace absolutePath(path): String -> String =
+  (path startsWith: "/")
+    ifTrue: [path lspRealPath]
+    ifFalse: [(io currentDir + "/" + path) lspRealPath]
+
+LspWorkspace withDocument(doc): LspDocument -> LspWorkspace = [
+  nextDocs::mut Map(String, LspDocument) = docs toMutableMap
+  nextDocs at: (this absolutePath: doc path) put: doc
+  ^ LspWorkspace :rootFile :io :entryPoint :config docs: nextDocs :session :requestVersion :verbose
+]
+
+LspWorkspace withoutDocument(path): String -> LspWorkspace = [
+  target = this absolutePath: path
+  nextDocs::mut Map(String, LspDocument) = #{}!
+  docs forEach: [key, doc -> (key != target) ifTrue: [nextDocs at: key put: doc] ifFalse: [()]]
+  ^ LspWorkspace :rootFile :io :entryPoint :config
+    docs: nextDocs :session :requestVersion :verbose
+]
+
+type LspCompileReport
+  workspace: LspWorkspace
+  notice: LspDiagnosticNotice
+
+LspWorkspace compileAndReport(path): String -> LspCompileReport = [
+  (io exists path: rootFile) ifFalse: [
+    ^ LspCompileReport workspace: this notice: (LspDiagnosticNotice clear: (this absolutePath: path))
+  ]
+  sources = NivaBuildSystem findAllFilesFrom: rootFile withIO: io backend: (config backend)
+  sources isEmpty ifTrue: [
+    ^ LspCompileReport workspace: this notice: (LspDiagnosticNotice clear: (this absolutePath: path))
+  ]
+  versions::mut Map(String, Int) = #{}!
+  overlaySources = sources map: [source ->
+    docMaybe = docs at: (this absolutePath: source path)
+    | docMaybe
+    | null => source
+    |=> [
+        versionInt = ((docMaybe version toString) substringBefore: ".") toInt
+        versions at: source moduleId put: versionInt
+        NivaSourceInput moduleId: source moduleId relativePath: source relativePath
+          path: source path content: docMaybe content
+      ]
+  ]
+  newVersion = requestVersion + 1
+  snapshot = WorkspaceSnapshot fromSources: overlaySources revision: newVersion
+    :entryPoint documentVersions: versions
+  this logEvent: ("compile start version " + (newVersion toString) + " documents " + ((versions count) toString))
+  mut panicMaybe::String? = null
+  mut resultMaybe::CompilerCompilationResult? = null
+  caught = JvmReloadHost captureError: [
+      resultMaybe <- session compileSnapshot: snapshot config: config
+        requestVersion: newVersion cancelled: false incremental: true
+      ""
+    ]
+  caught isEmpty ifFalse: [
+    panicMaybe <- caught
+  ] ifTrue: [()]
+  | panicMaybe
+  | null => [
+      result = resultMaybe expect: "compile result must exist"
+      notice = LspDiagnosticNotice forPath: (this absolutePath: path)
+        compilerDiagnostics: (result diagnostics) workspace: this
+      nextWorkspace = LspWorkspace :rootFile :io :entryPoint :config
+        docs: docs session: (session commitResult: result) requestVersion: newVersion :verbose
+      this logEvent: ("compile done version " + (newVersion toString) + " diagnostics " + ((result diagnostics count) toString))
+      ^ LspCompileReport workspace: nextWorkspace :notice
+    ]
+  |=> [
+      panic = panicMaybe
+      safePanic = panic lspSafeText
+      item = CompilerDiagnostic plain: path requestVersion: newVersion
+        message: ("compiler panic: " + safePanic)
+      result = session compilationFailure: newVersion diagnostics: {item}
+      notice = LspDiagnosticNotice forPath: (this absolutePath: path)
+        compilerDiagnostics: (result diagnostics) workspace: this
+      this logEvent: ("compile panic version " + (newVersion toString) + " text " + safePanic)
+      ^ LspCompileReport workspace: this :notice
+    ]
+]
+
+static LspDocument pathFromParams(params): JsonValue? -> String? = [
+  textDocumentMaybe = LspJson member: params key: "textDocument"
+  uriMaybe = LspJson stringOf: (LspJson member: textDocumentMaybe key: "uri")
+  | uriMaybe
+  | null => null
+  |=> LspDocument pathFromUri: uriMaybe
+]
+
+
+LspWorkspace sourceFor(path): String -> String? = [
+  docMaybe = docs at: (this absolutePath: path)
+  | docMaybe
+  | null => (io exists path: path) ifTrue: [io readFile path: path] ifFalse: [null]
+  |=> docMaybe content
+]
+
+LspWorkspace navigationResolver -> ResolverHelper? = [
+  sources = NivaBuildSystem findAllFilesFrom: rootFile withIO: io backend: (config backend)
+  sources isEmpty ifTrue: [^ null]
+  overlaySources = sources map: [source ->
+    docMaybe = docs at: (this absolutePath: source path)
+    | docMaybe
+    | null => source
+    |=> NivaSourceInput moduleId: source moduleId relativePath: source relativePath
+      path: source path content: docMaybe content
+  ]
+  mut resultMaybe::ResolverHelper? = null
+  caught = JvmReloadHost captureError: [
+    resultMaybe <- ResolverHelper resolveSources: overlaySources entryPoint: entryPoint
+      backend: (config backend)
+    ""
+  ]
+  caught isEmpty
+    ifTrue: [
+      this logEvent: "navigation resolver ready"
+      resultMaybe
+    ]
+    ifFalse: [
+      this logEvent: ("navigation resolver failed " + caught)
+      null
+    ]
+]

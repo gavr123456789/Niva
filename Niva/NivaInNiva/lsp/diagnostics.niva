@@ -1,0 +1,32 @@
+// compiler diagnostics become lsp publish diagnostics payloads
+
+type LspDiagnosticNotice
+  path: String
+  items: List(LspDiagnosticItem)
+
+LspDiagnosticNotice publishParams -> JObject = [
+  itemsJson = items map: [it toValue]
+  params::mut Map(String, JsonValue) = #{}
+  params at: "uri" put: (JString value: ("file://" + path))
+  params at: "diagnostics" put: (JArray list: itemsJson)
+  ^ JObject map: params
+]
+
+LspDiagnosticNotice frame -> String =
+  LspTransport formatFrame: ((JsonRpcNotification method: "textDocument/publishDiagnostics"
+    params: (this publishParams)) toJsonStr)
+
+// compiler paths may be relative so they are compared in one absolute form
+static LspDiagnosticNotice forPath(path): String compilerDiagnostics: List(CompilerDiagnostic)
+    workspace: LspWorkspace -> LspDiagnosticNotice = [
+  absolutePath = workspace absolutePath: path
+  matched = compilerDiagnostics filter: [(workspace absolutePath: it path) == absolutePath]
+  items = matched map: [diagnostic ->
+    LspDiagnosticItem path: path line: diagnostic line
+      start: diagnostic start end: diagnostic end message: ((diagnostic message) lspStripAnsi)
+  ]
+  ^ LspDiagnosticNotice :path items: items
+]
+
+static LspDiagnosticNotice clear(path): String -> LspDiagnosticNotice =
+  LspDiagnosticNotice :path items: {}

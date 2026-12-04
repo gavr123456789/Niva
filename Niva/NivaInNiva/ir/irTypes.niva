@@ -27,6 +27,8 @@ type IrTypeDef
   name: String
   typeParams: List(String)
   fields: List(IrField)
+  // non empty for host types declared inside bind files
+  hostClass: String
   token: Token
 
 type IrUnionBranch
@@ -132,15 +134,9 @@ union IrStmt token: Token =
 | IrWhile cond: IrExpr body: IrExpr
 | IrThrow errExpr: IrExpr
 
-// inlineable binding info attached to an IrCall
-// IrBindByName: empty body bind in a .bind.niva file; `goName` stores the
-// declared foreign name and each backend applies its own naming convention.
-// IrBindEmit:   single `Bind emit:` body -> template inlined at each call site.
-//               ($0 = receiver(this), $1 = first keyword arg)
-union IrBind =
-| IrBindByName goPkg: String goName: String isStatic: Bool
-// goPkg is the package from the `.bind` file and is auto-imported at the call site
-| IrBindEmit template: String goPkg: String?
+union IrBind declaredTypeRef: IrTypeRef? =
+| IrBindByName pkg: String name: String isStatic: Bool asString: Bool
+| IrBindEmit template: String imports: Set(String) hasImports: Bool asExitCode: Bool
 
 // Backend-specific constructor emit for external types.
 union IrConstructorBind =
@@ -151,7 +147,7 @@ union IrExpr typeRef: IrTypeRef token: Token =
 | IrVarRef name: String
 | IrThisRef
 | IrFieldGet receiver: IrExpr field: String
-| IrCall funcId: String? callee: IrExpr? args: List(IrExpr) paramTypes: List(IrTypeRef) isConstructor: Bool isBindCall: Bool msgName: String? declPkg: String? receiverType: IrTypeRef? propagatingErrVar: String? bind: IrBind?
+| IrCall funcId: String? callee: IrExpr? args: List(IrExpr) paramTypes: List(IrTypeRef) genericArgs: List(IrTypeRef) isConstructor: Bool isBindCall: Bool isInline: Bool msgName: String? declPkg: String? receiverType: IrTypeRef? propagatingErrVar: String? bind: IrBind?
 | IrLambda args: List(IrArg) body: IrBlock
 | IrBlockExpr block: IrBlock
 // typeAlias is for making `this` or `it` inside branches
@@ -161,6 +157,34 @@ union IrExpr typeRef: IrTypeRef token: Token =
 | IrCollectionLiteral kind: IrCollectionKind items: List(IrExpr)
 | IrOpBin op: String left: IrExpr right: IrExpr
 | IrTypeRefExpr ref: IrTypeRef
+
+IrCall msgNameOrEmpty -> String = [
+  n = this msgName
+  ^ n orElse: ""
+]
+
+// branch type id used by backends is the union package plus branch name
+IrUnionBranch typeIdFor(pkgId): String -> String =
+  pkgId + "_" + this name
+
+// alias name for match branches is it when no alias was given
+IrMatchExpr matchAliasOrIt -> String = [
+  alias = this typeAlias
+  ^ alias orElse: "it"
+]
+
+// call is ifTrue:ifFalse: or ifFalse:ifTrue: with two lambda args
+IrCall isBoolConditional -> Bool = [
+  name = this msgNameOrEmpty
+  ^ (name == "ifTrue__ifFalse") || (name == "ifFalse_ifTrue") ||
+    (name == "ifFalse__ifTrue")
+]
+
+// false branch comes first in ifFalse:ifTrue:
+IrCall isFalseFirstBoolConditional -> Bool = [
+  name = this msgNameOrEmpty
+  ^ (name == "ifFalse_ifTrue") || (name == "ifFalse__ifTrue")
+]
 
 type IrPackage
   name: String
@@ -177,19 +201,24 @@ type IrModule
   pkg: String
   packages: List(IrPackage)
   entry: IrBlock?
+  // host dependencies declared by bind files
+  hostDeps: List(String)
 
 extend IrTypeRef [
-  on isGoRefLike -> Bool =
-    | kind
-    | IrTypeRefKind.Function => true
-    | IrTypeRefKind.Builtin  => (typeId == "core_List") || (typeId == "core_Set") || (typeId == "core_Map")
-    |=> false
+  on isGoRefLike -> Bool = [
+    baseTypeId = typeId goNormalizeTypeId
+    (kind == IrTypeRefKind.Function) ||
+      ((kind == IrTypeRefKind.Builtin) && ((baseTypeId == "core_List") || (baseTypeId == "core_Set") || (baseTypeId == "core_Map") || (baseTypeId == "core_StringBuilder")))
+  ]
 
   on isGoPointerParam -> Bool =
-    isMut && (kind == IrTypeRefKind.Custom) && (.isGoRefLike not)
+    isMut && (
+      ((kind == IrTypeRefKind.Builtin) && (typeId goNormalizeTypeId == "core_List")) ||
+      ((kind == IrTypeRefKind.Custom) && (this isGoRefLike not))
+    )
 
   on needsGoAddressAtCall -> Bool =
-    .isGoPointerParam && (nullable not)
+    this isGoPointerParam && ((nullable not) || (typeId goNormalizeTypeId == "core_List"))
 ]
 
 IrModule imports -> List(IrImport) = [
@@ -199,19 +228,17 @@ IrModule imports -> List(IrImport) = [
 
   packages forEach: [pkg ->
     pkg imports forEach: [imp ->
-      | imp kind
-      | IrImportKind.Local => [
+      (imp kind == IrImportKind.Local) ifTrue: [
           seenLocalImports contains: imp name, ifFalse: [
             seenLocalImports add: imp name
             imports add: imp
           ]
-        ]
-      | IrImportKind.Package => [
+        ] ifFalse: [(imp kind == IrImportKind.Package) ifTrue: [
           seenPackageImports contains: imp name, ifFalse: [
             seenPackageImports add: imp name
             imports add: imp
           ]
-      ]
+        ] ifFalse: [()]]
     ]
   ]
 
@@ -243,4 +270,11 @@ IrModule functions -> List(IrFunction) = [
   result::mut List::IrFunction = {}!
   packages forEach: [pkg -> result addAll: pkg functions]
   ^ result toList
+]
+
+IrModule entries -> List(IrBlock) = [
+  e = entry
+  ^ | e
+    | null => {}
+    |=> {e}
 ]

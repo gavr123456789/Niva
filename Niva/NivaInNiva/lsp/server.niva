@@ -1,0 +1,226 @@
+// lsp server: message dispatch and lifecycle
+
+type LspServer
+
+type LspServerState
+  isInitialized: Bool
+  isShutdown: Bool
+  isExited: Bool
+  verbose: Bool
+  workspace: LspWorkspace?
+
+constructor LspServerState fresh(rootFile): String withIO(io): IO_Container verbose: Bool -> LspServerState = [
+  ^ LspServerState isInitialized: false isShutdown: false isExited: false
+    :verbose workspace: (LspWorkspace fresh: rootFile withIO: io :verbose)
+]
+
+LspServerState logEvent(text): String -> Unit = [
+  verbose ifTrue: [("lsp " + text) lspLogStderr]
+]
+
+type LspHandleResult
+  state: LspServerState
+  frame: String?
+
+LspServerState response(resultMaybe): JsonValue? id: JsonValue? -> LspHandleResult = [
+  result = | resultMaybe
+    | null => JNull new
+    |=> resultMaybe
+  frame = LspTransport formatFrame: ((JsonRpcResponse success: id result: result) toJsonStr)
+  ^ LspHandleResult state: this frame: frame
+]
+
+
+LspServerState withReport(report): LspCompileReport -> LspHandleResult =
+  LspHandleResult
+    state: (LspServerState isInitialized: isInitialized isShutdown: isShutdown
+      isExited: isExited :verbose workspace: (report workspace))
+    frame: ((report notice) frame)
+
+
+LspServerState handleDocument(doc): LspDocument -> LspHandleResult = [
+  workspaceMaybe = workspace
+  | workspaceMaybe
+  | null => LspHandleResult state: this frame: null
+  |=> [
+      rootMaybe = LspDocument nearestRootFor: (doc path) io: (workspaceMaybe io)
+      targetWorkspace = | rootMaybe
+        | null => workspaceMaybe
+        |=> [
+            realRoot = rootMaybe lspRealPath
+            (realRoot == (workspaceMaybe rootFile)) ifTrue: [workspaceMaybe] ifFalse: [
+              // the document lives in another project so rebuild the workspace on its root
+              LspWorkspace fresh: realRoot withIO: (workspaceMaybe io) verbose: (workspaceMaybe verbose)
+            ]
+          ]
+      ^ this withReport: ((targetWorkspace withDocument: doc) compileAndReport: (doc path))
+    ]
+]
+
+
+LspServerState handlePath(path): String -> LspHandleResult = [
+  workspaceMaybe = workspace
+  | workspaceMaybe
+  | null => LspHandleResult state: this frame: null
+  |=> this withReport: (workspaceMaybe compileAndReport: path)
+]
+
+
+LspServerState handleClosed(path): String -> LspHandleResult = [
+  workspaceMaybe = workspace
+  | workspaceMaybe
+  | null => LspHandleResult state: this frame: null
+  |=> [
+      withoutDoc = workspaceMaybe withoutDocument: path
+      ^ this withReport: (withoutDoc compileAndReport: path)
+    ]
+]
+
+
+LspServerState handleMessage(msg): LspParsedMessage -> LspHandleResult = [
+  | msg method
+  | "initialize" => [
+      nextState = LspServerState isInitialized: true isShutdown: isShutdown isExited: isExited :verbose
+        :workspace
+      initFrame = LspTransport formatFrame: ((JsonRpcResponse success: (msg id)
+        result: (LspCapabilities serverCapabilities)) toJsonStr)
+      LspHandleResult state: nextState frame: initFrame
+    ]
+  | "initialized" => [
+      LspHandleResult state: this frame: null
+    ]
+  | "shutdown" => [
+      nextState = LspServerState isInitialized: isInitialized isShutdown: true isExited: isExited :verbose
+        :workspace
+      shutdownFrame = LspTransport formatFrame: ((JsonRpcResponse success: (msg id)
+        result: (JNull new)) toJsonStr)
+      LspHandleResult state: nextState frame: shutdownFrame
+    ]
+  | "exit" => [
+      nextState = LspServerState isInitialized: isInitialized isShutdown: isShutdown isExited: true :verbose
+        :workspace
+      LspHandleResult state: nextState frame: null
+    ]
+  | "textDocument/didOpen" => [
+      docMaybe = | workspace
+        | null => null
+        |=> LspDocument open: (msg params)
+      | docMaybe
+      | null => [^ LspHandleResult state: this frame: null]
+      |=> this handleDocument: docMaybe
+    ]
+  | "textDocument/didChange" => [
+      workspaceMaybe = workspace
+      previousMaybe = | workspaceMaybe
+        | null => null
+        |=> [
+            pathMaybe = LspDocument pathFromParams: (msg params)
+            | pathMaybe
+              | null => null
+              |=> workspaceMaybe docs at: (workspaceMaybe absolutePath: pathMaybe)
+          ]
+      changedMaybe = | previousMaybe
+        | null => null
+        |=> LspDocument changed: (msg params) previous: previousMaybe
+      | changedMaybe
+      | null => [^ LspHandleResult state: this frame: null]
+      |=> this handleDocument: changedMaybe
+    ]
+  | "textDocument/didSave" => [
+      pathMaybe = LspDocument pathFromParams: (msg params)
+      handledMaybe = | pathMaybe
+        | null => null
+        |=> this handlePath: pathMaybe
+      | handledMaybe
+      | null => [^ LspHandleResult state: this frame: null]
+      |=> handledMaybe
+    ]
+  | "textDocument/hover" => [
+      posMaybe = LspPosition fromParams: (msg params)
+      workspaceMaybe = workspace
+      resultMaybe = | workspaceMaybe
+        | null => null
+        |=> | posMaybe
+            | null => null
+            |=> LspNavigation hoverResult: posMaybe path line: posMaybe line
+              character: posMaybe character workspace: workspaceMaybe
+      ^ this response: resultMaybe id: (msg id)
+    ]
+  | "textDocument/definition" => [
+      posMaybe = LspPosition fromParams: (msg params)
+      workspaceMaybe = workspace
+      resultMaybe = | workspaceMaybe
+        | null => null
+        |=> | posMaybe
+            | null => null
+            |=> LspNavigation definitionResult: posMaybe path line: posMaybe line
+              character: posMaybe character workspace: workspaceMaybe
+      ^ this response: resultMaybe id: (msg id)
+    ]
+  | "textDocument/completion" => [
+      posMaybe = LspPosition fromParams: (msg params)
+      workspaceMaybe = workspace
+      resultMaybe = | workspaceMaybe
+        | null => null
+        |=> | posMaybe
+            | null => null
+            |=> LspCompletion completionResult: posMaybe path line: posMaybe line
+              character: posMaybe character workspace: workspaceMaybe
+      ^ this response: resultMaybe id: (msg id)
+    ]
+  | "textDocument/didClose" => [
+      pathMaybe = LspDocument pathFromParams: (msg params)
+      handledMaybe = | pathMaybe
+        | null => null
+        |=> this handleClosed: pathMaybe
+      | handledMaybe
+      | null => [^ LspHandleResult state: this frame: null]
+      |=> handledMaybe
+    ]
+  |=> [
+      // unknown notifications stay silent and cancel request is one of them
+      frame = msg isRequest
+        ifTrue: [LspTransport formatFrame: ((JsonRpcResponse error: (msg id)
+          code: -32601.0 message: ("method not found: " + msg method)) toJsonStr)]
+        ifFalse: [null]
+      LspHandleResult state: this :frame
+    ]
+]
+
+LspServerState processRawMessage(raw): String -> LspHandleResult = [
+  raw lspValidJson ifFalse: [
+    badFrame = LspTransport formatFrame: ((JsonRpcResponse parseError: "parse error") toJsonStr)
+    ^ LspHandleResult state: this frame: badFrame
+  ]
+  parseResult = LspTransport parseMessage: raw
+  | parseResult
+  | LspParseFailed => [
+      badFrame = LspTransport formatFrame: ((JsonRpcResponse parseError: (parseResult text)) toJsonStr)
+      LspHandleResult state: this frame: badFrame
+    ]
+  | LspParseOk => [
+      this logEvent: ("message " + (parseResult message method))
+      handled = this handleMessage: (parseResult message)
+      LspHandleResult state: (handled state) frame: (handled frame)
+    ]
+]
+
+constructor LspServer run(rootFile): String withIO(io): IO_Container verbose: Bool -> Unit = [
+  mut state = LspServerState fresh: rootFile withIO: io verbose: verbose
+  state logEvent: ("server started " + rootFile)
+  [state isExited not] whileTrue: [
+    raw = LspStdio readFrame
+    raw isEmpty
+      ifTrue: [state isShutdown ifTrue: [LspStdio exitWith: 0] ifFalse: [LspStdio exitWith: 1]]
+      ifFalse: [
+        handled = state processRawMessage: raw
+        state <- handled state
+        frameMaybe = handled frame
+        frameMaybe ifNotNull: [frame -> LspStdio writeFrame: frame]
+      ]
+  ]
+  state logEvent: "server stopped"
+  state isExited
+    ifTrue: [state isShutdown ifTrue: [LspStdio exitWith: 0] ifFalse: [LspStdio exitWith: 1]]
+  ()
+]

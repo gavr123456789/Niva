@@ -4,15 +4,33 @@ Test list_generic_has_been_inferred_as_a_field = [
     Sas x: {}
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   db = result db
   typedAst = result entryPointExpressions
-  sasType = db packages at: "main", unpackOrPANIC,
-               types at: "Sas", unpackOrPANIC asTypeT
+  mainPackageMaybe = db packages at: "main"
+  mainPackage = mainPackageMaybe expect: "Missing main package"
+  sasTypeMaybe = mainPackage types at: "Sas"
+  sasType = | sasTypeMaybe
+    | null => TO DO: "Missing Sas type"
+    |=> sasTypeMaybe asTypeT
   fieldType = sasType fields first typeT asListT t
   Assert that: fieldType name equals: "Int"
   // check that Sas x: {} has List(Int)
   Assert that: typedAst last typeInfo t toString equals: " Type(Sas x:  Type(List < Type(Int)>))"
+]
+
+Test list_char_unary_method_resolves = [
+  fileMain = """
+    chars = {'a' 'b'}
+    text = chars toRunesString
+  """
+
+  result = fileMain testResolveMain
+  Assert that: result db listOfErrors count equals: 0
+  lastExpr = result entryPointExpressions last
+  | lastExpr
+    | VarDeclarationT => Assert that: lastExpr value typeInfo t name equals: "String"
+    |=> TO DO: "VarDeclarationT expected"
 ]
 
 Test generic_receiver_method_on_list = [
@@ -25,7 +43,7 @@ Test generic_receiver_method_on_list = [
     result = list firstItem
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   lastExpr = result entryPointExpressions last
   | lastExpr
@@ -43,7 +61,7 @@ Test generic_receiver_method_specializes_nested_collection = [
     result = values firstInnerItem
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   lastExpr = result entryPointExpressions last
   isExpected = | lastExpr
@@ -57,6 +75,6 @@ Test can_call_reduce = [
     {1 2 3} reduce: [a, b -> a + b]
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
 ]

@@ -1,0 +1,2 @@
+// host declarations for the lsp stdio transport
+type LspStdio

@@ -4,19 +4,32 @@ constructor GoBackend [
     name = ctx goTypeNameFor: def id
     typeParams = def typeParams goTypeParams
     sb appendLine: ("type " + name + typeParams + " struct {")
-    def fields forEach: [f ->
-      sb appendIndent: 1 line: ((f name toSafeGoIdent) + " " + (f typeRef toGoType: ctx))
-    ]
+    def fields forEach: [f -> sb appendIndent: 1 line: (f goFieldDeclaration: ctx)]
     sb appendLine: "}"
     sb appendLine: ""
+    (ctx symbols eqTypeIds contains: (def id goNormalizeTypeId)) ifTrue: [
+      ctx emitGoEqFunc: name typeParams: def typeParams fields: def fields :sb
+    ]
+    ()
   ]
 
   on emitUnionDef(def): IrUnionDef ctx: GoContext sb: StringBuilder -> Unit = [
     name = ctx goTypeNameFor: def id
     typeParams = def typeParams goTypeParams
-    def isErrorDomain
-      ifTrue:  [sb appendLine: ("type " + name + typeParams + " interface { error; is" + name + "() }")]
-     ifFalse: [sb appendLine: ("type " + name + typeParams + " interface { is" + name + "() }")]
+    sb appendLine: ("type " + name + typeParams + " interface {")
+    def isErrorDomain ifTrue: [sb appendIndent: 1 line: "error"]
+    sb appendIndent: 1 line: ("is" + name + "()")
+    parentUnionTypeIds = ctx symbols containingUnionTypeIds: def id
+    parentUnionTypeIds forEach: [parentId ->
+      parentName = ctx goTypeNameFor: parentId
+      sb appendIndent: 1 line: ("is" + parentName + "()")
+    ]
+    def commonFields forEach: [f ->
+      getterName = ctx goFieldGetterName: f name
+      fieldType = f typeRef toGoFieldType: ctx
+      sb appendIndent: 1 line: (getterName + "() " + fieldType)
+    ]
+    sb appendLine: "}"
 
     def branches forEach: [br ->
       br isInclude ifFalse: [
@@ -24,28 +37,54 @@ constructor GoBackend [
         prefix = def pkgId
         branchTypeId = prefix + "_" + br name
         branchName = ctx goTypeNameFor: branchTypeId
-        branchTypeParams = (def commonFields + br fields) goTypeParamsFromFields
+        branchFields::List(IrField) = def commonFields + br fields
+        branchTypeParams = branchFields goTypeParamsFromFields
         branchTypeParamDecl = branchTypeParams goTypeParams
         branchTypeArgs = branchTypeParams goTypeArgs
 
         sb appendLine: ("type " + branchName + branchTypeParamDecl + " struct {")
-        def commonFields forEach: [f ->
-          sb appendIndent: 1
-                     line: ((f name toSafeGoIdent) + " " + (f typeRef toGoType: ctx))
-        ]
-        br fields forEach: [f ->
-          sb appendIndent: 1
-                     line: ((f name toSafeGoIdent) + " " + (f typeRef toGoType: ctx))
+        def commonFields forEach: [f -> sb appendIndent: 1 line: (f goFieldDeclaration: ctx)]
+        br fields forEach: [f -> sb appendIndent: 1 line: (f goFieldDeclaration: ctx)]
+        def isErrorDomain ifTrue: [
+          // implicit text plus preserved host failure info (original error + captured stack)
+          sb appendIndent: 1 line: "nivaMessage string"
+          sb appendIndent: 1 line: "nivaCause error"
+          sb appendIndent: 1 line: "nivaStack string"
         ]
         sb appendLine: "}"
         receiverType = branchName + (branchTypeArgs == "" ifTrue: [""]
                                                           ifFalse: [branchTypeArgs])
         sb appendLine: ("func (" + receiverType + ") is" + name + "() {}")
+        branchFields forEach: [f ->
+          getterName = ctx goFieldGetterName: f name
+          fieldName = f name toSafeGoIdent
+          fieldType = f typeRef toGoFieldType: ctx
+          sb appendLine: ("func (this " + receiverType + ") " + getterName + "() " + fieldType + " { return this." + fieldName + " }")
+          ()
+        ]
         def isErrorDomain
-            ifTrue: [ sb appendLine: ("func (" + receiverType + ") Error() string { return \"" + br name + "\" }") ]
+            ifTrue: [ sb appendLine: ("func (this " + receiverType + ") Error() string { if this.nivaMessage != \"\" { return this.nivaMessage }; return \"" + br name + "\" }")
+              // expose the preserved host error to errors.Is/As/Unwrap
+              sb appendLine: ("func (this " + receiverType + ") Unwrap() error { return this.nivaCause }")
+              ()
+            ]
         sb appendLine: ""
+        (ctx symbols eqTypeIds contains: (branchTypeId goNormalizeTypeId)) ifTrue: [
+          ctx emitGoEqFunc: branchName typeParams: branchTypeParams fields: branchFields :sb
+        ]
         ()
       ]
+    ]
+    directBranchTypeIds = def goBranchTypeIds toSet
+    includedBranchTypeIds = ctx symbols concreteUnionBranchTypeIds: def id
+    includedBranchTypeIds forEach: [branchTypeId ->
+      (directBranchTypeIds contains: branchTypeId) ifFalse: [
+        branchName = ctx goTypeNameFor: branchTypeId
+        sb appendLine: ("func (" + branchName + ") is" + name + "() {}")
+      ]
+    ]
+    (ctx symbols eqTypeIds contains: (def id goNormalizeTypeId)) ifTrue: [
+      ctx emitGoUnionEqFunc: def :sb
     ]
   ]
 
@@ -58,10 +97,11 @@ constructor GoBackend [
       line = i == 0
         ifTrue: [valName + " " + name + " = iota"]
        ifFalse: [valName]
-      sb appendIndent: 1 line: line
+      sb appendIndent: 1 :line
     ]
     sb appendLine: ")"
     sb appendLine: ""
+    ()
   ]
 
   on emitFunction(fn): IrFunction ctx: GoContext sb: StringBuilder -> Unit = [
@@ -79,15 +119,27 @@ constructor GoBackend [
     scope = GoScope new
     fn args forEach: [
       scope locals add: it name
+      (ctx needsGoNullablePointerFor: it typeRef) ifTrue: [scope nullablePointerLocals add: it name]
       it needsGoPointer ifTrue: [
         scope pointerLocals add: it name
       ]
     ]
-    fn body blockToGoStatements: ctx scope: scope sb: sb indent: 1 returnType: fn returnType
+    fn args isNotEmpty ifTrue: [
+      firstArg = fn args first
+      firstArg name == "this" ifTrue: [
+        scope receiverTypeRefHolder add: firstArg typeRef
+        fieldNames = ctx goFieldNamesFor: firstArg typeRef typeId
+        scope implicitFields addAll: fieldNames
+        (ctx isGoUnionType: firstArg typeRef typeId) ifTrue: [
+          scope implicitUnionFields addAll: fieldNames
+        ]
+      ]
+    ]
+    fn body blockToGoStatements: ctx :scope :sb indent: 1 returnType: fn returnType
 
     fn returnType isGoUnitType
       ifTrue: [
-        ctx emitResult: (fn body result) sb: sb indent: 1 retType: fn returnType scope: scope
+        ctx emitResult: (fn body result) :sb indent: 1 retType: fn returnType :scope
         fn returnType errors isNotEmpty ifTrue: [
           (fn body hasTrailingReturn) ifFalse: [
             sb appendIndent: 1 line: "return nil"
@@ -100,31 +152,55 @@ constructor GoBackend [
         fnBodyResult == null
           ifTrue: [
             hasTrailingReturn ifFalse: [
-              ctx emitResult: null sb: sb indent: 1 retType: fn returnType scope: scope
+              ctx emitResult: null :sb indent: 1 retType: fn returnType :scope
             ]
           ]
           ifFalse: [
-            ctx emitResult: fnBodyResult sb: sb indent: 1 retType: fn returnType scope: scope
+            ctx emitResult: fnBodyResult :sb indent: 1 retType: fn returnType :scope
           ]
       ]
 
     sb appendLine: "}"
     sb appendLine: ""
+
+    // the go backend resolves any.toString statically so union typed value loses its
+    // concrete toString and falls back to a raw struct dump
+    // exposing the type specific toString as String() lets Any__toString pick it up
+    isUnaryToString = (fn name == "toString") && (fn args count == 1) && (fn generics isEmpty)
+    isUnaryToString ifTrue: [
+      receiverTypeId = fn receiverType typeId
+      receiverGoType = ctx goTypeNameFor: receiverTypeId
+      isConcreteReceiver = (receiverGoType != "") && ((ctx isGoUnionType: receiverTypeId) not)
+      isConcreteReceiver ifTrue: [
+        sb appendLine: ("func (r " + receiverGoType + ") String() string { return " + name + "(r) }")
+        sb appendLine: ""
+      ]
+    ]
+    ()
   ]
 
   on emitEntry(entry): IrBlock ctx: GoContext sb: StringBuilder -> Unit = [
+    ctx addImport: "fmt"
+    ctx addImport: "os"
     sb appendLine: "func main() {"
+    sb appendIndent: 1 line: "defer func() {"
+    sb appendIndent: 2 line: "if recovered := recover(); recovered != nil {"
+    sb appendIndent: 3 line: "fmt.Fprintln(os.Stderr, recovered)"
+    sb appendIndent: 3 line: "os.Exit(1)"
+    sb appendIndent: 2 line: "}"
+    sb appendIndent: 1 line: "}()"
     scope = GoScope new
-    entry blockToGoStatements: ctx scope: scope sb: sb indent: 1 returnType: entry resultType
+    entry blockToGoStatements: ctx :scope :sb indent: 1 returnType: entry resultType
     entryResult = entry result
     | entryResult
-    | null => []
+    | null => ()
     |=> [
       entryResult token printGoLine-intoSb: sb
-      sb appendIndent: 1 line: (entryResult toGoStatement: ctx scope: scope)
+      entryResult emitAsUnusedValue: ctx :scope :sb indent: 1 returnType: entry resultType
     ]
     sb appendLine: "}"
     sb appendLine: ""
+    ()
   ]
 
   // Phase 2: build the deterministic symbol table before any code is printed.
@@ -133,6 +209,11 @@ constructor GoBackend [
     funcNames::mut Map(String, String) = #{}!
     packageNames::mut Map(String, String) = #{}!
     fileNames::mut Map(String, String) = #{}!
+    fieldNames::mut Map(String, Set(String)) = #{}!
+    constructorFieldTypes::mut Map(String, List(IrTypeRef)) = #{}!
+    fieldTypesByName::mut Map(String, Map(String, IrTypeRef)) = #{}!
+    unionTypeIds::mut Set(String) = #()!
+    unionDefs::mut Map(String, IrUnionDef) = #{}!
     usedTypeNames::mut Set(String) = #()!
     usedFuncNames::mut Set(String) = #()!
 
@@ -148,42 +229,68 @@ constructor GoBackend [
     ]
 
     registerFuncName = [fn::IrFunction ->
-      existing = funcNames at: fn id
+      funcKey = fn goSymbolKey
+      existing = funcNames at: funcKey
       | existing
       | null => [
           raw = fn goFuncNameFromIr
           name = raw uniqueName: usedFuncNames
-          funcNames at: fn id put: name
+          funcNames at: funcKey put: name
         ]
       |=> []
     ]
 
     collectedTypeIds::mut List(String) = {}!
     ir packages forEach: [pkg ->
-      pkg types forEach: [collectedTypeIds add: it id]
-      pkg unions forEach: [
-        collectedTypeIds add: it id
-        it goBranchTypeIds forEach: [collectedTypeIds add: it]
+      pkg types forEach: [def ->
+        collectedTypeIds add: def id
+        fieldNames at: (def id goNormalizeTypeId) put: (def fields map: [it name]) toSet
+        constructorFieldTypes at: (def id goNormalizeTypeId) put: (def fields map: [it typeRef])
+        byName::mut Map(String, IrTypeRef) = #{}!
+        def fields forEach: [f -> byName at: f name put: f typeRef]
+        fieldTypesByName at: (def id goNormalizeTypeId) put: byName
+      ]
+      pkg unions forEach: [def ->
+        collectedTypeIds add: def id
+        unionTypeIds add: (def id goNormalizeTypeId)
+        unionDefs at: (def id goNormalizeTypeId) put: def
+        commonNames = (def commonFields map: [it name]) toSet
+        fieldNames at: (def id goNormalizeTypeId) put: commonNames
+        commonByName::mut Map(String, IrTypeRef) = #{}!
+        def commonFields forEach: [f -> commonByName at: f name put: f typeRef]
+        fieldTypesByName at: (def id goNormalizeTypeId) put: commonByName
+        def branches forEach: [branch ->
+          branchTypeId = branch typeIdFor: (def pkgId)
+          branchNames = commonNames + ((branch fields map: [it name]) toSet)
+          fieldNames at: (branchTypeId goNormalizeTypeId) put: branchNames
+          branchFields::List(IrField) = def commonFields + branch fields
+          constructorFieldTypes at: (branchTypeId goNormalizeTypeId) put: (branchFields map: [it typeRef])
+          branchByName::mut Map(String, IrTypeRef) = #{}!
+          branchFields forEach: [f -> branchByName at: f name put: f typeRef]
+          fieldTypesByName at: (branchTypeId goNormalizeTypeId) put: branchByName
+          collectedTypeIds add: branchTypeId
+        ]
       ]
       pkg enums forEach: [collectedTypeIds add: it id]
     ]
 
     typeIds = (collectedTypeIds toList) sortedBy: [it]
-    typeIds forEach: [registerTypeName do: it]
+    typeIds forEach: [registerTypeName typeId: it]
 
     functionsUnsorted::mut List::IrFunction = {}!
     ir packages forEach: [pkg ->
       functionsUnsorted addAll: pkg functions
     ]
     functions = (functionsUnsorted toList) sortedBy: [it id]
-    functions forEach: [registerFuncName do: it]
+    functions forEach: [registerFuncName fn: it]
 
     ir packages forEach: [
       packageNames at: it name put: (it name toSafeGoIdent)
       fileNames at: it name put: "main.go"
     ]
 
-    ^ GoSymbolTable :typeNames :funcNames :packageNames :fileNames
+    symbols = GoSymbolTable :typeNames :funcNames :packageNames :fileNames :fieldNames :constructorFieldTypes :fieldTypesByName :unionTypeIds :unionDefs eqTypeIds: #()!
+    ^ symbols eqTypeIds: ((GoContext forSymbols: symbols) goEqTypeIdsFor: ir)
   ]
 
   // Phase 1: reject IR shapes that the Go backend cannot emit safely.
@@ -197,7 +304,7 @@ constructor GoBackend [
       pkg unions forEach: [
         knownTypeIds add: (it id goNormalizeTypeId)
         it goBranchTypeIds forEach: [branchTypeId ->
-          branchTypeId hasPrefix: (it pkgId + "_"), ifFalse: [
+          branchTypeId startsWith: (it pkgId + "_"), ifFalse: [
             errors add: (GoIrError message: ("union branch id is outside package: " + branchTypeId))
           ]
           knownTypeIds add: (branchTypeId goNormalizeTypeId)
@@ -219,10 +326,10 @@ constructor GoBackend [
         fn receiverType validateGoTypeRefs: knownTypeIds goErrors: errors
         fn args forEach: [it typeRef validateGoTypeRefs: knownTypeIds goErrors: errors]
         fn returnType validateGoTypeRefs: knownTypeIds goErrors: errors
-        fn body validateGoIrBlock: knownFuncIds knownTypeIds: knownTypeIds goErrors: errors
+        fn body validateGoIrBlock: knownFuncIds :knownTypeIds goErrors: errors
       ]
     ]
-    ir entry unpack: [it validateGoIrBlock: knownFuncIds knownTypeIds: knownTypeIds goErrors: errors]
+    ir entries forEach: [it validateGoIrBlock: knownFuncIds :knownTypeIds goErrors: errors]
 
     ^ errors toList
   ]
@@ -238,67 +345,67 @@ constructor GoBackend [
     ir packages forEach: [pkg ->
       pkg imports forEach: [imp ->
         | imp kind
-        | IrImportKind.Package => [imports add: imp name]
+        | IrImportKind.Package => imports add: imp name
         |=> []
       ]
       pkg functions forEach: [it body collectGoImportsInto: imports]
     ]
-    ir entry unpack: [it collectGoImportsInto: imports]
+    ir entries forEach: [it collectGoImportsInto: imports]
 
     importsByFile::mut Map(String, Set(String)) = #{}!
     importsByFile at: "main.go" put: imports
 
-    ^ GoImportPlan importsByFile: importsByFile
+    ^ GoImportPlan :importsByFile
   ]
 
   // Fragment helper: creates the local emission state shared by every independently emitted fragment.
   on newFragmentFrame(symbols): GoSymbolTable imports: GoImportPlan fileKey: String -> GoFragmentFrame = [
     ctx = GoContext forSymbols: symbols
     ctx imports addAll: (imports importsForFile: fileKey, toSet)
-    ^ GoFragmentFrame ctx: ctx sb: StringBuilder new
+    ^ GoFragmentFrame :ctx sb: StringBuilder new
   ]
 
   // Fragment helper: converts a filled fragment frame into stable merge metadata and generated code.
   on finishFragment(frame): GoFragmentFrame pkgId: String fileKey: String orderKey: String -> GoFragment = [
     ^ GoFragment
-          pkgId: pkgId
-        fileKey: fileKey
-       orderKey: orderKey
+          :pkgId
+        :fileKey
+       :orderKey
         imports: (frame ctx imports toList)
            code: (frame sb toString)
   ]
 
   // Fragment builder: turns one type definition into an independently mergeable Go fragment.
   on typeFragment(def): IrTypeDef symbols: GoSymbolTable imports: GoImportPlan -> GoFragment = [
-    frame = GoBackend newFragmentFrame: symbols imports: imports fileKey: "main.go"
+    frame = GoBackend newFragmentFrame: symbols :imports fileKey: "main.go"
     GoBackend emitTypeDef: def ctx: frame ctx sb: frame sb
     ^ GoBackend finishFragment: frame pkgId: def pkgId fileKey: "main.go" orderKey: ("10_type_" + def id)
   ]
 
   // Fragment builder: turns one union definition and its branch declarations into a Go fragment.
   on unionFragment(def): IrUnionDef symbols: GoSymbolTable imports: GoImportPlan -> GoFragment = [
-    frame = GoBackend newFragmentFrame: symbols imports: imports fileKey: "main.go"
+    frame = GoBackend newFragmentFrame: symbols :imports fileKey: "main.go"
     GoBackend emitUnionDef: def ctx: frame ctx sb: frame sb
     ^ GoBackend finishFragment: frame pkgId: def pkgId fileKey: "main.go" orderKey: ("20_union_" + def id)
   ]
 
   // Fragment builder: turns one enum definition into an independently mergeable Go fragment.
   on enumFragment(def): IrEnumDef symbols: GoSymbolTable imports: GoImportPlan -> GoFragment = [
-    frame = GoBackend newFragmentFrame: symbols imports: imports fileKey: "main.go"
+    frame = GoBackend newFragmentFrame: symbols :imports fileKey: "main.go"
     GoBackend emitEnumDef: def ctx: frame ctx sb: frame sb
     ^ GoBackend finishFragment: frame pkgId: def pkgId fileKey: "main.go" orderKey: ("30_enum_" + def id)
   ]
 
   // Fragment builder: emits one function with planned names/imports so it can later run in parallel.
   on functionFragment(fn): IrFunction symbols: GoSymbolTable imports: GoImportPlan -> GoFragment = [
-    frame = GoBackend newFragmentFrame: symbols imports: imports fileKey: "main.go"
+    frame = GoBackend newFragmentFrame: symbols :imports fileKey: "main.go"
     GoBackend emitFunction: fn ctx: frame ctx sb: frame sb
     ^ GoBackend finishFragment: frame pkgId: fn pkgId fileKey: "main.go" orderKey: ("40_function_" + fn id)
   ]
 
   // Fragment builder: wraps the IR entry block as the deterministic main function fragment.
   on entryFragment(entry): IrBlock symbols: GoSymbolTable imports: GoImportPlan -> GoFragment = [
-    frame = GoBackend newFragmentFrame: symbols imports: imports fileKey: "main.go"
+    frame = GoBackend newFragmentFrame: symbols :imports fileKey: "main.go"
     GoBackend emitEntry: entry ctx: frame ctx sb: frame sb
     ^ GoBackend finishFragment: frame pkgId: "main" fileKey: "main.go" orderKey: "90_entry_main"
   ]
@@ -326,7 +433,7 @@ constructor GoBackend [
     ir packages forEach: [pkg ->
       fragments addAll: (GoBackend emitPackage: pkg :symbols :imports)
     ]
-    ir entry unpack: [
+    ir entries forEach: [it ->
       fragments add: (GoBackend entryFragment: it :symbols :imports)
     ]
 
@@ -337,21 +444,17 @@ constructor GoBackend [
   on mergeGoFragments(fragments): List(GoFragment) -> List(GoFile) = [
     sorted = fragments sortedBy: [it orderKey]
     imports::mut Set(String) = #()!
-    bodySb = StringBuilder new
-
-    // todo parallel
-    sorted forEach: [fragment ->
-      fragment imports forEach: [imports add: it]
-      bodySb append: fragment code
-    ]
+    sorted forEach: [fragment -> fragment imports forEach: [imports add: it]]
+    body = (sorted map: [it code]) joinWith: "" transform: [it]
 
     goFile = GoFile
               path: "main.go"
        packageName: "main"
            imports: (imports toList)
-              body: (bodySb toString)
+              body: body
 
-    ^ {goFile}
+    files = {goFile}
+    ^ files
   ]
 
   // Final rendering step: print the package header, import block, and merged file body.
@@ -366,12 +469,15 @@ constructor GoBackend [
       imports count == 1 ifTrue: [
         imp = imports first
         sb appendLine: ("import \"" + imp + "\"")
+        ()
       ] ifFalse: [
         sb appendLine: "import ("
         imports forEach: [imp -> sb appendIndent: 1 line: ("\"" + imp + "\"")]
         sb appendLine: ")"
+        ()
       ]
       sb appendLine: ""
+      ()
     ]
 
     sb append: file body
@@ -384,6 +490,7 @@ constructor GoBackend [
     errors isEmpty ifFalse: [
       message = errors joinWith: "\n" transform: [it message]
       TO DO: "invalid Go IR:\n" + message
+      ()
     ]
 
     symbols = GoBackend planGoSymbols: ir
@@ -394,3 +501,6 @@ constructor GoBackend [
     ^ GoBackend renderGoFile: (files first)
   ]
 ]
+
+IrField goFieldDeclaration(ctx): GoContext -> String =
+  (name toSafeGoIdent) + " " + (typeRef toGoFieldType: ctx)

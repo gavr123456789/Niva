@@ -13,26 +13,28 @@ BinaryMsg replaceArgsWithTypedfromDb2(db): TyperDB withContext(c): Context -> Bi
 
   args forEach: [ binary ->
     kw = KeywordMsg
-      args: {binary}
       receiver: lastReceiverExpr
-      token: token
+      :token
+      args: {binary}
       kind: MessageSendKind.Call
 
-    kwResolved = kw resolveKeywordFromDb2: db withContext: c receiverTyped: lastReceiverTypedExpr nameOverride: binary name name expectedType: null
+    kwResolved = kw resolveKeywordFromDb2: db withContext: c receiverTyped: lastReceiverTypedExpr nameOverride: binary name name expectedType: null bucket: MethodBucketKind.Binary
     lastDbMsg <- kwResolved dbMsg
     lastTypeInfo <- kwResolved typeInfo
     lastReceiverExpr <- binary expr
 
     typedArg = kwResolved args first
-    typedArgs add: (NameAndExprT name: typedArg name expr: typedArg expr)
+    typedArgs add: (NameAndExprT name: typedArg name expr: typedArg expr dbMsg: kwResolved dbMsg)
     lastReceiverTypedExpr <- typedArg expr
   ]
 
   //
+  dbMsgMaybe = lastDbMsg
+  dbMsg = dbMsgMaybe expect: "Binary message did not resolve to a method"
   ^ BinaryMsgT
-    args: typedArgs toList
     receiver: receiverTypedExpr
-    token: token
+    :token
     typeInfo: lastTypeInfo
-    dbMsg: lastDbMsg unpackOrPANIC // this is +, its impossible to do 1 pkg.+ 2
+    :dbMsg
+    args: typedArgs toList
 ]

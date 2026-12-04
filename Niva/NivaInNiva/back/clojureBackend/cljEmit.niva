@@ -2,11 +2,11 @@
 // unions   -> one record per branch with type based matching
 // enums    -> separate keywords
 // fns      -> defn
-// mut vars -> atoms with deref for reads and reset for writes
+// values that can change use one cell
 // blocks   -> one let with unused bindings for side effects
-// return   -> only supported as the last statement
+// return   -> only in tail position, anywhere else a compile error
 // errors   -> exceptions
-// setfield -> not supported yet
+// field changes replace the value in that cell
 extend IrExpr [
   on toCljExpr(ctx): CljContext scope: CljScope -> String =
     | this
@@ -17,241 +17,411 @@ extend IrExpr [
       ]
     | IrThisRef  => "this"
     | IrFieldGet => [
-        recv = receiver toCljExpr: ctx scope: scope
+        recv = receiver toCljSnapshotExpr: ctx :scope
         "(:" + (field cljSanitizeIdent) + " " + recv + ")"
       ]
     | IrTypeRefExpr => ref cljQualifiedTypeName: ctx
     | IrOpBin => [
-        l = left  toCljExpr: ctx scope: scope
-        r = right toCljExpr: ctx scope: scope
-        // replace + for Strings to str, its not possible to overload + for str natively
-        isStrPlus = (op == "+") && ((left typeRef typeId cljNormalizeTypeId) == "core_String")
-        isStrPlus
-          ifTrue:  ["(str " + l + " " + r + ")"]
-          ifFalse: ["(" + (op cljOperator) + " " + l + " " + r + ")"]
-      ]
-    | IrCall     => this callToCljExpr:  ctx scope: scope
-    | IrLambda   => this lambdaToCljExpr: ctx scope: scope
-    | IrBlockExpr => block toCljBlockExpr: ctx scope: scope
-    | IrMatchExpr => this matchToCljExpr: ctx scope: scope
-    | IrNewExpr   => [
-        argsStr = args isNotEmpty
-          ifTrue: [" " + (args joinWith: " " transform: [it toCljExpr: ctx scope: scope])]
-          ifFalse: [""]
-        constructorBind unpack: [bind ->
-          | bind
-          | IrConstructorBindEmit => [
-            bind backend == "clojure" ifTrue: [
-              ^ bind template bindApply0: (args map: [it toCljExpr: ctx scope: scope])
-            ]
+        l = left  toCljExpr: ctx :scope
+        r = right toCljExpr: ctx :scope
+        // TODO make a better\cheaper way to check for default times
+        isStr = (left cljExprTypeRef typeId cljNormalizeTypeId) == "core_String"
+        isStr
+          ifTrue: [
+            | true
+            | (op == "+") => "(str $l $r)"
+            | (op == "<") || (op == ">") || (op == "<=") || (op == ">=") => "($op (compare $l $r) 0)"
+            |=> "(" + (op cljOperator) + " $l $r)"
           ]
-        ]
-        constructorName = "->" + (typeId cljNormalizeTypeId cljSanitizeIdent)
-        owner = typeRef ownerPkg
-        canQualify = (ctx currentPackage != "") && (owner != "") &&
-          (owner != "core") && (owner != ctx currentPackage)
-        name = canQualify
-          ifTrue: [(owner cljGeneratedNamespace) + "/" + constructorName]
-          ifFalse: [constructorName]
-        "(" + name + argsStr + ")"
+          ifFalse: ["(" + (op cljOperator) + " $l $r)"]
       ]
-    | IrCollectionLiteral => this collectionToCljExpr: ctx scope: scope
+    | IrCall     => this callToCljExpr:  ctx :scope
+    | IrLambda   => this lambdaToCljExpr: ctx :scope
+    | IrBlockExpr => block toCljBlockExpr: ctx :scope
+    | IrMatchExpr => this matchToCljExpr: ctx :scope
+    | IrNewExpr   => [
+        argsLocal = this args
+        argsStr = argsLocal isNotEmpty
+          ifTrue: [" " + (argsLocal joinWith: " " transform: [it toCljExpr: ctx :scope])]
+          ifFalse: [""]
+        errorBranchMaybe = ctx errorBranchTypeId: this typeId
+        recordArgsStr = | errorBranchMaybe
+          | null => argsStr
+          |=> [argsStr == "" ifTrue: [" \"\""] ifFalse: [argsStr + " \"\""]]
+        constructorBindMaybe = this constructorBind
+        constructorOutput = | constructorBindMaybe
+          | null => ""
+          |=> [
+            constructorBindValue = constructorBindMaybe
+            | constructorBindValue
+            | IrConstructorBindEmit => [
+              constructorBindValue backend == "clojure" ifTrue: [
+                boundExpr = constructorBindValue template bindApply0: (argsLocal map: [it toCljExpr: ctx :scope])
+                (this typeRef) toCljCellExpr: boundExpr
+              ] ifFalse: [""]
+            ]
+            |=> ""
+          ]
+        constructorName = "->" + (this typeId cljNormalizeTypeId cljTypeIdent)
+        name = this typeRef cljQualifiedVarName: constructorName :ctx
+        recordExpr = "(" + name + recordArgsStr + ")"
+        recordOutput = (this typeRef isMut) ifTrue: ["(atom " + recordExpr + ")"] ifFalse: [recordExpr]
+        constructorOutput != "" ifTrue: [constructorOutput] ifFalse: [recordOutput]
+      ]
+    | IrCollectionLiteral => this collectionToCljExpr: ctx :scope
 
-  on isCljCallLike -> Bool =
-    | this
-    | IrCall | IrBlockExpr | IrMatchExpr => true
-    |=> false
+]
+
+IrTypeRef isCljCollectionType -> Bool =
+  (this kind == IrTypeRefKind.Builtin) &&
+    (((this typeId cljNormalizeTypeId) == "core_List") ||
+     ((this typeId cljNormalizeTypeId) == "core_Set") ||
+     ((this typeId cljNormalizeTypeId) == "core_Map"))
+
+// same collection kind on both sides of a call
+IrTypeRef cljSameCollectionTypeAs(other): IrTypeRef -> Bool =
+  (this isCljCollectionType) && (other isCljCollectionType) && (this typeId == other typeId)
+
+// same record kind on both sides of a call
+IrTypeRef cljSameRecordTypeAs(other): IrTypeRef -> Bool =
+  (this kind == IrTypeRefKind.Custom) && (other kind == IrTypeRefKind.Custom) && (this typeId == other typeId)
+
+IrExpr toCljCollectionCellExpr(ctx): CljContext scope: CljScope -> String = [
+  this toCljExpr: ctx :scope
+]
+
+IrTypeRef toCljCellExpr(expr): String -> String = [
+  this isMut ifTrue: ["(atom " + expr + ")"] ifFalse: [expr]
+]
+
+IrExpr toCljCollectionExpectedExpr(expected): IrTypeRef
+    ctx: CljContext scope: CljScope -> String = [
+  cell = this toCljCollectionCellExpr: ctx :scope
+  expected isMut ifTrue: [cell] ifFalse: ["(deref " + cell + ")"]
+]
+
+IrExpr toCljSnapshotExpr(ctx): CljContext scope: CljScope -> String = [
+  exprType = this cljExprTypeRef
+  (exprType isMut) && (exprType isCljCollectionType)
+    ifTrue: ["(deref " + (this toCljCollectionCellExpr: ctx :scope) + ")"]
+    ifFalse: [
+      raw = this toCljExpr: ctx :scope
+      isMutableRecord = (exprType isMut) && (exprType kind == IrTypeRefKind.Custom)
+      isMutableRecord ifTrue: ["(deref " + raw + ")"] ifFalse: [raw]
+    ]
+]
+
+// pass a plain value when the caller expects one
+// keep the cell when the caller can change the value
+IrExpr toCljExprForExpected(expected): IrTypeRef ctx: CljContext
+    scope: CljScope -> String = [
+  raw = this toCljExpr: ctx :scope
+  sourceType = this cljExprTypeRef
+  sourceIsMut = sourceType isMut
+  expectedIsMut = expected isMut
+  sameCollection = sourceType cljSameCollectionTypeAs: expected
+  sameRecord = sourceType cljSameRecordTypeAs: expected
+  keepCell = sourceIsMut && (sourceType isCljCollectionType)
+  needsCell = (sourceIsMut not) && expectedIsMut && (sameCollection || sameRecord)
+  needsPlainValue = sourceIsMut && (expectedIsMut not) && sameRecord
+  ^ keepCell ifTrue: [
+    this toCljCollectionExpectedExpr: expected :ctx :scope
+  ] ifFalse: [
+    needsCell ifTrue: ["(atom " + raw + ")"] ifFalse: [
+      needsPlainValue ifTrue: ["(deref " + raw + ")"] ifFalse: [raw]
+    ]
+  ]
 ]
 
 // bind emit expressions are inlined at the call site
 // declarations from <namespace>.bind.niva already store the namespace in irbind
-IrCall tryCljBindExpr(ctx): CljContext scope: CljScope -> String? = [
-  r = receiverType
-  | r
-  | null => [^ null]
-  |=> r typeId == "core_Bind"
-        ifFalse: [^ null]
+IrCall tryCljBindExpr(ctx): CljContext scope: CljScope -> String = [
+  r = this receiverType
+  receiverTypeId = | r
+    | null => ""
+    |=> [
+      receiverTypeValue = r
+      receiverTypeValue typeId
+    ]
+  msgNameLocal = this msgNameOrEmpty
+  // calls with no args are never bind emits so their args stay unread
+  isBindEmitCall = (receiverTypeId == "core_Bind") &&
+    (msgNameLocal == "emit") && (this args isNotEmpty)
+  isBindEmitCall ifTrue: [
+    templateExpr = this args first
+    templateMaybe = templateExpr irStringLiteralValue
+    | templateMaybe
+      | null => templateExpr toCljExpr: ctx :scope
+      |=> templateMaybe
+  ] ifFalse: [""]
+]
 
-  msgNameLocalMaybe = msgName
-  | msgNameLocalMaybe
-  | null => [^ null]
-  |=> [
-    msgNameLocal = msgNameLocalMaybe
-    ^ | msgNameLocal
-    | "emit" => [
-        templateExpr = args first
-        templateExpr irStringLiteralValue unpackOrValue: (templateExpr toCljExpr: ctx scope: scope)
-      ]
-    |=> null
+IrCall cljArgValues(ctx): CljContext scope: CljScope -> List(String) = [
+  values::mut List(String) = {}!
+  this args forEachIndexed: [i, arg ->
+    value = i < (this paramTypes count)
+      ifTrue: [arg toCljExprForExpected: ((this paramTypes) at: i) :ctx :scope]
+      ifFalse: [arg toCljExpr: ctx :scope]
+    values add: value
+    ()
   ]
+  ^ values toList
 ]
 
 IrCall callToCljExpr(ctx): CljContext scope: CljScope -> String = [
-  isTry = msgName unpack: [it == "try"] or: false
-  isTry ifTrue: [
-    input = args first
-    inputStr = input toCljExpr: ctx scope: scope
-    input typeRef nullable ifTrue: [
-      ^ "(let [__tryValue " + inputStr + "] (if (nil? __tryValue) (throw (ex-info \"try on null\" {})) __tryValue))"
+  tryOutput = this cljTryOutput: ctx :scope
+  tryOutput != "" ifTrue: [tryOutput] ifFalse: [
+      bindOutput = this cljAttachedBindOutput: ctx :scope
+      bindOutput != "" ifTrue: [bindOutput] ifFalse: [
+          inlineOutput = this tryCljBindExpr: ctx :scope
+          inlineOutput != "" ifTrue: [inlineOutput] ifFalse: [
+              specialOutput = this cljSpecialCallOutput: ctx :scope
+              specialOutput != "" ifTrue: [specialOutput] ifFalse: [
+                this cljOrdinaryCallOutput: ctx :scope
+              ]
+            ]
+        ]
     ]
-    ^ inputStr
-  ]
+]
 
-  // new-style bind attached during IR generation
-  bind unpack: [bp ->
-    | bp
-    | IrBindByName => [
-        argsStr = args joinWith: " " transform: [it toCljExpr: ctx scope: scope]
-        namespace = bp goPkg cljBindNamespace
-        namespace != "" ifTrue: [ctx addImport: namespace]
-        argsPart = argsStr == "" ifTrue: [""] ifFalse: [" " + argsStr]
-        ^ "(" + namespace + "/" + (bp goName cljSanitizeIdent) + argsPart + ")"
-      ]
-    | IrBindEmit => [
-        emitArgVals = args map: [it toCljExpr: ctx scope: scope]
-        ^ bp template bindApply0: emitArgVals
-      ]
-  ]
+IrCall cljTryOutput(ctx): CljContext scope: CljScope -> String = [
+  msgNameLocal = this msgNameOrEmpty
+  (msgNameLocal == "try") || (msgNameLocal == "orPANIC") ifTrue: [
+    input = this args first
+    inputStr = input toCljExpr: ctx :scope
+    (input cljExprTypeRef nullable)
+      ifTrue: ["(let [__tryValue " + inputStr + "] (if (nil? __tryValue) (throw (ex-info \"try on null\" {})) __tryValue))"]
+      ifFalse: [inputStr]
+  ] ifFalse: [""]
+]
 
-  // Ordinary `Bind emit:` expressions are inlined at the call site.
-  bindExpr = this tryCljBindExpr: ctx scope: scope
-  bindExpr != null ifTrue: [^ bindExpr unpackOrPANIC]
-
-  argsStr = args joinWith: " " transform: [it toCljExpr: ctx scope: scope]
-  argsPart = argsStr == "" ifTrue: [""] ifFalse: [" " + argsStr]
-
-  funcIdLocal = funcId
-  receiverTypeId = receiverType unpack: [it typeId] or: ""
-  compilerCliArgsCall = (msgName unpack: [it == "cliArgs"] or: false) &&
-    ((receiverTypeId contains: "Compiler") ||
-      (funcIdLocal unpack: [it contains: "Compiler"] or: false))
-  compilerCliArgsCall ifTrue: [
-    ^ "(or (some-> (System/getProperty \"niva.cli.args\") read-string vec) [])"
-  ]
-  jvmHostCall = (funcIdLocal unpack: [it contains: "JvmReloadHost"] or: false)
-  jvmHostCall ifTrue: [
-    msgNameLocal = msgName unpackOrPANIC
-    | msgNameLocal
-    | "start" => [
-        ^ "((requiring-resolve 'niva.hot-reload.host/start!)" + argsPart + ")"
-      ]
-    | "reloadChanged" => [
-        ^ "((requiring-resolve 'niva.hot-reload.host/reload-changed!))"
-      ]
-    |=> []
-  ]
-  ^ | funcIdLocal
-    | null => [
-        calleeLocal = callee
-        | calleeLocal
-        | null => [TO DO: "IrCall without funcId must have callee"]
-        |=> [
-            calleeExpr = calleeLocal toCljExpr: ctx scope: scope
-            "(" + calleeExpr + argsPart + ")"
-          ]
-      ]
+IrCall cljAttachedBindOutput(ctx): CljContext scope: CljScope -> String = [
+  bindMaybe = this bind
+  | bindMaybe
+    | null => ""
     |=> [
-        declPkgLocal = declPkg unpackOrPANIC
-        declPkgLocal == "core"
-          ifTrue: [
-            ctx addImport: "niva.core"
-            msgNameLocal = msgName unpackOrPANIC
-            recvTypeLocal = receiverType unpackOrPANIC
-            coreFn = recvTypeLocal coreFuncNameFromCljCall: msgNameLocal
-            "(niva.core/" + coreFn + argsPart + ")"
+      bindValue = bindMaybe
+      | bindValue
+      | IrBindByName => [
+          hasExplicitArgs = ((.args count) > 1) && (bindValue isStatic not)
+          bindArgs = hasExplicitArgs ifTrue: [.args drop: 1] ifFalse: [.args]
+          firstParam = hasExplicitArgs ifTrue: [1] ifFalse: [0]
+          values::mut List(String) = {}!
+          bindArgs forEachIndexed: [i, arg ->
+            paramType = (.paramTypes) at: (i + firstParam)
+            values add: (arg toCljExprForExpected: paramType :ctx :scope)
           ]
-          ifFalse: [
-            fn = funcIdLocal cljFuncIdToName
-            isCrossPackage = (ctx currentPackage != "") &&
-              (declPkgLocal != ctx currentPackage)
-            callName = isCrossPackage
-              ifTrue: [(declPkgLocal cljGeneratedNamespace) + "/" + fn]
-              ifFalse: [fn]
-            "(" + callName + argsPart + ")"
-          ]
+          argsStr = values toList joinWith: " "
+          namespace = bindValue pkg cljNamespace
+          namespace != "" ifTrue: [ctx addImport: namespace]
+          argsPart = argsStr == "" ifTrue: [""] ifFalse: [" " + argsStr]
+          output = "(" + namespace + "/" + (bindValue name cljSanitizeIdent) + argsPart + ")"
+          (.typeRef errors isNotEmpty)
+            ifTrue: [.cljWrapBindError: output :ctx] ifFalse: [output]
+        ]
+      | IrBindEmit => [
+          bindValue imports forEach: [ctx addImport: (it cljNamespace)]
+          emitArgVals = this cljArgValues: ctx :scope
+          output = bindValue template bindApply0: emitArgVals
+          (this typeRef errors isNotEmpty)
+            ifTrue: [this cljWrapBindError: output :ctx] ifFalse: [output]
+        ]
+      |=> ""
+    ]
+]
+
+IrCall cljWrapBindError(output): String ctx: CljContext -> String = [
+  errorRef = typeRef errors first
+  ctorMaybe = ctx errorBranchMapConstructor: errorRef
+  // keep the original Throwable: as ex-info :cause (preserving its stack trace) and under
+  // :nivaHostError in ex-data, while :value stays the typed branch for Niva matching
+  valuePart = | ctorMaybe
+    | null => "{:nivaHostError __cljBindError}"
+    |=> "{:value (" + ctorMaybe + " {:nivaMessage (str __cljBindError)}) :nivaHostError __cljBindError}"
+  "(try " + output + "\n  (catch Throwable __cljBindError (throw (ex-info (str __cljBindError) " + valuePart + " __cljBindError))))"
+]
+
+IrCall cljSpecialCallOutput(ctx): CljContext scope: CljScope -> String = [
+  funcIdMaybe = this funcId
+  receiverTypeMaybe = this receiverType
+  receiverTypeId = | receiverTypeMaybe
+    | null => ""
+    |=> [
+      receiverTypeValue = receiverTypeMaybe
+      receiverTypeValue typeId
+    ]
+  msgNameLocal = this msgNameOrEmpty
+  funcIdLocal = funcIdMaybe orElse: ""
+  receiverIsCompiler = receiverTypeId contains: "Compiler"
+  functionIsCompiler = funcIdLocal contains: "Compiler"
+  compilerCliArgsCall = (msgNameLocal == "cliArgs") && (receiverIsCompiler || functionIsCompiler)
+  jvmHostCall = funcIdLocal contains: "JvmReloadHost"
+  argsStr = (this cljArgValues: ctx :scope) joinWith: " "
+  argsPart = argsStr == "" ifTrue: [""] ifFalse: [" " + argsStr]
+  compilerCliArgsCall ifTrue: [
+    "(or (some-> (System/getProperty \"niva.cli.args\") read-string vec) [])"
+  ] ifFalse: [
+    jvmHostCall ifTrue: [
+      | msgNameLocal
+      | "start" => "((requiring-resolve 'niva.hot-reload.host/start!)" + argsPart + ")"
+      |=> ""
+    ] ifFalse: [""]
+  ]
+]
+
+IrCall cljOrdinaryCallOutput(ctx): CljContext scope: CljScope -> String = [
+  argsStr = (this cljArgValues: ctx :scope) joinWith: " "
+  argsPart = argsStr == "" ifTrue: [""] ifFalse: [" " + argsStr]
+  funcIdMaybe = this funcId
+  | funcIdMaybe
+  | null => [
+      calleeMaybe = this callee
+      | calleeMaybe
+      | null => ""
+      |=> [
+        calleeValue = calleeMaybe
+        calleeExpr = calleeValue toCljExpr: ctx :scope
+        "(" + calleeExpr + argsPart + ")"
       ]
+    ]
+  |=> [
+      funcIdValue = funcIdMaybe
+      declPkgMaybe = this declPkg
+      declPkgLocal = declPkgMaybe orElse: ""
+      declPkgLocal == "core" ifTrue: [
+        ctx addImport: "niva.core"
+        msgNameLocal = this msgNameOrEmpty
+        receiverMaybe = this receiverType
+        mutReceiver = (this paramTypes) isNotEmpty && ((this paramTypes) first isMut)
+        coreFn = | receiverMaybe
+          | null => ""
+          |=> [
+            receiverValue = receiverMaybe
+            receiverValue coreFuncNameFromCljCall: msgNameLocal forMut: mutReceiver
+          ]
+        "(niva.core/" + coreFn + argsPart + ")"
+      ] ifFalse: [
+        fn = funcIdValue cljFuncIdToName
+        isCrossPackage = (ctx currentPackage != "") &&
+          (declPkgLocal != ctx currentPackage)
+        callName = isCrossPackage
+          ifTrue: [(declPkgLocal cljGeneratedNamespace) + "/" + fn]
+          ifFalse: [fn]
+        "(" + callName + argsPart + ")"
+      ]
+    ]
 ]
 
 // ---------------------------------------------------------------------------
 // IrLambda
 // ---------------------------------------------------------------------------
 
+IrArg toCljFunctionArg(allowPrimitive): Bool ctx: CljContext -> String = [
+  primitiveHint = allowPrimitive ifTrue: [typeRef cljPrimitiveFunctionHint] ifFalse: [""]
+  classHint = primitiveHint == "" ifTrue: [typeRef cljClassHint: ctx] ifFalse: [""]
+  hint = primitiveHint != "" ifTrue: [primitiveHint] ifFalse: [classHint]
+  prefix = hint == "" ifTrue: [""] ifFalse: ["^" + hint + " "]
+  ^ prefix + (name cljSanitizeIdent)
+]
+
 IrExpr lambdaToCljExpr(ctx): CljContext scope: CljScope -> String = [
   | this | IrLambda => [
-    argsStr = args joinWith: " " transform: [it name cljSanitizeIdent]
+    // Lambda primitive signatures are intentionally deferred: callbacks are
+    // commonly invoked through IFn and class hints are sufficient for the
+    // Java interop cases this emitter currently produces.
+    argsStr = (this args) joinWith: " " transform: [it toCljFunctionArg: false :ctx]
 
     innerScope = scope copy
     // lambda arg mutability is not tracked in IrArg, treat all as immutable locals
 
-    bodyStr = body toCljBlockBody: ctx scope: innerScope
+    bodyStr = this body toCljBlockBody: ctx scope: innerScope
 
     ^ "(fn [" + argsStr + "] " + bodyStr + ")"
-  ] |=> [TO DO: "lambdaToCljExpr called on non-lambda"]
+  ] |=> ""
 ]
 
 // ---------------------------------------------------------------------------
 // IrCollectionLiteral
 // ---------------------------------------------------------------------------
 
-IrCollectionLiteral collectionToCljExpr(ctx): CljContext scope: CljScope -> String =
-  | this kind
-  | IrCollectionKind.List => "[" + (items joinWith: " " transform: [it toCljExpr: ctx scope: scope]) + "]"
-  | IrCollectionKind.Set  => "#{" + (items joinWith: " " transform: [it toCljExpr: ctx scope: scope]) + "}"
-  | IrCollectionKind.Map  => [
-      items count % 2 != 0 ifTrue: [TO DO: "Map should contain even number of elements"]
-      pairs = items asSequence chunked: 2, toList, joinWith: " " transform: [chunk ->
-        key = chunk at: 0
-        value = chunk at: 1
-        (key toCljExpr: ctx scope: scope) + " " + (value toCljExpr: ctx scope: scope)
-      ]
-      "{" + pairs + "}"
-    ]
+IrCollectionLiteral collectionToCljExpr(ctx): CljContext scope: CljScope -> String = [
+  itemsLocal = this items
+  kindLocal = this kind
+  listExpr = "[" + (itemsLocal joinWith: " " transform: [it toCljExpr: ctx :scope]) + "]"
+  setExpr = "#{" + (itemsLocal joinWith: " " transform: [it toCljExpr: ctx :scope]) + "}"
+  mapExpr = "{" + (itemsLocal joinWith: " " transform: [it toCljExpr: ctx :scope]) + "}"
+  value = | kindLocal
+    | IrCollectionKind.List => listExpr
+    | IrCollectionKind.Set => setExpr
+    |=> mapExpr
+  isMutable = this typeRef isMut
+  ^ isMutable ifTrue: ["(atom " + value + ")"] ifFalse: [value]
+]
 
-// Wrap `this` body expression in `(let [<bindings>] <this>)`. Single binding
-// with a single-line body stays compact; otherwise names are padded to a
-// shared column width, split across lines, and the body is placed on its own
-// line (with its own internal newlines re-indented).
+// wrap the body in a let with the given bindings
+// keep simple cases short and format longer ones across lines
 String cljWrapInLet(bindings): List(CljBinding) -> String = [
   isSingle = bindings count == 1
   bodyMultiline = this contains: "\n"
+  isShort = isSingle && bodyMultiline not
 
-  (isSingle && bodyMultiline not) ifTrue: [
-    b = bindings first
-    ^ "(let [" + b name + " " + b value + "] " + this + ")"
-  ]
-
-  bStr = isSingle
-    ifTrue: [
+  ^ isShort ifTrue: [
       b = bindings first
-      b name + " " + b value
+      "(let [" + b name + " " + b value + "] " + this + ")"
+    ] ifFalse: [
+      bStr = isSingle
+        ifTrue: [
+          b = bindings first
+          b name + " " + b value
+        ]
+        ifFalse: [
+          mut maxLen = 0
+          bindings forEach: [it ->
+            w = it name count
+            w > maxLen ifTrue: [maxLen <- w]
+          ]
+          bindings joinWith: "\n      " transform: [it ->
+            (it name cljPadTo: maxLen) + " " + it value
+          ]
+        ]
+      indented = this replace: "\n" with: "\n  "
+      "(let [" + bStr + "]\n  " + indented + ")"
     ]
-    ifFalse: [
-      mut maxLen = 0
-      bindings forEach: [it ->
-        w = it name count
-        w > maxLen ifTrue: [maxLen <- w]
-      ]
-      bindings joinWith: "\n      " transform: [it ->
-        (it name cljPadTo: maxLen) + " " + it value
-      ]
+]
+
+// all types a case matches on, the first one and every pattern after it
+IrMatchCase cljCaseTypeStrs(ctx): CljContext scope: CljScope -> List(String) = [
+  assertedTypeMaybe = this assertedTypeRef
+  firstTypeStr = | assertedTypeMaybe
+    | null => condition toCljExpr: ctx :scope
+    |=> assertedTypeMaybe cljQualifiedTypeName: ctx
+  typeStrs::mut List(String) = {firstTypeStr}!
+  additionalConditions forEach: [alt ->
+    | alt
+    | IrTypeRefExpr => [
+      typeStrs add: (alt ref cljQualifiedTypeName: ctx)
+      ()
     ]
-  indented = this replace: "\n" with: "\n  "
-  ^ "(let [" + bStr + "]\n  " + indented + ")"
+    |=> []
+  ]
+  ^ typeStrs toList
 ]
 
 IrMatchExpr matchToCljExpr(ctx): CljContext scope: CljScope -> String = [
-  subjectExpr = subject toCljExpr: ctx scope: scope
+  subjectExpr = this subject toCljExpr: ctx :scope
   subjectName = "__cljSubject"
   innerScope = scope copy
 
-  elseBranchLocal = elseBranch
+  elseBranchLocal = this elseBranch
+  casesLocal = this cases
+  kindLocal = this kind
 
-  | kind
-  | IrMatchKind.ByError => [
+  ^ | kindLocal
+    | IrMatchKind.ByError => [
       // Errors are exceptions carrying the error record under `:value` (see
       // IrThrow / niva.core/Error__throw). We dispatch on the record's concrete
       // type; anything unhandled is re-thrown so it keeps propagating.
-      aliasName = (typeAlias unpackOrValue: "it") cljSanitizeIdent
+      aliasName = this matchAliasOrIt cljSanitizeIdent
       errName = "__cljErr"
 
       // Shared dispatch: (condp instance? alias  Type body  ...  <default>).
@@ -262,15 +432,17 @@ IrMatchExpr matchToCljExpr(ctx): CljContext scope: CljScope -> String = [
         condpSb = StringBuilder new
         condpSb append: "(condp instance? "
         condpSb append: aliasName
-        cases forEach: [c ->
-          typeStr = c assertedTypeRef
-            unpack: [ref ->
+        casesLocal forEach: [c ->
+          assertedTypeMaybe = c assertedTypeRef
+          typeStr = | assertedTypeMaybe
+            | null => c condition toCljExpr: ctx scope: innerScope
+            |=> [
               // Object for record errors(niva errors)
-              (ref typeId cljNormalizeTypeId) == "core_Error"
+              assertedTypeValue = assertedTypeMaybe
+              (assertedTypeValue typeId cljNormalizeTypeId) == "core_Error"
                 ifTrue:  ["Object"]
-                ifFalse: [ref cljQualifiedTypeName: ctx]
+                ifFalse: [assertedTypeValue cljQualifiedTypeName: ctx]
             ]
-            or: (c condition toCljExpr: ctx scope: innerScope)
           caseScope = innerScope copy
           caseScope mutLocals remove: aliasName
           bodyStr = c body toCljBlockBody: ctx scope: caseScope
@@ -278,6 +450,7 @@ IrMatchExpr matchToCljExpr(ctx): CljContext scope: CljScope -> String = [
           condpSb append: typeStr
           condpSb append: " "
           condpSb append: (bodyStr replace: "\n" with: "\n  ")
+          ()
         ]
         condpSb append: "\n  "
         condpSb append: defaultStr
@@ -285,10 +458,10 @@ IrMatchExpr matchToCljExpr(ctx): CljContext scope: CljScope -> String = [
         condpSb toString
       ]
 
-      ^ | elseBranchLocal
+      | elseBranchLocal
         | null => [
             // No else branch: a plain, idiomatic try/catch/condp — no wrapping.
-            condpStr = buildCondp do: ("(throw " + errName + ")")
+            condpStr = buildCondp defaultStr: ("(throw " + errName + ")")
             sb = StringBuilder new
             sb append: "(try "
             sb append: subjectExpr
@@ -307,7 +480,7 @@ IrMatchExpr matchToCljExpr(ctx): CljContext scope: CljScope -> String = [
             // Else branch present: niva.core/handling hides the success-vs-handled
             // plumbing, so the generated code stays a readable macro call.
             ctx addImport: "niva.core"
-            condpStr = buildCondp do: ":niva.core/miss"
+            condpStr = buildCondp defaultStr: ":niva.core/miss"
             elseBlock = elseBranchLocal
             elseScope = innerScope copy
             elseScope mutLocals remove: aliasName
@@ -326,23 +499,25 @@ IrMatchExpr matchToCljExpr(ctx): CljContext scope: CljScope -> String = [
             sb toString
           ]
     ]
-  | IrMatchKind.ByType  => [
+    | IrMatchKind.ByType => [
       // condp instance? subject Foo (let [alias subject] body) ...
       sb = StringBuilder new
       sb append: "(condp instance? "
       sb append: subjectName
-      cases forEach: [c ->
-        typeStr = c assertedTypeRef unpack: [it cljQualifiedTypeName: ctx]
-                                    or: (c condition toCljExpr: ctx scope: innerScope)
-        aliasName = typeAlias unpackOrValue: "it"
+      casesLocal forEach: [c ->
+        aliasName = this matchAliasOrIt
         caseScope = innerScope copy
         caseScope mutLocals remove: aliasName
         bodyStr = c body toCljBlockBodyWithBind: ctx scope: caseScope
                     bindName: aliasName bindValue: subjectName
-        sb append: "\n  "
-        sb append: typeStr
-        sb append: " "
-        sb append: (bodyStr replace: "\n" with: "\n  ")
+        // every pattern of the branch gets its own clause over the same body
+        (c cljCaseTypeStrs: ctx scope: innerScope) forEach: [typeStr ->
+          sb append: "\n  "
+          sb append: typeStr
+          sb append: " "
+          sb append: (bodyStr replace: "\n" with: "\n  ")
+          ()
+        ]
       ]
       | elseBranchLocal
       | null => [ sb append: "\n  (throw (ex-info \"no matching type\" {})))" ]
@@ -354,38 +529,35 @@ IrMatchExpr matchToCljExpr(ctx): CljContext scope: CljScope -> String = [
           sb append: (elseStr replace: "\n" with: "\n  ")
           sb append: ")"
         ]
-      ^ (sb toString) cljWrapInLet: {(CljBinding name: subjectName value: subjectExpr)}
+      (sb toString) cljWrapInLet: {(CljBinding name: subjectName value: subjectExpr)}
     ]
-  |=> [
+    |=> [
       // ByValue or ByBool -> cond chain
       sb = StringBuilder new
       sb append: "(cond"
-      cases forEach: [c ->
-        cond = c condition toCljExpr: ctx scope: innerScope
-        guardStr = c additionalConditions isNotEmpty
-          ifTrue: [" (and " + (c additionalConditions joinWith: " " transform: [it toCljExpr: ctx scope: innerScope]) + ")"]
-          ifFalse: [""]
-        fullCond = guardStr == ""
-          ifTrue: ["(= " + subjectName + " " + cond + ")"]
-          ifFalse: ["(and (= " + subjectName + " " + cond + ")" + guardStr + ")"]
+      casesLocal forEach: [c ->
+        mut fullCond::String = "(= " + subjectName + " " + (c condition toCljExpr: ctx scope: innerScope) + ")"
+        // patterns of one branch are alternatives so they are joined by or
+        c additionalConditions forEach: [alt ->
+          fullCond <- "(or " + fullCond + " (= " + subjectName + " " + (alt toCljExpr: ctx scope: innerScope) + "))"
+        ]
         caseScope = innerScope copy
         bodyStr = c body toCljBlockBody: ctx scope: caseScope
         sb append: "\n  "
         sb append: fullCond
         sb append: " "
         sb append: (bodyStr replace: "\n" with: "\n  ")
+        ()
       ]
-      | elseBranchLocal
-      | null => []
-      |=> [
-          elseBlock = elseBranchLocal
+      elseBranchLocal ifNotNull: [elseBranchLocalValue ->
+          elseBlock = elseBranchLocalValue
           elseStr = elseBlock toCljBlockBody: ctx scope: (innerScope copy)
           sb append: "\n  :else "
           sb append: (elseStr replace: "\n" with: "\n  ")
           ()
         ]
       sb append: ")"
-      ^ (sb toString) cljWrapInLet: {(CljBinding name: subjectName value: subjectExpr)}
+      (sb toString) cljWrapInLet: {(CljBinding name: subjectName value: subjectExpr)}
     ]
 ]
 
@@ -398,41 +570,44 @@ extend IrBlock [
   // statements collected into the bindings vector. Non-binding statements use
   // `_` as their symbol.
   on toCljBlockBody(ctx): CljContext scope: CljScope -> String =
-    .toCljBlockBodyWithBind: ctx scope: scope bindName: "" bindValue: ""
+    this toCljBlockBodyWithBind: ctx :scope bindName: "" bindValue: ""
 
   // Same as `toCljBlockBody` but injects an extra binding at the top. Used by
   // match cases to alias the subject inside a type-cast branch.
   on toCljBlockBodyWithBind(ctx): CljContext scope: CljScope
                              bindName: String bindValue: String -> String = [
-    // If the last statement is an IrReturn, treat its expression as the body's
-    // result. IrReturn anywhere else is not allowed on this backend.
-    lastIdx = stmts count - 1
-    mut trailingReturnExpr::IrExpr? = null
-    stmtsToEmit::mut List(IrStmt) = {}!
-    stmts forEachIndexed: [i, st ->
-      | st
-      | IrReturn => [
-          i == lastIdx
-            ifTrue:  [trailingReturnExpr <- st expr]
-            ifFalse: [TO DO: "Clojure does not support ^"]
-        ]
-      |=> [ stmtsToEmit add: st
-            ()]
+    // Clojure has no return, so a `^` has to be in tail position.
+    // The first statement that can return splits the block: a `^` ends it.
+    // A `^` anywhere else is reported rather than dropped.
+    mut splitIdx = -1
+    this stmts forEachIndexed: [i, st ->
+      returns = st cljReturnTokens
+      ((splitIdx == -1) && returns isNotEmpty) ifTrue: [
+        st cljCanSplitBlock
+          ifTrue: [splitIdx <- i]
+          ifFalse: [ctx addUnsupportedReturn: returns first]
+      ]
+    ]
+    splitIdx != -1 ifTrue: [
+      ^ (this cljSplitAt: splitIdx) toCljBlockBodyWithBind: ctx :scope :bindName :bindValue
     ]
 
-    injectedBinding = bindName != ""
-      ifTrue: [{(CljBinding name: (bindName cljSanitizeIdent) value: bindValue)}]
-      ifFalse: [{CljBinding}]
-    bindings = injectedBinding + (stmtsToEmit map: [it toCljStmtBinding: ctx scope: scope])
+    injectedBinding::mut List(CljBinding) = {}
+    bindName != "" ifTrue: [
+      binding = CljBinding name: (bindName cljSanitizeIdent) value: bindValue
+      injectedBinding add: binding
+      ()
+    ]
+    bindings = injectedBinding + (this stmts map: [it toCljStmtBinding: ctx :scope])
 
-    // trailing IrReturn or block result
-    resultExpr::IrExpr? = | trailingReturnExpr
-      | null => result
-      |=> trailingReturnExpr
+    resultExpr = this result
+    | resultExpr
+    | null => []
+    |=> resultExpr cljCheckTailReturns: ctx
 
     resultStr = | resultExpr
-                | null => [resultType isCljUnitType ifTrue: [":unit"] ifFalse: ["nil"]]
-                |=> resultExpr toCljExpr: ctx scope: scope
+                | null => [this resultType isCljUnitType ifTrue: [":unit"] ifFalse: ["nil"]]
+                |=> resultExpr toCljExprForExpected: (this resultType) :ctx :scope
 
     ^ bindings isNotEmpty
       ifTrue: [resultStr cljWrapInLet: bindings]
@@ -440,7 +615,127 @@ extend IrBlock [
   ]
 
   on toCljBlockExpr(ctx): CljContext scope: CljScope -> String =
-    .toCljBlockBody: ctx scope: scope
+    this toCljBlockBody: ctx :scope
+]
+
+// ---------------------------------------------------------------------------
+// early returns
+// ---------------------------------------------------------------------------
+
+// tokens of the `^` inside, without entering a lambda: that's its own fn
+// a loop's lambdas are inlined, so those are entered
+extend IrExpr [
+  on cljCollectReturns(into): mut List(Token) -> Unit = [
+    | this
+    | IrLiteralExpr | IrVarRef | IrThisRef | IrTypeRefExpr | IrLambda => []
+    | IrFieldGet => receiver cljCollectReturns: into
+    | IrCall => [
+        calleeMaybe = callee
+        | calleeMaybe
+        | null => []
+        |=> calleeMaybe cljCollectReturns: into
+        // an inline call that wasn't lowered still gets its block as a fn
+        args forEach: [arg ->
+          isInline
+            ifTrue: [arg cljCollectLoopReturns: into]
+            ifFalse: [arg cljCollectReturns: into]
+        ]
+      ]
+    | IrBlockExpr => block cljCollectReturns: into
+    | IrMatchExpr => [
+        subject cljCollectReturns: into
+        cases forEach: [it body cljCollectReturns: into]
+        elseBranch ifNotNull: [elseBranchValue -> elseBranchValue cljCollectReturns: into]
+      ]
+    | IrNewExpr => args forEach: [it cljCollectReturns: into]
+    | IrCollectionLiteral => items forEach: [it cljCollectReturns: into]
+    | IrOpBin => [
+        left cljCollectReturns: into
+        right cljCollectReturns: into
+      ]
+  ]
+
+  on cljCollectLoopReturns(into): mut List(Token) -> Unit =
+    | this
+    | IrLambda => body cljCollectReturns: into
+    |=> this cljCollectReturns: into
+
+  on cljReturnTokens -> List(Token) = [
+    tokens::mut List(Token) = {}!
+    this cljCollectReturns: tokens
+    ^ tokens toList
+  ]
+
+  // in tail position a `^` can end a branch of a match or a block, which are
+  // checked when they're emitted; anywhere else it can't be emitted
+  on cljCheckTailReturns(ctx): CljContext -> Unit = [
+    tokens::mut List(Token) = {}!
+    | this
+    | IrMatchExpr => subject cljCollectReturns: tokens
+    | IrBlockExpr => []
+    |=> this cljCollectReturns: tokens
+    tokens isNotEmpty ifTrue: [ctx addUnsupportedReturn: tokens first]
+  ]
+]
+
+extend IrStmt [
+  on cljCollectReturns(into): mut List(Token) -> Unit = [
+    | this
+    | IrReturn => [
+        into add: token
+        exprMaybe = expr
+        | exprMaybe
+        | null => []
+        |=> exprMaybe cljCollectReturns: into
+      ]
+    | IrLet => [
+        valueMaybe = value
+        | valueMaybe
+        | null => []
+        |=> valueMaybe cljCollectReturns: into
+      ]
+    | IrSetLocal => value cljCollectReturns: into
+    | IrSetField => [
+        receiver cljCollectReturns: into
+        value cljCollectReturns: into
+      ]
+    | IrDestructure => value cljCollectReturns: into
+    | IrExprStmt => expr cljCollectReturns: into
+    | IrWhile => [
+        cond cljCollectLoopReturns: into
+        body cljCollectLoopReturns: into
+      ]
+    | IrThrow => errExpr cljCollectReturns: into
+  ]
+
+  on cljReturnTokens -> List(Token) = [
+    tokens::mut List(Token) = {}!
+    this cljCollectReturns: tokens
+    ^ tokens toList
+  ]
+
+  on cljCanSplitBlock -> Bool =
+    | this
+    | IrReturn => true
+    |=> false
+]
+
+extend IrBlock [
+  on cljCollectReturns(into): mut List(Token) -> Unit = [
+    stmts forEach: [it cljCollectReturns: into]
+    resultMaybe = result
+    | resultMaybe
+    | null => []
+    |=> resultMaybe cljCollectReturns: into
+  ]
+
+  // the block up to the statement at `idx`, which can split it
+  on cljSplitAt(idx): Int -> IrBlock = [
+    split = stmts at: idx
+    ^ | split
+      | IrReturn => IrBlock stmts: (stmts dropLast: stmts count - idx) result: split expr :resultType
+      |=> this
+  ]
 ]
 
 // ---------------------------------------------------------------------------
@@ -453,26 +748,49 @@ IrStmt toCljStmtBinding(ctx): CljContext scope: CljScope -> CljBinding = [
         goName = name cljSanitizeIdent
         isPersistent = ctx isStateName: name
         isPersistent ifTrue: [
-          raw = value unpack: [it toCljExpr: ctx scope: scope] or: "nil"
+          persistentValueMaybe = value
+          raw = | persistentValueMaybe
+            | null => "nil"
+            |=> persistentValueMaybe toCljExprForExpected: typeRef :ctx :scope
           init = "(if (identical? @" + goName + " __niva_state_uninitialized) (reset! " +
             goName + " " + raw + ") nil)"
-          ^ CljBinding name: "_" value: init
+          CljBinding name: "_" value: init
+        ] ifFalse: [
+          scope mutLocals remove: name
+          isMut ifTrue: [scope mutLocals add: name]
+          valueMaybe = value
+          raw = | valueMaybe
+            | null => "nil"
+            |=> valueMaybe toCljExprForExpected: typeRef :ctx :scope
+          valStr = isMut ifTrue: ["(atom " + raw + ")"] ifFalse: [raw]
+          CljBinding name: goName value: valStr
         ]
-        scope mutLocals remove: name
-        isMut ifTrue: [scope mutLocals add: name]
-        raw = value unpack: [it toCljExpr: ctx scope: scope] or: "nil"
-        valStr = isMut ifTrue: ["(atom " + raw + ")"] ifFalse: [raw]
-        CljBinding name: goName value: valStr
       ]
     | IrSetLocal => [
         goName = name cljSanitizeIdent
-        (scope isMut: name) ifFalse: [TO DO: "Clojure backend: assignment to non-mut var: " + name]
-        valStr = value toCljExpr: ctx scope: scope
-        CljBinding name: "_" value: ("(reset! " + goName + " " + valStr + ")")
+        replState = ctx repl && (ctx isStateName: name) && ((scope isMut: name) not)
+        ((scope isMut: name) || replState)
+          ifFalse: [TO DO: "Clojure backend: assignment to non-mut var: " + name]
+        valStr = value toCljExpr: ctx :scope
+        expression = replState
+          ifTrue: ["(def " + goName + " " + valStr + ")"]
+          ifFalse: ["(reset! " + goName + " " + valStr + ")"]
+        CljBinding name: "_" value: expression
       ]
-    | IrSetField => [TO DO: "Clojure backend: field mutation is not supported (records are immutable)"]
+    | IrSetField => [
+        receiverType = receiver cljExprTypeRef
+        canMutateRecord = receiverType isMut && (receiverType kind == IrTypeRefKind.Custom)
+        canMutateRecord ifFalse: [
+          TO DO: "Clojure backend: field assignment requires a mutable record receiver"
+          ()
+        ]
+        receiverStr = receiver toCljExpr: ctx :scope
+        valueStr = value toCljExpr: ctx :scope
+        CljBinding name: "_"
+          value: ("(swap! " + receiverStr + " assoc :" + (field cljSanitizeIdent) + " " + valueStr + ")")
+      ]
     | IrDestructure => [
-        valStr = value toCljExpr: ctx scope: scope
+        valStr = value toCljSnapshotExpr: ctx :scope
         // build {a :field b :field2 ...} destructure map
         parts = bindings joinWith: " " transform: [b ->
           scope mutLocals remove: b name
@@ -484,129 +802,172 @@ IrStmt toCljStmtBinding(ctx): CljContext scope: CljScope -> CljBinding = [
         // Error propagation is automatic here: a call with propagatingErrVar just
         // throws on failure, and the exception unwinds the stack until a ByError
         // match (try/catch) handles it — so no special emission is needed.
-        CljBinding name: "_" value: (expr toCljExpr: ctx scope: scope)
+        CljBinding name: "_" value: (expr toCljExpr: ctx :scope)
       ]
-    | IrReturn => [TO DO: "Clojure does not support ^"]
+    | IrReturn => CljBinding name: "_" value: ""
     | IrWhile => [
+        // the plain condition is already one form so extra parens would call it
         condStr = cond isIrLambda
-          ifTrue:  [cond cljUnwrapLambdaBody: ctx scope: scope]
-          ifFalse: ["(" + (cond toCljExpr: ctx scope: scope) + ")"]
+          ifTrue:  [cond cljUnwrapLambdaBody: ctx :scope]
+          ifFalse: [cond toCljExpr: ctx :scope]
         bodyStr = body isIrLambda
-          ifTrue:  [body cljUnwrapLambdaBody: ctx scope: scope]
-          ifFalse: [body toCljExpr: ctx scope: scope]
-        CljBinding name: "_" value: ("(while " + condStr + " " + bodyStr + ")")
+          ifTrue:  [body cljUnwrapLambdaBody: ctx :scope]
+          ifFalse: [body toCljExpr: ctx :scope]
+        condition = ctx repl
+          ifTrue: ["(and (not (.isInterrupted (Thread/currentThread))) " + condStr + ")"]
+          ifFalse: [condStr]
+        CljBinding name: "_" value: ("(while " + condition + " " + bodyStr + ")")
       ]
     | IrThrow => [
         // JVM can only throw Throwables, so wrap the error record in an ex-info
         // whose data carries it under `:value` (matching niva.core/Error__throw
         // and the extraction done by a ByError match).
         throwErrExpr = errExpr
-        errRecordStr = | throwErrExpr
-          | IrTypeRefExpr => "(->" + (throwErrExpr ref typeId cljNormalizeTypeId cljSanitizeIdent) + ")"
-          |=> throwErrExpr toCljExpr: ctx scope: scope
-        CljBinding name: "_"
-          value: ("(let [__cljErr " + errRecordStr + "] (throw (ex-info (str __cljErr) {:value __cljErr})))")
+        isCoreError = | throwErrExpr
+          | IrTypeRefExpr => (throwErrExpr ref typeId cljNormalizeTypeId) == "core_Error"
+          |=> false
+        isCoreError ifTrue: [
+          ctx addImport: "niva.core"
+          CljBinding name: "_" value: "(niva.core/Error__throw :niva.core/Error)"
+        ] ifFalse: [
+          errRecordStr = | throwErrExpr
+            | IrTypeRefExpr => [
+              errRef = throwErrExpr ref
+              "(" + (errRef cljQualifiedVarName: "->" + (errRef typeId cljNormalizeTypeId cljTypeIdent) :ctx) + ")"
+            ]
+            |=> throwErrExpr toCljExpr: ctx :scope
+          CljBinding name: "_"
+            value: ("(let [__cljErr " + errRecordStr + "] (throw (ex-info (str __cljErr) {:value __cljErr})))")
+        ]
       ]
 ]
 
 // Unwrap the body of an IrLambda: expose its statements + result inline so that
 // (while (fn [] cond)) becomes (while cond) instead of paying the closure cost.
 IrExpr cljUnwrapLambdaBody(ctx): CljContext scope: CljScope -> String =
-  | this | IrLambda => body toCljBlockBody: ctx scope: scope
-  |=> [TO DO: "cljUnwrapLambdaBody: expected IrLambda"]
+  | this | IrLambda => body toCljBlockBody: ctx :scope
+  |=> ""
 
 // ---------------------------------------------------------------------------
 // top-level definitions
 // ---------------------------------------------------------------------------
 
+// hot reload and a REPL session keep a record's class, so the values made with it still match
+CljContext recordDef(name): String fields: String -> String = [
+  record = "(defrecord $name [$fields])"
+  ^ | true
+    | hotReload => "^:clj-reload/keep $record"
+    // eval, since a defrecord makes a new class as it's compiled, even in a branch that isn't run
+    | repl => "(when-not (resolve '$name) (eval '$record))"
+    |=> record
+]
+
 constructor CljBackend [
   on emitTypeDef(def): IrTypeDef ctx: CljContext sb: StringBuilder -> Unit = [
-    name = def id cljNormalizeTypeId cljSanitizeIdent
-    fields = def fields joinWith: " " transform: [it name cljSanitizeIdent]
-    typeDef = ctx hotReload
-      ifTrue: ["^:clj-reload/keep (defrecord " + name + " [" + fields + "])"]
-      ifFalse: ["(defrecord " + name + " [" + fields + "])"]
-    sb appendLine: typeDef
-    sb appendLine: ""
+    // host types keep their java object so no record is generated
+    (def hostClass isEmpty) ifTrue: [
+      name = def id cljNormalizeTypeId cljTypeIdent
+      fields = def fields joinWith: " " transform: [it name cljSanitizeIdent]
+      sb appendLine: (ctx recordDef: name :fields)
+      sb appendLine: ""
+      ()
+    ]
   ]
 
   on emitUnionDef(def): IrUnionDef ctx: CljContext sb: StringBuilder -> Unit = [
     // each branch becomes its own defrecord that inlines common fields first
     def branches forEach: [br ->
       br isInclude ifFalse: [
-        branchTypeId = def pkgId + "_" + br name
-        branchName = branchTypeId cljSanitizeIdent
+        branchTypeId = br typeIdFor: (def pkgId)
+        branchName = branchTypeId cljTypeIdent
         commonStr = def commonFields joinWith: " " transform: [f -> f name cljSanitizeIdent]
         branchStr = br fields joinWith: " " transform: [f -> f name cljSanitizeIdent]
         fieldsStr = commonStr == ""
           ifTrue: [branchStr]
           ifFalse: [branchStr == "" ifTrue: [commonStr] ifFalse: [commonStr + " " + branchStr]]
-        typeDef = ctx hotReload
-          ifTrue: ["^:clj-reload/keep (defrecord " + branchName + " [" + fieldsStr + "])"]
-          ifFalse: ["(defrecord " + branchName + " [" + fieldsStr + "])"]
-        sb appendLine: typeDef
+        errorFieldStr = def isErrorDomain ifTrue: [fieldsStr == "" ifTrue: ["nivaMessage"] ifFalse: [fieldsStr + " nivaMessage"]] ifFalse: [fieldsStr]
+        sb appendLine: (ctx recordDef: branchName fields: errorFieldStr)
+        ()
       ]
     ]
     sb appendLine: ""
+    ()
   ]
 
   on emitEnumDef(def): IrEnumDef ctx: CljContext sb: StringBuilder -> Unit = [
-    name = def id cljNormalizeTypeId cljSanitizeIdent
+    name = def id cljNormalizeTypeId cljTypeIdent
     def values forEach: [v ->
       valSafe = v cljSanitizeIdent
       valName = name + "_" + valSafe
       sb appendLine: ("(def " + valName + " :" + valName + ")")
+      ()
     ]
     sb appendLine: ""
+    ()
   ]
 
-  on emitFunction(fn): IrFunction ctx: CljContext sb: StringBuilder -> Unit =
-    CljBackend emitFunctionNamed: (fn cljFuncNameFromIr) fn: fn ctx: ctx sb: sb
+  on emitFunction(fn): IrFunction ctx: CljContext sb: StringBuilder -> Unit = [
+    CljBackend emitFunctionNamed: (fn cljFuncNameFromIr) :fn :ctx :sb
+    ()
+  ]
 
   // Generic receiver methods are represented by one IR function and a list of
   // concrete call-site instantiations. Clojure has no dispatch by static type,
   // so every concrete receiver needs its own function symbol.
-  on emitFunctionNamed(name): String fn(fn): IrFunction ctx: CljContext sb: StringBuilder -> Unit = [
+  on emitFunctionNamed(name): String fn: IrFunction ctx: CljContext sb: StringBuilder -> Unit = [
     // fn.args already includes `this` for instance methods
     generatedLine = (sb toString) cljLineCount
-    fullArgs = fn args joinWith: " " transform: [it name cljSanitizeIdent]
+    primitiveHints = fn cljPrimitiveHintsAllowed
+    fullArgs = fn args joinWith: " " transform: [it toCljFunctionArg: primitiveHints :ctx]
+    primitiveReturnHint = primitiveHints ifTrue: [fn returnType cljPrimitiveFunctionHint] ifFalse: [""]
+    returnHint = primitiveReturnHint != ""
+      ifTrue: [primitiveReturnHint]
+      ifFalse: [fn returnType cljClassHint: ctx]
+    returnPart = returnHint == "" ifTrue: [""] ifFalse: [" ^" + returnHint]
 
     scope = CljScope new
-    ctx stateNames forEach: [it -> scope mutLocals add: it]
-    body = fn body toCljBlockBody: ctx scope: scope
+    ctx hotReload ifTrue: [ctx stateNames forEach: [it -> scope mutLocals add: it]]
+    body = fn body toCljBlockBody: ctx :scope
 
     (body contains: "\n")
       ifTrue: [
         indented = body replace: "\n" with: "\n  "
-        sb appendLine: ("(defn " + name + " [" + fullArgs + "]")
+        sb appendLine: ("(defn " + name + returnPart + " [" + fullArgs + "]")
         sb appendLine: ("  " + indented + ")")
       ]
       ifFalse: [
-        sb appendLine: ("(defn " + name + " [" + fullArgs + "] " + body + ")")
+        sb appendLine: ("(defn " + name + returnPart + " [" + fullArgs + "] " + body + ")")
     ]
     sb appendLine: ""
     generatedEndLine = ((sb toString) cljLineCount) - 2
     ctx addDebugEntry: generatedLine endLine: generatedEndLine token: fn token method: fn name
+    ()
   ]
 
   on emitStateDef(def): IrStateDef ctx: CljContext sb: StringBuilder -> Unit = [
     name = def name cljSanitizeIdent
     sb appendLine: "^:clj-reload/keep (def " + name + " (atom __niva_state_uninitialized))"
     sb appendLine: ""
+    ()
   ]
 
-  on emitEntry(entry): IrBlock stateDefs(stateDefs): List(IrStateDef)
-      ctx(ctx): CljContext sb(sb): StringBuilder -> Unit = [
+  on emitEntry(entry): IrBlock stateDefs: List(IrStateDef)
+      ctx: CljContext sb: StringBuilder -> Unit = [
     // keep entry execution behind a reload-safe hook
     entryToken = entry stmts isNotEmpty
-      ifTrue: [(entry stmts first) token]
-      ifFalse: [entry result unpack: [it token] or: FAKE_TOKEN]
+      ifTrue: [(entry stmts first) cljStmtToken]
+      ifFalse: [
+        entryResultMaybe = entry result
+        | entryResultMaybe
+        | null => Token fake
+        |=> entryResultMaybe cljExprToken
+      ]
     generatedLine = (sb toString) cljLineCount
     scope = CljScope new
     stateDefs forEach: [it ->
       (ctx isStateName: it name) ifTrue: [scope mutLocals add: it name]
     ]
-    body = entry toCljBlockBody: ctx scope: scope
+    body = entry toCljBlockBody: ctx :scope
     indented = body replace: "\n" with: "\n  "
     sb appendLine: "(defn __niva_entry! []"
     ctx debug
@@ -626,6 +987,7 @@ constructor CljBackend [
     sb appendLine: ""
     generatedEndLine = ((sb toString) cljLineCount) - 2
     ctx addDebugEntry: generatedLine endLine: generatedEndLine token: entryToken method: "__niva_entry!"
+    ()
   ]
 
   // REPL modules have no `-main`: the entry block is emitted as a top-level
@@ -636,30 +998,52 @@ constructor CljBackend [
     entry stmts forEach: [stmt ->
       | stmt
       | IrLet => [
-        value = stmt value unpack: [it toCljExpr: ctx scope: scope] or: "nil"
+        valueMaybe = stmt value
+        value = | valueMaybe
+          | null => "nil"
+          |=> valueMaybe toCljExprForExpected: stmt typeRef :ctx :scope
         sb appendLine: ("(def " + (stmt name cljSanitizeIdent) + " " + value + ")")
+        ()
       ]
       | IrSetLocal => [
-        value = stmt value toCljExpr: ctx scope: scope
+        value = stmt value toCljExpr: ctx :scope
         isPersistent = scope isMut: stmt name
         isPersistent
           ifTrue: [sb appendLine: ("(reset! " + (stmt name cljSanitizeIdent) + " " + value + ")")]
           ifFalse: [sb appendLine: ("(def " + (stmt name cljSanitizeIdent) + " " + value + ")")]
+        ()
       ]
-      | IrExprStmt => [sb appendLine: (stmt expr toCljExpr: ctx scope: scope)]
+      | IrExprStmt => [
+        sb appendLine: (stmt expr toCljExpr: ctx :scope)
+        ()
+      ]
+      | IrDestructure => [
+        binding = stmt toCljStmtBinding: ctx :scope
+        defs = stmt bindings joinWith: " " transform: [it ->
+          name = it name cljSanitizeIdent
+          "(def " + name + " " + name + ")"
+        ]
+        sb appendLine: ("(let [" + binding name + " " + binding value + "] " + defs + ")")
+        ()
+      ]
       |=> [
-        binding = stmt toCljStmtBinding: ctx scope: scope
+        binding = stmt toCljStmtBinding: ctx :scope
         wrapped = ":unit" cljWrapInLet: {binding}
         sb appendLine: wrapped
+        ()
       ]
     ]
-    resultValue = entry result unpack: [it toCljExpr: ctx scope: scope] or: ":unit"
+    entryResultMaybe = entry result
+    resultValue = | entryResultMaybe
+      | null => ":unit"
+      |=> entryResultMaybe toCljExpr: ctx :scope
     sb appendLine: resultValue
     sb appendLine: ""
+    ()
   ]
 
   on fullOutputFromIrModuleForTarget(ir): IrModule debug: Bool mode: CljEmitMode
-      target(target): CljTarget -> CljOutput = [
+      target: CljTarget -> CljOutput = [
     files::mut Map(String, String) = #{}!
 
     // Keep the legacy `main` shim loadable even when the source file is empty.
@@ -679,14 +1063,17 @@ constructor CljBackend [
       ]
       ifFalse: [ir packages]
 
+    classlessTypes = ir cljClasslessTypes
     packages sortedBy: [it name], forEach: [pkg ->
       localDependencyNames = pkg dependencyPackageNames filter: [it != "core"]
       localImports = (localDependencyNames map: [dependency -> dependency cljGeneratedNamespace]) toSet
-      packageEntry = pkg name == ir pkg ifTrue: [ir entry] ifFalse: [null]
-      packageIr = IrModule version: ir version pkg: pkg name packages: {pkg} entry: packageEntry
-      content = CljBackend fullFromIrModule: packageIr debug: debug mode: mode
+      mut packageEntry::IrBlock? = null
+      (pkg name == ir pkg) ifTrue: [packageEntry <- ir entry]
+      packageIr = IrModule version: ir version pkg: pkg name packages: {pkg}
+        entry: packageEntry hostDeps: {}
+      content = CljBackend fullFromIrModule: packageIr :debug :mode
         namespace: (pkg cljGeneratedNamespace) initialImports: localImports
-        mainClass: ((pkg name == ir pkg) && (target == CljTarget.Jvm))
+        :classlessTypes mainClass: ((pkg name == ir pkg) && (target == CljTarget.Jvm))
       files at: (pkg cljGeneratedPath) put: content
     ]
 
@@ -694,33 +1081,42 @@ constructor CljBackend [
     stateVars::mut List(CljStateManifest) = {}!
     typeShapes::mut List(CljTypeShape) = {}!
     packages sortedBy: [it name], forEach: [pkg ->
-      modules add: (CljModuleManifest
+      module = CljModuleManifest
         moduleId: pkg name
         file: pkg cljGeneratedPath
-        deps: ((pkg dependencyPackageNames filter: [it != "core"]) sortedBy: [it]))
+        deps: ((pkg dependencyPackageNames filter: [it != "core"]) sortedBy: [it])
+      modules add: module
       pkg stateDefs forEach: [state ->
-        stateVars add: (CljStateManifest
+        stateManifest = CljStateManifest
           key: pkg name + "/" + state name
           varName: state name
-          typeShape: state typeRef canonicalInterfaceString)
+          typeShape: state typeRef canonicalInterfaceString
+        stateVars add: stateManifest
+        ()
       ]
       pkg types forEach: [def ->
-        typeShapes add: (CljTypeShape
+        typeShape = CljTypeShape
           key: pkg name + "/" + def id
           kind: "record"
-          shape: def cljManifestShape)
+          shape: def cljManifestShape
+        typeShapes add: typeShape
+        ()
       ]
       pkg unions forEach: [def ->
-        typeShapes add: (CljTypeShape
+        typeShape = CljTypeShape
           key: pkg name + "/" + def id
           kind: "union"
-          shape: def cljManifestShape)
+          shape: def cljManifestShape
+        typeShapes add: typeShape
+        ()
       ]
       pkg enums forEach: [def ->
-        typeShapes add: (CljTypeShape
+        typeShape = CljTypeShape
           key: pkg name + "/" + def id
           kind: "enum"
-          shape: def cljManifestShape)
+          shape: def cljManifestShape
+        typeShapes add: typeShape
+        ()
       ]
     ]
     manifest = CljManifest
@@ -732,11 +1128,11 @@ constructor CljBackend [
 
     ^ CljOutput files: files toMap
       entryNamespace: (ir pkg cljGeneratedNamespace)
-      manifest: manifest target: target
+      :manifest :target hostDeps: (ir hostDeps)
   ]
 
   on fullOutputFromIrModule(ir): IrModule debug: Bool mode: CljEmitMode -> CljOutput = [
-    ^ CljBackend fullOutputFromIrModuleForTarget: ir debug: debug mode: mode
+    ^ CljBackend fullOutputFromIrModuleForTarget: ir :debug :mode
       target: CljTarget.Jvm
   ]
 
@@ -745,136 +1141,195 @@ constructor CljBackend [
 
   // Public entry point.
   on fullFromIrModule(ir): IrModule debug: Bool mode: CljEmitMode
-      namespace(namespace): String initialImports(initialImports): Set(String)
-      mainClass(mainClass): Bool -> String = [
+      namespace: String initialImports: Set(String)
+      mainClass: Bool -> String =
+    CljBackend fullFromIrModule: ir :debug :mode :namespace :initialImports
+      classlessTypes: ir cljClasslessTypes :mainClass
+
+  // a file of a program in several gets the classless types of every package
+  on fullFromIrModule(ir): IrModule debug: Bool mode: CljEmitMode
+      namespace: String initialImports: Set(String)
+      classlessTypes: Set(String) mainClass: Bool -> String = [
     packageName = ir packages count == 1
       ifTrue: [ir packages first name]
       ifFalse: [""]
     ctx = CljContext newDebug: debug imports: initialImports pkg: packageName
-      hotReload: (mode == CljEmitMode.HotReload)
+      namespace: namespace hotReload: (mode == CljEmitMode.HotReload)
+      repl: ((mode == CljEmitMode.Repl) || (mode == CljEmitMode.ReplWatch))
+    ctx classlessTypes addAll: classlessTypes
+    ir packages forEach: [pkg ->
+      pkg unions forEach: [unionDef -> ctx unionDefs at: (unionDef id cljNormalizeTypeId) put: unionDef]
+    ]
     // ns declaration is decided at the end; emit bodies first into a scratch buffer
     body = StringBuilder new
     functionNames::mut Set(String) = #()!
-    isRepl = mode == CljEmitMode.Repl
+    isRepl = (mode == CljEmitMode.Repl) || (mode == CljEmitMode.ReplWatch)
+    isReplWatch = mode == CljEmitMode.ReplWatch
     isHotReload = mode == CljEmitMode.HotReload
     hasProgramStates = isHotReload && (ir packages any: [it stateDefs isNotEmpty])
     hasProgramStates ifTrue: [
       body appendLine: "(def ^:private __niva_state_uninitialized (Object.))"
       body appendLine: ""
+      ()
     ]
 
     // TODO parallel
     ir packages forEach: [pkg ->
       pkg stateDefs forEach: [state ->
-        isHotReload
-          ifFalse: [()]
-          ifTrue: [
-            ctx addStateName: state name
-            CljBackend emitStateDef: state ctx: ctx sb: body
-          ]
+        isRepl ifTrue: [ctx addStateName: state name]
+        isHotReload ifTrue: [
+          ctx addStateName: state name
+          CljBackend emitStateDef: state :ctx sb: body
+          ()
+        ]
       ]
-      pkg types  forEach: [CljBackend emitTypeDef:  it ctx: ctx sb: body]
-      pkg unions forEach: [CljBackend emitUnionDef: it ctx: ctx sb: body]
-      pkg enums  forEach: [CljBackend emitEnumDef:  it ctx: ctx sb: body]
+      pkg types  forEach: [CljBackend emitTypeDef:  it :ctx sb: body]
+      pkg unions forEach: [CljBackend emitUnionDef: it :ctx sb: body]
+      pkg enums  forEach: [CljBackend emitEnumDef:  it :ctx sb: body]
+    ]
+    // a REPL module has every package in one namespace, so every type goes before any function that may name it
+    ir packages forEach: [pkg ->
       pkg functions forEach: [fn ->
         baseName = fn cljFuncNameFromIr
         functionNames add: baseName
-        CljBackend emitFunction: fn ctx: ctx sb: body
+        CljBackend emitFunction: fn :ctx sb: body
         fn instantiations forEach: [inst ->
           specializedId = (fn id replace: (fn receiverType typeId) with: (inst receiverType typeId))
           specializedName = specializedId cljFuncIdToName
           functionNames add: specializedName
           specializedName == baseName ifFalse: [
-            CljBackend emitFunctionNamed: specializedName fn: fn ctx: ctx sb: body
+            CljBackend emitFunctionNamed: specializedName :fn :ctx sb: body
+            ()
           ]
         ]
       ]
     ]
-    ir entry unpack: [entry ->
-      isRepl
-        ifTrue: [CljBackend emitEntryRepl: entry ctx: ctx sb: body]
-        ifFalse: [
-          entryPackage = ir packages find: [it name == ir pkg]
-          entryStates = entryPackage unpack: [it stateDefs] or: {}
-          CljBackend emitEntry: entry stateDefs: entryStates ctx: ctx sb: body
+    entryMaybe = ir entry
+    entryMaybe ifNotNull: [entryValue ->
+      isRepl ifTrue: [
+        isReplWatch ifTrue: [body appendLine: "(defn __niva_entry! []"]
+        CljBackend emitEntryRepl: entryValue :ctx sb: body
+        isReplWatch ifTrue: [body appendLine: ")"]
+        ()
+      ]
+      isRepl ifFalse: [
+        entryStates::mut List(IrStateDef) = {}
+        ir packages forEach: [pkg ->
+          (pkg name == ir pkg) ifTrue: [
+            entryStates addAll: pkg stateDefs
+            ()
+          ]
         ]
+        CljBackend emitEntry: entryValue stateDefs: entryStates :ctx sb: body
+        ()
+      ]
     ]
 
     header = StringBuilder new
     header appendLine: ";; Code generated by Niva. DO NOT EDIT."
     nsName = namespace
     importsList = ctx imports toList sortedBy: [it]
+    nsImports = importsList filter: [(it startsWith: "java:") not]
+    javaImports = importsList
+      filter: [it startsWith: "java:"],
+      map: [it drop: 5], toSet, toList sortedBy: [it]
     emitsMainClass = (isRepl not) && mainClass
-    importsList isEmpty
-      ifTrue:  [
-        // programs need a Java main class for native-image, REPL does not.
-        nsSuffix = emitsMainClass ifTrue: [" (:gen-class))"] ifFalse: [")"]
-        header appendLine: ("(ns " + nsName + nsSuffix)
-      ]
-      ifFalse: [
-        reqs = importsList joinWith: " " transform: [it -> "[" + it + "]"]
-        genClass = emitsMainClass ifTrue: [" (:gen-class)"] ifFalse: [""]
-        header appendLine: ("(ns " + nsName + genClass + " (:require " + reqs + "))")
+    nsSections::mut List(String) = {}!
+    nsImports isEmpty ifFalse: [
+      reqs = nsImports joinWith: " " transform: [it -> "[" + it + "]"]
+      nsSections add: ("(:require " + reqs + ")")
+      ()
     ]
+    javaImports isEmpty ifFalse: [
+      nsSections add: ("(:import " + (javaImports joinWith: " ") + ")")
+      ()
+    ]
+    genClass = emitsMainClass ifTrue: [" (:gen-class)"] ifFalse: [""]
+    sectionsStr = nsSections isEmpty ifTrue: [""] ifFalse: [" " + (nsSections joinWith: " ")]
+    header appendLine: ("(ns " + nsName + genClass + sectionsStr + ")")
     functionNamesList = functionNames toList
     stateNamesList = (ctx stateNames toList) map: [it cljSanitizeIdent]
     declarationNames = functionNamesList + stateNamesList
     declarationNames isNotEmpty ifTrue: [
       header appendLine: ("(declare " + (declarationNames joinWith: " ") + ")")
+      ()
     ]
     header appendLine: ""
 
     ctx debug ifTrue: [
-      header appendLine: "(declare __niva_source_map)"
-      header appendLine: "(defn- __niva_sci_stacktrace [e]"
-      header appendLine: "  (try"
-      header appendLine: "    (when-let [f (requiring-resolve 'sci.core/stacktrace)]"
-      header appendLine: "      (seq (f e)))"
-      header appendLine: "    (catch Throwable _ nil)))"
-      header appendLine: "(defn- __niva_debug_print [e]"
-      header appendLine: "  (let [actual-error (or (.getCause e) e)]"
-      header appendLine: "    (println (str \"---\\nException: \" (.getMessage actual-error) \"\\n---\" )))"
-      header appendLine: "  (if-let [frames (__niva_sci_stacktrace e)]"
-      header appendLine: "    (loop [frames frames last-info nil]"
-      header appendLine: "      (when frames"
-      header appendLine: "        (let [frame (first frames)"
-      header appendLine: "              file (some-> (:file frame) java.io.File. .getName)"
-      header appendLine: "              line (:line frame)"
-      header appendLine: "              info (when (and file line) (get __niva_source_map [file line]))]"
-      header appendLine: "          (when (and info (not= info last-info))"
-      header appendLine: "            (println (str \"Method: \" (nth info 2) \" File: \" (nth info 0) \":\" (nth info 1))))"
-      header appendLine: "          (recur (next frames) (if info info last-info)))))"
-      header appendLine: "    (loop [frames (seq (.getStackTrace e)) last-info nil]"
-      header appendLine: "      (when frames"
-      header appendLine: "        (let [frame (first frames)"
-      header appendLine: "              info (get __niva_source_map [(.getFileName frame) (.getLineNumber frame)])]"
-      header appendLine: "          (when (and info (not= info last-info))"
-      header appendLine: "            (println (str \"Method: \" (nth info 2) \" File: \" (nth info 0) \":\" (nth info 1))))"
-      header appendLine: "          (recur (next frames) (if info info last-info))))))"
-      header appendLine: "  (System/exit 1))"
+      header appendLine: """(declare __niva_source_map)
+(defn- __niva_sci_stacktrace [e]
+  (try
+    (when-let [f (requiring-resolve 'sci.core/stacktrace)]
+      (seq (f e)))
+    (catch Throwable _ nil)))
+(defn- __niva_debug_print [e]
+  (let [actual-error (or (.getCause e) e)]
+    (println (str "---\nException: " (.getMessage actual-error) "\n---" )))
+  (if-let [frames (__niva_sci_stacktrace e)]
+    (loop [frames frames last-info nil]
+      (when frames
+        (let [frame (first frames)
+              file (some-> (:file frame) java.io.File. .getName)
+              line (:line frame)
+              info (when (and file line) (get __niva_source_map [file line]))]
+          (when (and info (not= info last-info))
+            (println (str "Method: " (nth info 2) " File: " (nth info 0) ":" (nth info 1))))
+          (recur (next frames) (if info info last-info)))))
+    (loop [frames (seq (.getStackTrace e)) last-info nil]
+      (when frames
+        (let [frame (first frames)
+              info (get __niva_source_map [(.getFileName frame) (.getLineNumber frame)])]
+          (when (and info (not= info last-info))
+            (println (str "Method: " (nth info 2) " File: " (nth info 0) ":" (nth info 1))))
+          (recur (next frames) (if info info last-info))))))
+  (System/exit 1))"""
       bodyLineOffset = (header toString) cljLineCount + 1
       entriesList::mut List(String) = {}!
-      ctx debugEntries forEach: [entriesList addAll: (it toCljSourceMapEntries: bodyLineOffset)]
+      ctx orderedDebugEntries forEach: [
+        entriesList addAll: (it toCljSourceMapEntries: bodyLineOffset)
+        ()
+      ]
       entries = entriesList joinWith: " "
       header appendLine: ("(def __niva_source_map {" + entries + "})")
       header appendLine: ""
+      ()
     ]
     header append: (body toString)
 
+    ctx unsupportedReturns count > 0 ifTrue: [
+      TO DO: (ctx unsupportedReturns toList joinWith: "\n")
+      ()
+    ]
     ^ header toString
   ]
 
   on fullFromIrModule(ir): IrModule debug: Bool mode: CljEmitMode -> String = [
-    nsName = mode == CljEmitMode.Repl
-      ifTrue: ["niva.repl.session"]
+    nsName = (mode == CljEmitMode.Repl) || (mode == CljEmitMode.ReplWatch)
+      ifTrue: [CompilerConstants cljReplNamespace]
       ifFalse: ["main"]
-    ^ CljBackend fullFromIrModule: ir debug: debug mode: mode
+    ^ CljBackend fullFromIrModule: ir :debug :mode
       namespace: nsName initialImports: #() mainClass: (mode == CljEmitMode.Program)
   ]
 
   on fullFromIrModule(ir): IrModule debug: Bool -> String =
-    CljBackend fullFromIrModule: ir debug: debug mode: CljEmitMode.Program
+    CljBackend fullFromIrModule: ir :debug mode: CljEmitMode.Program
 
   on fullFromIrModule(ir): IrModule -> String =
     CljBackend fullFromIrModule: ir debug: false
 ]
+
+IrStmt cljStmtToken -> Token =
+  | this
+  | IrLet | IrSetLocal | IrSetField | IrDestructure | IrExprStmt | IrReturn | IrWhile | IrThrow => this token
+  |=> Token fake
+
+IrExpr cljExprToken -> Token =
+  | this
+  | IrLiteralExpr | IrVarRef | IrThisRef | IrFieldGet | IrCall | IrLambda | IrBlockExpr | IrMatchExpr | IrNewExpr | IrCollectionLiteral | IrOpBin | IrTypeRefExpr => this token
+  |=> Token fake
+
+IrExpr cljExprTypeRef -> IrTypeRef =
+  | this
+  | IrLiteralExpr | IrVarRef | IrThisRef | IrFieldGet | IrCall | IrLambda | IrBlockExpr | IrMatchExpr | IrNewExpr | IrCollectionLiteral | IrOpBin | IrTypeRefExpr => this typeRef
+  |=> IrTypeRef kind: IrTypeRefKind.Builtin typeId: "core_Any" ownerPkg: "core" args: {} returnType: null isMut: false nullable: false errors: {}

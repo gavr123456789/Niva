@@ -1,14 +1,179 @@
+String assertCljContents(expected): List(String) excludes(excluded): List(String) -> Unit = [
+  expected forEach: [snippet -> Assert that: (this contains: snippet) equals: true]
+  excluded forEach: [snippet -> Assert that: (this contains: snippet) equals: false]
+]
+
+constructor Assert nivaToClj: String containsAll: List(String) -> Unit = [
+  Assert nivaToClj: nivaToClj containsAll: containsAll containsNone: {}
+]
+
+constructor Assert nivaToClj: String containsAll: List(String) containsNone: List(String) -> Unit = [
+  result = ResolverHelper resolve: #{"main" nivaToClj} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  clj = CljBackend fullFromIrModule: (result toIrModule)
+  clj assertCljContents: containsAll excludes: containsNone
+]
+
+constructor Assert nivaToClj: String mode: CljEmitMode containsAll: List(String) -> Unit = [
+  Assert nivaToClj: nivaToClj mode: mode containsAll: containsAll containsNone: {}
+]
+
+constructor Assert nivaToClj: String mode: CljEmitMode containsAll: List(String) containsNone: List(String) -> Unit = [
+  result = ResolverHelper resolve: #{"main" nivaToClj} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  clj = CljBackend fullFromIrModule: (result toIrModule) debug: false mode: mode
+  clj assertCljContents: containsAll excludes: containsNone
+]
+
+constructor Assert nivaFilesToClj: Map(String, String) containsAll: List(String) -> Unit = [
+  Assert nivaFilesToClj: nivaFilesToClj containsAll: containsAll containsNone: {}
+]
+
+constructor Assert nivaFilesToClj: Map(String, String) containsAll: List(String) containsNone: List(String) -> Unit = [
+  result = ResolverHelper resolve: nivaFilesToClj entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  clj = CljBackend fullFromIrModule: (result toIrModule)
+  clj assertCljContents: containsAll excludes: containsNone
+]
+
 Test cljRecordTypes = [
-  fileMain = """
+  Assert nivaToClj: """
     type Point
       x: Int
       y: Int
-  """
+  """ containsAll: {"(defrecord main_Point [x y])"}
+]
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
+Test cljFunctionHintsUseClojureTypeTags = [
+  Assert nivaToClj: """
+    type Person name: String
+    Person greet -> String = this name
+    Int double -> Int = this * 2
+  """ containsAll: {
+    "(defn main_Person__greet ^String [^niva.generated.main.main_Person this]"
+    "(defn main__core_Int__double ^long [^long this]"
+  } containsNone: {"^Int" "^int"}
+]
 
-  clj contains: "(defrecord main_Point [x y])", assertTrue
+Test cljTypeHintsMapNullableMutableAndCustomTypes = [
+  intRef = IrTypeRef kind: IrTypeRefKind.Builtin typeId: "core_Int" ownerPkg: "core"
+    args: {} returnType: null isMut: false nullable: false errors: {}
+  nullableInt = IrTypeRef kind: IrTypeRefKind.Builtin typeId: "core_Int" ownerPkg: "core"
+    args: {} returnType: null isMut: false nullable: true errors: {}
+  mutableInt = IrTypeRef kind: IrTypeRefKind.Builtin typeId: "core_Int" ownerPkg: "core"
+    args: {} returnType: null isMut: true nullable: false errors: {}
+  personRef = IrTypeRef kind: IrTypeRefKind.Custom typeId: "model_Person" ownerPkg: "model"
+    args: {} returnType: null isMut: false nullable: false errors: {}
+  modelCtx = CljContext newDebug: false imports: #() pkg: "model"
+    namespace: "niva.generated.model" hotReload: false
+
+  Assert that: (intRef cljPrimitiveFunctionHint) equals: "long"
+  Assert that: (nullableInt cljPrimitiveFunctionHint) equals: ""
+  Assert that: (mutableInt cljPrimitiveFunctionHint) equals: ""
+  Assert that: (personRef cljClassHint: modelCtx) equals: "niva.generated.model.model_Person"
+]
+
+Test cljPrimitiveHintsRespectClojureArityLimit = [
+  intRef = IrTypeRef kind: IrTypeRefKind.Builtin typeId: "core_Int" ownerPkg: "core"
+    args: {} returnType: null isMut: false nullable: false errors: {}
+  arg = IrArg name: "value" typeRef: intRef needsGoPointer: false
+  body = IrBlock stmts: {} result: null resultType: intRef
+  fn = IrFunction
+    id: "main.test"
+    pkgId: "main"
+    name: "test"
+    receiverType: intRef
+    args: {arg arg arg arg arg}
+    returnType: intRef
+    requiresMutReceiver: false
+    generics: {}
+    instantiations: {}
+    :body
+    token: (Token fake)
+
+  Assert that: (fn cljPrimitiveHintsAllowed) equals: false
+]
+
+// a union is one record per branch and an enum is keywords, so only the branch gets a class hint
+Test cljUnionAndEnumGetNoClassHint = [
+  Assert nivaToClj: """
+    union Shape =
+    | Circle radius: Int
+    | Square side: Int
+    enum Color = Red | Green
+    Shape area -> Int = | this
+      | Circle => radius
+      | Square => side
+    Color isRed -> Bool = this == Color.Red
+    Circle grow -> Shape = Circle radius: radius + 1
+  """ containsAll: {
+    "(defn main_Shape__area ^long [this]"
+    "(defn main_Color__isRed [this]"
+    "(defn main_Circle__grow [^niva.generated.main.main_Circle this]"
+  } containsNone: {"^niva.generated.main.main_Shape" "^niva.generated.main.main_Color"}
+]
+
+// a file knows another package's unions and enums too
+Test cljPackageOutputGivesNoClassHintToOtherPackagesUnion = [
+  sources = #{
+    "model" "union Shape =\n| Circle radius: Int\nenum Color = Red | Green"
+    "main" "Shape describe -> String = \"shape\"\nColor describe -> String = \"color\"\nCircle size -> Int = radius"
+  }
+  result = ResolverHelper resolve: sources entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  output = CljBackend fullOutputFromIrModule: (result toIrModule)
+    debug: false mode: CljEmitMode.Program
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
+
+  main assertCljContents: {
+    "(defn main__model_Shape__describe ^String [this]"
+    "(defn main__model_Color__describe ^String [this]"
+    "[^niva.generated.model.model_Circle this]"
+  } excludes: {"^niva.generated.model.model_Shape" "^niva.generated.model.model_Color"}
+]
+
+// the Java package of a namespace with a dash has `_` in its place
+Test cljPackageWithDashHintsClassByJavaPackage = [
+  sources = #{
+    "my-geo" "type Circle radius: Int\nCircle size -> Int = radius"
+    "main" "(Circle radius: 1) size"
+  }
+  result = ResolverHelper resolve: sources entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  output = CljBackend fullOutputFromIrModule: (result toIrModule)
+    debug: false mode: CljEmitMode.Program
+  geoMaybe = output files at: "niva/generated/my_geo.clj"
+  geo = geoMaybe expect: "Missing generated my-geo"
+
+  geo contains: "[^niva.generated.my_geo.my-geo_Circle this]", assertTrue
+]
+
+// JVM Clojure resolves every class hint as it compiles, where bb ignores them
+Test cljUnionAndEnumMethodsRunOnJvm = [
+  sources = #{
+    "model" "union Shape =\n| Circle radius: Int\n| Square side: Int\nenum Color = Red | Green"
+    "main" "Shape area -> Int = | this\n| Circle => radius\n| Square => side\nColor score -> Int = | this\n| Color.Red => 1\n| Color.Green => 2\n(Square side: 3) area print\nColor.Green score print"
+    "main.bind" "Int print -> Unit = Bind emit: \"(println $0)\""
+  }
+  result = ResolverHelper resolve: sources entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  output = CljBackend fullOutputFromIrModule: (result toIrModule)
+    debug: false mode: CljEmitMode.Program
+  io = IO_Container new
+  root = ".niva_clj/jvm-hints"
+  setupExit = io runProgram args: {"sh" "-c"
+    "rm -rf .niva_clj/jvm-hints && mkdir -p .niva_clj/jvm-hints/niva/generated"}
+  Assert that: setupExit equals: 0
+  output files forEach: [relativePath, content ->
+    io writeFile file: root + "/" + relativePath :content
+  ]
+  io writeFile file: root + "/deps.edn" content: "{:paths [\".\"]}\n"
+
+  exit = io runProgramFromPath path: root args: {"sh" "-c" "clojure -M -m niva.generated.main > result.txt"}
+  Assert that: exit equals: 0
+  Assert that: (io readFile path: root + "/result.txt") equals: "3\n2\n"
+  io deleteRecursively path: root
 ]
 
 Test cljPackageOutputUsesStableNamespacesAndPaths = [
@@ -16,14 +181,16 @@ Test cljPackageOutputUsesStableNamespacesAndPaths = [
     "model" "type Person name: String\nPerson greet -> String = [^ name]"
     "main" "p = Person name: \"Ada\"\np greet"
   }
-  result = ResolverHelper resolve: sources entryPoint: "main" backend: "clj"
+  result = ResolverHelper resolve: sources entryPoint: "main"
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
 
   Assert that: output files count equals: 2
   Assert that: output entryNamespace equals: "niva.generated.main"
-  model = output files at: "niva/generated/model.clj", unpackOrPANIC
-  main = output files at: "niva/generated/main.clj", unpackOrPANIC
+  modelMaybe = output files at: "niva/generated/model.clj"
+  model = modelMaybe expect: "Missing generated model"
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
   model contains: "(ns niva.generated.model)", assertTrue
   Assert that: (model contains: ":gen-class") equals: false
   main contains: "(ns niva.generated.main (:gen-class) (:require [niva.generated.model]))", assertTrue
@@ -35,7 +202,7 @@ Test cljPackageOutputUsesStableNamespacesAndPaths = [
 
 Test cljBabashkaTargetRunsGeneratedProgram = [
   fileMain = "type Person name: String\np = Person name: \"Ada\""
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   output = CljBackend fullOutputFromIrModuleForTarget: (result toIrModule)
     debug: false mode: CljEmitMode.Program target: CljTarget.Bb
@@ -47,9 +214,10 @@ Test cljBabashkaTargetRunsGeneratedProgram = [
   io = IO_Container new
   output files forEach: [relativePath, content ->
     destination = root + "/generated/" + relativePath
-    io writeFile file: destination content: content
+    io writeFile file: destination :content
   ]
-  main = output files at: "niva/generated/main.clj", unpackOrPANIC
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
   io writeFile file: root + "/main.clj" content: output legacyMainShim
   io writeFile file: root + "/deps.edn" content: "{:paths [\"generated\" \".\"]}\n"
 
@@ -62,12 +230,24 @@ Test cljBabashkaTargetRunsGeneratedProgram = [
   io deleteRecursively path: root
 ]
 
+Test cljJoltTargetEmitsPortableProgram = [
+  fileMain = "type Person name: String\np = Person name: \"Ada\"\np name"
+  result = fileMain testResolveMain
+  output = CljBackend fullOutputFromIrModuleForTarget: (result toIrModule)
+    debug: false mode: CljEmitMode.Program target: CljTarget.Jolt
+  Assert that: output target equals: CljTarget.Jolt
+  Assert that: (output legacyMainShim contains: ":gen-class") equals: false
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
+  Assert that: (main contains: ":gen-class") equals: false
+]
+
 Test cljManifestIsDeterministicAndUnchangedShapeIsCompatible = [
   sources = #{
     "model" "type Person name: String"
     "main" "mut counter = 1\np = Person name: \"Ada\"\np"
   }
-  result = ResolverHelper resolve: sources entryPoint: "main" backend: "clj"
+  result = ResolverHelper resolve: sources entryPoint: "main"
   firstOutput = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
   secondOutput = CljBackend fullOutputFromIrModule: (result toIrModule)
@@ -84,8 +264,8 @@ Test cljManifestIsDeterministicAndUnchangedShapeIsCompatible = [
 Test cljManifestDetectsChangedRecordFields = [
   firstSources = #{"main" "type Person name: String"}
   changedSources = #{"main" "type Person name: String age: Int"}
-  firstResult = ResolverHelper resolve: firstSources entryPoint: "main" backend: "clj"
-  changedResult = ResolverHelper resolve: changedSources entryPoint: "main" backend: "clj"
+  firstResult = ResolverHelper resolve: firstSources entryPoint: "main"
+  changedResult = ResolverHelper resolve: changedSources entryPoint: "main"
   firstManifest = (CljBackend fullOutputFromIrModule: (firstResult toIrModule)
     debug: false mode: CljEmitMode.Program) manifest
   changedManifest = (CljBackend fullOutputFromIrModule: (changedResult toIrModule)
@@ -99,8 +279,8 @@ Test cljManifestDetectsChangedRecordFields = [
 Test cljManifestDetectsChangedUnionBranches = [
   firstSources = #{"main" "union Shape =\n| Circle radius: Int"}
   changedSources = #{"main" "union Shape =\n| Circle radius: Int diameter: Int"}
-  firstResult = ResolverHelper resolve: firstSources entryPoint: "main" backend: "clj"
-  changedResult = ResolverHelper resolve: changedSources entryPoint: "main" backend: "clj"
+  firstResult = ResolverHelper resolve: firstSources entryPoint: "main"
+  changedResult = ResolverHelper resolve: changedSources entryPoint: "main"
   firstManifest = (CljBackend fullOutputFromIrModule: (firstResult toIrModule)
     debug: false mode: CljEmitMode.Program) manifest
   changedManifest = (CljBackend fullOutputFromIrModule: (changedResult toIrModule)
@@ -113,9 +293,9 @@ Test cljManifestDetectsChangedUnionBranches = [
 
 Test cljManifestDetectsChangedEnumValues = [
   oldEnum = IrEnumDef
-    id: "main_Color" pkgId: "main" name: "Color" values: {"Red" "Green"} token: FAKE_TOKEN
+    id: "main_Color" pkgId: "main" name: "Color" values: {"Red" "Green"} token: (Token fake)
   newEnum = IrEnumDef
-    id: "main_Color" pkgId: "main" name: "Color" values: {"Red" "Green" "Blue"} token: FAKE_TOKEN
+    id: "main_Color" pkgId: "main" name: "Color" values: {"Red" "Green" "Blue"} token: (Token fake)
   oldManifest = CljManifest
     version: 1 entryNamespace: "niva.generated.main" modules: {}
     stateVars: {}
@@ -137,13 +317,85 @@ Test cljPackageOutputQualifiesUnionBranches = [
     "model" "union Shape =\n| Circle radius: Int"
     "main" "shape = Circle radius: 1\nvalue = | shape\n| Circle => shape radius\n|=> 0"
   }
-  result = ResolverHelper resolve: sources entryPoint: "main" backend: "clj"
+  result = ResolverHelper resolve: sources entryPoint: "main"
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
-  main = output files at: "niva/generated/main.clj", unpackOrPANIC
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
 
-  main contains: "niva.generated.model/->model_Circle", assertTrue
-  main contains: "niva.generated.model/model_Circle", assertTrue
+  // a constructor is a var, named with `/`, and a record's class with `.`
+  main assertCljContents: {"niva.generated.model/->model_Circle" "niva.generated.model.model_Circle"}
+    excludes: {"niva.generated.model/model_Circle"}
+]
+
+Test cljFolderPackageNamesHaveNoDots = [
+  sources = #{
+    "geo.shapes" "type Point x: Int\nunion Shape =\n| Circle radius: Int\nenum Color = Red | Green"
+    "main" "p = Point x: 1\nshape = Circle radius: 1\nvalue = | shape\n| Circle => shape radius\n|=> 0\ncolor = Color.Red"
+  }
+  result = ResolverHelper resolve: sources entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  output = CljBackend fullOutputFromIrModule: (result toIrModule)
+    debug: false mode: CljEmitMode.Program
+  shapesMaybe = output files at: "niva/generated/geo/shapes.clj"
+  shapes = shapesMaybe expect: "Missing generated geo.shapes"
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
+
+  // Clojure reads a dotted name as a class, so the package's dots become `_`
+  shapes assertCljContents: {
+    "(defrecord geo_shapes_Point [x])"
+    "(defrecord geo_shapes_Circle [radius])"
+    "(def geo_shapes_Color_Red :geo_shapes_Color_Red)"
+  } excludes: {"geo.shapes_"}
+  main assertCljContents: {
+    "niva.generated.geo.shapes/->geo_shapes_Point"
+    "niva.generated.geo.shapes/->geo_shapes_Circle"
+    "niva.generated.geo.shapes.geo_shapes_Circle"
+    "niva.generated.geo.shapes/geo_shapes_Color_Red"
+  } excludes: {"geo.shapes_" "niva.generated.geo.shapes/geo_shapes_Circle"}
+]
+
+Test cljFolderPackageUnionMatchesFromMainOnBabashka = [
+  sources = #{
+    "geo.shapes" "union Shape =\n| Circle radius: Int\n| Square side: Int"
+    "main" "shape::Shape = Square side: 3\nvalue = | shape\n| Circle => shape radius\n| Square => shape side\nvalue print"
+    "main.bind" "Int print -> Unit = Bind emit: \"(println $0)\""
+  }
+  result = ResolverHelper resolve: sources entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  output = CljBackend fullOutputFromIrModuleForTarget: (result toIrModule)
+    debug: false mode: CljEmitMode.Program target: CljTarget.Bb
+  io = IO_Container new
+  root = ".niva_clj/folder-package"
+  setupExit = io runProgram args: {"sh" "-c"
+    "rm -rf .niva_clj/folder-package && mkdir -p .niva_clj/folder-package/niva/generated/geo"}
+  Assert that: setupExit equals: 0
+  output files forEach: [relativePath, content ->
+    io writeFile file: root + "/" + relativePath :content
+  ]
+
+  exit = io runProgramFromPath path: root args: {"sh" "-c" "bb -cp . -m niva.generated.main > result.txt"}
+  Assert that: exit equals: 0
+  Assert that: (io readFile path: root + "/result.txt") equals: "3\n"
+  io deleteRecursively path: root
+]
+
+// the Java package of a namespace with a dash has `_` in its place
+Test cljPackageWithDashNamesClassByJavaPackage = [
+  sources = #{
+    "my-geo" "union Shape =\n| Circle radius: Int"
+    "main" "shape = Circle radius: 1\nvalue = | shape\n| Circle => shape radius\n|=> 0"
+  }
+  result = ResolverHelper resolve: sources entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  output = CljBackend fullOutputFromIrModule: (result toIrModule)
+    debug: false mode: CljEmitMode.Program
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
+
+  main contains: "niva.generated.my-geo/->my-geo_Circle", assertTrue
+  main contains: "niva.generated.my_geo.my-geo_Circle", assertTrue
 ]
 
 Test cljPackageOutputQualifiesEnumAtom = [
@@ -159,7 +411,7 @@ Test cljPackageOutputQualifiesEnumAtom = [
   atom = IrLiteralExpr
     literal: (IrLiteral kind: IrLiteralKind.Atom lexeme: "red")
     typeRef: enumRef
-    token: FAKE_TOKEN
+    token: (Token fake)
   ctx = CljContext newDebug: false imports: #() pkg: "main"
   clj = atom toCljExpr: ctx scope: CljScope new
 
@@ -171,29 +423,48 @@ Test cljPackageOutputQualifiesErrorBranches = [
     "model" "errordomain ModelError =\n| Missing code: Int\n\nUnit fail -> Int!{Missing} = [\n  (Missing code: 404) throw\n  ^ 0\n]"
     "main" "value = | () fail\n| Missing => [1]\n|=> [0]"
   }
-  result = ResolverHelper resolve: sources entryPoint: "main" backend: "clj"
+  result = ResolverHelper resolve: sources entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
-  model = output files at: "niva/generated/model.clj", unpackOrPANIC
-  main = output files at: "niva/generated/main.clj", unpackOrPANIC
+  modelMaybe = output files at: "niva/generated/model.clj"
+  model = modelMaybe expect: "Missing generated model"
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
 
-  model contains: "(->model_Missing 404)", assertTrue
-  main contains: "niva.generated.model/model_Missing", assertTrue
+  model contains: "(->model_Missing 404 \"\")", assertTrue
+  main contains: "niva.generated.model.model_Missing", assertTrue
+]
+
+Test cljPackageOutputQualifiesThrownBranch = [
+  sources = #{
+    "model" "errordomain ModelError =\n| NotFound"
+    "main" "Unit fail -> Int!{NotFound} = [\n  NotFound throw\n  ^ 0\n]"
+  }
+  result = ResolverHelper resolve: sources entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  output = CljBackend fullOutputFromIrModule: (result toIrModule)
+    debug: false mode: CljEmitMode.Program
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
+
+  main contains: "niva.generated.model/->model_NotFound", assertTrue
 ]
 
 Test cljPackageOutputKeepsBindRequirementWithQualifiedCall = [
   sources = #{
     "model" "String shout -> String = [^ this upper-case]"
     "main" "value = \"hi\" shout"
-    "clojure.string.bind" "String upper-case -> String = []"
+    "clojure.string.bind" "String upper-case -> String = Bind pkg: \"clojure.string\" name: \"upper-case\""
   }
-  result = ResolverHelper resolve: sources entryPoint: "main" backend: "clj"
+  result = ResolverHelper resolve: sources entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
-  model = output files at: "niva/generated/model.clj", unpackOrPANIC
-  main = output files at: "niva/generated/main.clj", unpackOrPANIC
+  modelMaybe = output files at: "niva/generated/model.clj"
+  model = modelMaybe expect: "Missing generated model"
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
 
   model contains: "(:require [clojure.string]", assertTrue
   model contains: "(clojure.string/upper-case this)", assertTrue
@@ -206,7 +477,7 @@ Test cljPackageOutputMatchesSingleStringAtRuntime = [
     "main" "p = Person name: \"Ada\"\nvalue = p score\nvalue print"
     "main.bind" "Int print -> Unit = Bind emit: \"(println $0)\""
   }
-  result = ResolverHelper resolve: sources entryPoint: "main" backend: "clj"
+  result = ResolverHelper resolve: sources entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
   ir = result toIrModule
   io = IO_Container new
@@ -228,7 +499,7 @@ Test cljPackageOutputMatchesSingleStringAtRuntime = [
     debug: false mode: CljEmitMode.Program
   output files forEach: [relativePath, content ->
     destination = multiRoot + "/" + relativePath
-    io writeFile file: destination content: content
+    io writeFile file: destination :content
   ]
   io writeFile file: multiRoot + "/deps.edn" content: "{:paths [\".\"]}\n"
   multiExit = io runProgramFromPath path: multiRoot
@@ -246,7 +517,7 @@ Test cljPackageOutputMatchesSingleStringAtRuntime = [
 Test cljPackageRequireDoesNotRunEntry = [
   source = "base = 2\nmut counter = base\ncounter <- counter + 1\ncounter announce"
   bindSource = "Int announce -> Unit = Bind emit: \"(println $0)\""
-  result = ResolverHelper resolve: #{"main" source "main.bind" bindSource} entryPoint: "main" backend: "clj"
+  result = ResolverHelper resolve: #{"main" source "main.bind" bindSource} entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.HotReload
@@ -258,7 +529,7 @@ Test cljPackageRequireDoesNotRunEntry = [
   Assert that: setupExit equals: 0
   output files forEach: [relativePath, content ->
     destination = root + "/" + relativePath
-    io writeFile file: destination content: content
+    io writeFile file: destination :content
   ]
   io writeFile file: root + "/deps.edn" content: "{:paths [\".\"]}\n"
 
@@ -279,45 +550,24 @@ Test cljPackageRequireDoesNotRunEntry = [
 ]
 
 Test cljUnionShapesAsRecords = [
-  fileMain = """
+  Assert nivaToClj: """
     union Shape =
     | Rectangle width: Int height: Int
     | Circle radius: Int
-  """
-
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(defrecord main_Rectangle [width height])", assertTrue
-  clj contains: "(defrecord main_Circle [radius])", assertTrue
+  """ containsAll: {"(defrecord main_Rectangle [width height])" "(defrecord main_Circle [radius])"}
 ]
 
-// enum inside triple-quoted source is not parsed by the parser test path
-// (same as goEnumCodegen in goBackTests.niva — kept commented until the parser
-// supports enums in-string). Enum emit itself is still exercised via the
-// compiler pipeline when running from a real file.
-
 Test cljFunctionAsDefn = [
-  fileMain = """
+  Assert nivaToClj: """
     Int double -> Int = this * 2
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(defn main__core_Int__double [this]", assertTrue
-  clj contains: "(* this 2)", assertTrue
+  """ containsAll: {"(defn main__core_Int__double ^long [^long this]" "(* this 2)"}
 ]
 
 Test cljStringBuilderConstructor = [
-  fileMain = """
+  Assert nivaToClj: """
     b = StringBuilder new
     b append: "x"
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(StringBuilder.)", assertTrue
-  Assert that: (clj contains: "->core_StringBuilder") equals: false
+  """ containsAll: {"(StringBuilder.)"} containsNone: {"->core_StringBuilder"}
 ]
 
 Test cljDeclaresFunctionsBeforeDefinitions = [
@@ -325,7 +575,7 @@ Test cljDeclaresFunctionsBeforeDefinitions = [
     Int first -> Int = this second
     Int second -> Int = this + 1
   """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   clj = CljBackend fullFromIrModule: (result toIrModule)
 
   clj contains: "(declare main__core_Int__first main__core_Int__second)", assertTrue
@@ -334,23 +584,15 @@ Test cljDeclaresFunctionsBeforeDefinitions = [
 ]
 
 Test cljEntryIsBehindReloadSafeHook = [
-    fileMain = """
+    Assert nivaToClj: """
      x = 1
      y = 2
-    """
-    result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-    clj = CljBackend fullFromIrModule: (result toIrModule)
-    clj contains: "(defn __niva_entry! []", assertTrue
-    clj contains: "(let [x 1", assertTrue
-    clj contains: "y 2]", assertTrue
-    Assert that: (clj contains: "\n(let [x 1") equals: false
-    clj contains: "(defn -main [& args]", assertTrue
-    clj contains: "(System/setProperty \"niva.cli.args\" (pr-str (vec args)))", assertTrue
+    """ containsAll: {"(defn __niva_entry! []" "(let [x 1" "y 2]" "(defn -main [& args]" "(System/setProperty \"niva.cli.args\" (pr-str (vec args)))"} containsNone: {"\n(let [x 1"}
 ]
 
 Test cljCompilerCliArgsFollowMainArguments = [
   result = ResolverHelper resolve: #{"main" "Compiler cliArgs"}
-    entryPoint: "main" backend: "clj"
+    entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
   clj = CljBackend fullFromIrModule: (result toIrModule)
 
@@ -372,25 +614,14 @@ Test cljCompilerCliArgsFollowMainArguments = [
 ]
 
 Test cljProgramNamespaceGeneratesJavaMainClass = [
-  result = ResolverHelper resolve: #{"main" "1 echo"} entryPoint: "main" backend: "clj"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(ns main (:gen-class) (:require [niva.core]))", assertTrue
+  Assert nivaToClj: "1 echo" containsAll: {"(ns main (:gen-class) (:require [niva.core]))"}
 ]
 
 Test cljReplEmissionMode = [
-  fileMain = """
+  Assert nivaToClj: """
     x = 1
     x + 2
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-          debug: false mode: CljEmitMode.Repl
-
-  clj contains: "(ns niva.repl.session)", assertTrue
-  clj contains: "(def x 1)", assertTrue
-  clj contains: "(+ x 2)", assertTrue
-  Assert that: (clj contains: "(defn -main") equals: false
+  """ mode: CljEmitMode.Repl containsAll: {"(ns niva.repl.session)" "(def x 1)" "(+ x 2)"} containsNone: {"(defn -main"}
 ]
 
 Test cljReplEmitsOnlyCurrentEntryLines = [
@@ -398,7 +629,7 @@ Test cljReplEmitsOnlyCurrentEntryLines = [
     q = 42
     q + 8
   """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   ir = result toIrModuleFromEntryLine: 3
   clj = CljBackend fullFromIrModule: ir debug: false mode: CljEmitMode.Repl
 
@@ -412,7 +643,7 @@ Test cljReplTopLevelMutationUsesDef = [
     q <- q + 2
     q
   """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
+  result = fileMain testResolveMain
   ir = result toIrModuleFromEntryLine: 3
   clj = CljBackend fullFromIrModule: ir debug: false mode: CljEmitMode.Repl
 
@@ -421,183 +652,218 @@ Test cljReplTopLevelMutationUsesDef = [
 ]
 
 Test cljReplInitialMutationUsesPlainValue = [
-  fileMain = """
+  Assert nivaToClj: """
     mut q = 1
     q <- q + 2
     q
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-          debug: false mode: CljEmitMode.Repl
-
-  clj contains: "(def q 1)", assertTrue
-  clj contains: "(def q (+ q 2))", assertTrue
-  Assert that: (clj contains: "(atom 1)") equals: false
-  Assert that: (clj contains: "(reset! q") equals: false
+  """ mode: CljEmitMode.Repl containsAll: {"(def q 1)" "(def q (+ q 2))"} containsNone: {"(atom 1)" "(reset! q"}
 ]
 
 Test cljReplStateInitializersUsePlainValues = [
-  fileMain = """
+  Assert nivaToClj: """
     mut a = 1
     mut b = a + 1
     b
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-          debug: false mode: CljEmitMode.Repl
+  """ mode: CljEmitMode.Repl containsAll: {"(def a 1)" "(def b (+ a 1))"} containsNone: {"@a"}
+]
 
-  clj contains: "(def a 1)", assertTrue
-  clj contains: "(def b (+ a 1))", assertTrue
-  Assert that: (clj contains: "@a") equals: false
+Test cljReplUpdatesStateInsideBlocks = [
+  Assert nivaToClj: """
+    mut x = 0
+    [x < 3] whileTrue: [x <- x + 1]
+    x
+  """ mode: CljEmitMode.Repl containsAll: {"(.isInterrupted (Thread/currentThread))" "(def x (+ x 1))"}
+]
+
+Test cljReplKeepsDestructuredValues = [
+  Assert nivaToClj: """
+    type Person name: String age: Int
+    alice = Person name: "Alice" age: 24
+    {age name} = alice
+    age
+  """ mode: CljEmitMode.Repl containsAll: {"(def age age)" "(def name name)"}
+]
+
+Test cljReplCreatesMutableCollections = [
+  Assert nivaToClj: "items::mut List(Int) = {1 2}\nitems add: 3\nitems count"
+    mode: CljEmitMode.Repl containsAll: {"(def items (atom [1 2]))" "(niva.core/List__mut_add items 3)"}
+]
+
+// a REPL module has every package in one namespace, so another package's types come before main's functions
+Test cljReplDefinesEveryPackagesTypesBeforeFunctions = [
+  sources = #{
+    "main" "Shape describe -> String = | this\n| Circle => \"circle\"\n| Square => \"square\"\nColor isRed -> Bool = this == Color.Red\nCircle grow -> Circle = Circle radius: 2\nPoint sum -> Int = this x + this y"
+    "model.shapes" "union Shape =\n| Circle radius: Int\n| Square side: Int\nenum Color = Red | Green\ntype Point x: Int y: Int"
+  }
+  result = ResolverHelper resolve: sources entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  clj = CljBackend fullFromIrModule: (result toIrModule) debug: false mode: CljEmitMode.Repl
+
+  clj contains: "(defn main__model__shapes_Circle__grow ^niva.repl.session.model_shapes_Circle", assertTrue
+  clj substringBefore: "(defn ", assertCljContents: {
+    "(defrecord model_shapes_Circle [radius])"
+    "(defrecord model_shapes_Square [side])"
+    "(def model_shapes_Color_Red :model_shapes_Color_Red)"
+    "(defrecord model_shapes_Point [x y])"
+  } excludes: {}
+]
+
+Test cljReplModuleWithFolderPackageRunsOnBabashka = [
+  sources = #{
+    "main" "Shape size -> Int = | this\n| Circle => radius\n| Square => side\nshape::Shape = Square side: 3\nshape size echo"
+    "model.shapes" "union Shape =\n| Circle radius: Int\n| Square side: Int"
+  }
+  result = ResolverHelper resolve: sources entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  clj = CljBackend fullFromIrModule: (result toIrModule) debug: false mode: CljEmitMode.Repl
+  io = IO_Container new
+  root = ".niva_clj/repl-packages"
+  setupExit = io runProgram args: {"sh" "-c"
+    "rm -rf .niva_clj/repl-packages && mkdir -p .niva_clj/repl-packages/niva"}
+  Assert that: setupExit equals: 0
+  io writeFile file: root + "/main.clj" content: clj
+  io writeFile file: root + "/niva/core.clj" content: (CompilerConstants nivaCoreSource)
+
+  exit = io runProgramFromPath path: root args: {"sh" "-c" "bb -cp . main.clj > result.txt"}
+  Assert that: exit equals: 0
+  Assert that: (io readFile path: root + "/result.txt") equals: "3\n"
+  io deleteRecursively path: root
+]
+
+// a REPL module defines a record only if the session doesn't have it, and programs and hot reload are as before
+Test cljReplDefinesEachRecordOncePerSession = [
+  source = "type Point x: Int y: Int\nunion Shape =\n| Circle radius: Int\n| Square side: Int\np = Point x: 1 y: 2"
+  Assert nivaToClj: source mode: CljEmitMode.Repl containsAll: {
+    "(when-not (resolve 'main_Point) (eval '(defrecord main_Point [x y])))"
+    "(when-not (resolve 'main_Circle) (eval '(defrecord main_Circle [radius])))"
+    "(when-not (resolve 'main_Square) (eval '(defrecord main_Square [side])))"
+  }
+  Assert nivaToClj: source containsAll: {"(defrecord main_Point [x y])" "(defrecord main_Circle [radius])"} containsNone: {"(eval '"}
+  Assert nivaToClj: source mode: CljEmitMode.HotReload containsAll: {
+    "^:clj-reload/keep (defrecord main_Point [x y])"
+    "^:clj-reload/keep (defrecord main_Circle [radius])"
+  } containsNone: {"(eval '"}
+]
+
+// a line loaded into the session after the module keeps its records, so the module's values still match
+Test cljReplLineAfterModuleRunsOnBabashka = [
+  fileMain = "union Shape =\n| Circle radius: Int\n| Square side: Int\nShape size -> Int = | this\n  | Circle => radius\n  | Square => side\nshape::Shape = Square side: 3\nshape size echo"
+  result = fileMain testResolveMain
+  Assert that: result db listOfErrors count equals: 0
+  full = CljBackend fullFromIrModule: (result toIrModule) debug: false mode: CljEmitMode.Repl
+  line = CljBackend fullFromIrModule: (result toIrModuleFromEntryLine: 8) debug: false mode: CljEmitMode.Repl
+  io = IO_Container new
+  root = ".niva_clj/repl-line"
+  setupExit = io runProgram args: {"sh" "-c"
+    "rm -rf .niva_clj/repl-line && mkdir -p .niva_clj/repl-line/niva"}
+  Assert that: setupExit equals: 0
+  io writeFile file: root + "/full.clj" content: full
+  io writeFile file: root + "/line.clj" content: line
+  io writeFile file: root + "/niva/core.clj" content: (CompilerConstants nivaCoreSource)
+
+  exit = io runProgramFromPath path: root args: {"sh" "-c"
+    "bb -cp . -e '(load-file \"full.clj\") (load-file \"line.clj\") nil' > result.txt"}
+  Assert that: exit equals: 0
+  Assert that: (io readFile path: root + "/result.txt") equals: "3\n3\n"
+  io deleteRecursively path: root
 ]
 
 Test cljProgramMutVarUsesLocalAtom = [
-  fileMain = """
+  Assert nivaToClj: """
     mut c = 3
     c <- 4
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  Assert that: (clj contains: "__niva_state_uninitialized") equals: false
-  Assert that: (clj contains: "^:clj-reload/keep") equals: false
-  clj contains: "(defn __niva_entry! []\n  (let [c (atom 3)", assertTrue
-  Assert that: (clj contains: "(reset! c 3)") equals: false
-  clj contains: "(reset! c 4)", assertTrue
+  """ containsAll: {"(defn __niva_entry! []\n  (let [c (atom 3)" "(reset! c 4)"} containsNone: {"__niva_state_uninitialized" "^:clj-reload/keep" "(reset! c 3)"}
 ]
 
 Test cljHotReloadMutVarUsesPersistentAtom = [
-  fileMain = """
+  Assert nivaToClj: """
     mut c = 3
     c <- 4
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-    debug: false mode: CljEmitMode.HotReload
-
-  clj contains: "(def ^:private __niva_state_uninitialized (Object.))", assertTrue
-  clj contains: "^:clj-reload/keep (def c (atom __niva_state_uninitialized))", assertTrue
-  Assert that: (clj contains: "(defn __niva_entry! []\n  (let [c (atom 3)") equals: false
-  clj contains: "(reset! c 3)", assertTrue
-  clj contains: "(reset! c 4)", assertTrue
+  """ mode: CljEmitMode.HotReload containsAll: {
+    "(def ^:private __niva_state_uninitialized (Object.))"
+    "^:clj-reload/keep (def c (atom __niva_state_uninitialized))"
+    "(reset! c 3)"
+    "(reset! c 4)"
+  } containsNone: {"(defn __niva_entry! []\n  (let [c (atom 3)"}
 ]
 
 Test cljWhileTrueUnwrapsLambdas = [
-  fileMain = """
+  Assert nivaToClj: """
     mut c = 3
     [c > 0] whileTrue: [c <- c - 1]
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
+  """ containsAll: {"(while " "(> @c 0)" "(reset! c (- @c 1))"}
+]
 
-  clj contains: "(while ", assertTrue
-  clj contains: "(> @c 0)", assertTrue
-  clj contains: "(reset! c (- @c 1))", assertTrue
+Test cljInlineForEachCodegen = [
+  Assert nivaToClj: """
+    mut total = 0
+    {1 2 3} forEach: [item::Int -> total <- total + item]
+    total echo
+  """ containsAll: {"(while (< @__niva_inline_index" "(reset! total (+ @total item))"} containsNone: {"List__forEach" "(while (("}
 ]
 
 Test cljCoreCallGoesToCoreNs = [
-  fileMain = """
+  Assert nivaToClj: """
     1 echo
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(niva.core/Any__echo 1)", assertTrue
-  clj contains: "[niva.core]", assertTrue
+  """ containsAll: {"(niva.core/Any__echo 1)" "[niva.core]"}
 ]
 
 Test cljCustomBinaryOnCoreReceiverUsesDeclaringPackage = [
-  fileMain = """
+  Assert nivaToClj: """
     String - x::String -> Bool = [
       true
     ]
     "en" - "sas", echo
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(defn main__core_String__- [this x] true)", assertTrue
-  clj contains: "(main__core_String__- \"en\" \"sas\")", assertTrue
-  Assert that: (clj contains: "niva.core/String__-") equals: false
+  """ containsAll: {"(defn main__core_String__- [^String this ^String x] true)" "(main__core_String__- \"en\" \"sas\")"} containsNone: {"niva.core/String__-"}
 ]
 
 Test cljGenericEchoKeepsValue = [
-  fileMain = """
+  Assert nivaToClj: """
     x = 1 echo
     y = x + 2
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(niva.core/Any__echo 1)", assertTrue
-  clj contains: "(+ x 2)", assertTrue
+  """ containsAll: {"(niva.core/Any__echo 1)" "(+ x 2)"}
 ]
 
 Test cljUnitUsesUnitKeyword = [
-  fileMain = """
+  Assert nivaToClj: """
     Unit sas -> Unit = [
       ()
     ]
     () sas echo
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: ":unit", assertTrue
-  clj contains: "(defn main__core_Unit__sas [this] (let [_ :unit] :unit))", assertTrue
+  """ containsAll: {":unit" "(defn main__core_Unit__sas [this] (let [_ :unit] :unit))"}
 ]
 
 Test cljGenericReceiverGetsSpecializedFunction = [
-  fileMain = """
+  Assert nivaToClj: """
     type Person name: String
     p = Person name: "Alice"
     T sas = "hii!"
     p sas
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-  clj echo
-  clj contains: "(declare main__T__sas main__main_Person__sas main_Person__sas)", assertTrue
-  clj contains: "(defn main_Person__sas [this]", assertTrue
+  """ containsAll: {"(declare main__T__sas main__main_Person__sas main_Person__sas)" "(defn main_Person__sas ^String [^niva.generated.main.main_Person this]"}
 ]
 
 Test cljGenericReceiverPreservesNestedGenericTypes = [
-  fileMain = """
+  Assert nivaToClj: """
     type Box(T) value: T
     Box(T) keep: List(T) -> Unit = ()
     b = Box value: 1
     b keep: {2}
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(defn main_Box__core_Int__keep [this keep]", assertTrue
+  """ containsAll: {"(defn main_Box__core_Int__keep [^niva.generated.main.main_Box this keep]"}
 ]
 
 Test cljGenericArgumentAndUnaryOverloadAreDistinct = [
-  fileMain = """
+  Assert nivaToClj: """
     type Person name: String
     p = Person name: "Alice"
     Person sas: T -> String = "qwfqwf"
     T sas = "Sas"
     p sas: 42
     p sas
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(defn main_Person__sas__core_Int [this sas]", assertTrue
-  clj contains: "(defn main_Person__sas__0 [this]", assertTrue
+  """ containsAll: {"(defn main_Person__sas__core_Int ^String [^niva.generated.main.main_Person this ^long sas]" "(defn main_Person__sas__0 ^String [^niva.generated.main.main_Person this]"}
 ]
 
 Test cljMatchByTypeUsesCondpInstance = [
-  fileMain = """
+  Assert nivaToClj: """
     union Shape =
     | Rectangle width: Int height: Int
     | Circle radius: Int
@@ -607,91 +873,53 @@ Test cljMatchByTypeUsesCondpInstance = [
     area = | shape
     | Rectangle => shape width * shape height
     | Circle => shape radius
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "condp instance?", assertTrue
-  clj contains: "main_Rectangle", assertTrue
-  clj contains: "main_Circle", assertTrue
+  """ containsAll: {"condp instance?" "main_Rectangle" "main_Circle"}
 ]
 
 Test cljMatchByValueUsesCond = [
-  fileMain = """
+  Assert nivaToClj: """
     x = 1
     y = | x
     | 1 => 10
     | 2 => 20
     |=> 30
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(cond", assertTrue
-  clj contains: ":else 30", assertTrue
+  """ containsAll: {"(cond" ":else 30"}
 ]
 
 Test cljCollectionLiterals = [
-  fileMain = """
+  Assert nivaToClj: """
     xs = {1 2 3}
     ys = #(1 2 3)
     zs = #{"a" 1 "b" 2}
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "[1 2 3]", assertTrue
-  clj contains: "#{1 2 3}", assertTrue
-  clj contains: "{\"a\" 1 \"b\" 2}", assertTrue
+  """ containsAll: {"[1 2 3]" "#{1 2 3}" "{\"a\" 1 \"b\" 2}"}
 ]
 
 Test cljRawStringLiteral = [
-  quote = "\""
-  triple = quote + quote + quote
-  fileMain = "x = " + triple + "hello\nworld" + triple
-
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  Assert that: (clj contains: "\"\"\"") equals: false
-  Assert that: (clj contains: "\"hello\\nworld\"") equals: true
+  Assert nivaToClj: ("x = " + ((34 toChar) toString) + ((34 toChar) toString) + ((34 toChar) toString) + "hello\nworld" + ((34 toChar) toString) + ((34 toChar) toString) + ((34 toChar) toString)) containsAll: {"\"hello\\nworld\""} containsNone: {"\"\"\""}
 ]
 
 Test cljEscapedCharLiterals = [
-  fileMain = """
+  Assert nivaToClj: """
     newline = '\n'
     tab = '\t'
     space = ' '
     backslash = '\\'
-  """
-
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "\\newline", assertTrue
-  clj contains: "\\tab", assertTrue
-  clj contains: "\\space", assertTrue
-  clj contains: "\\\\", assertTrue
+  """ containsAll: {"\\newline" "\\tab" "\\space" "\\\\"}
 ]
 
 Test cljFieldGetUsesKeyword = [
-  fileMain = """
+  Assert nivaToClj: """
     type Person
       name: String
       age: Int
 
     alice = Person name: "Alice" age: 24
     n = alice name
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(->main_Person \"Alice\" 24)", assertTrue
-  clj contains: "(:name alice)", assertTrue
+  """ containsAll: {"(->main_Person \"Alice\" 24)" "(:name alice)"}
 ]
 
 Test cljImmutableNestedCopyUpdate = [
-  fileMain = """
+  Assert nivaToClj: """
     type Money value: Int currency: String
     type Wallet money: Money id: Int
     type Person wallet: Wallet name: String
@@ -700,125 +928,83 @@ Test cljImmutableNestedCopyUpdate = [
       wallet: (Wallet money: (Money value: 1 currency: "EUR") id: 7)
       name: "Alice"
     updated = person wallet money value <- 13
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains:
-    "(->main_Person (->main_Wallet (->main_Money 13 (:currency (:money (:wallet person)))) (:id (:wallet person))) (:name person))",
-    assertTrue
-  Assert that: (clj contains: "reset!") equals: false
+  """ containsAll: {"(->main_Person (->main_Wallet (->main_Money 13 (:currency (:money (:wallet person)))) (:id (:wallet person))) (:name person))"} containsNone: {"reset!"}
 ]
 
 Test cljBindEmitInline = [
-  bindFile = """
-    Int double -> Int = Bind emit: "(* $0 2)"
-  """
-  fileMain = """
-    x = 21 double
-  """
-  result = ResolverHelper resolve: #{"main" fileMain "main.bind" bindFile} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(* 21 2)", assertTrue
-  Assert that: (clj contains: "(defn main__core_Int__double") equals: false
+  Assert nivaFilesToClj: #{
+    "main" "x = 21 double"
+    "main.bind" "Int double -> Int = Bind emit: \"(* $0 2)\""
+  } containsAll: {"(* 21 2)"} containsNone: {"(defn main__core_Int__double"}
 ]
 
 Test cljBindEmitRawStringInline = [
-  quote = "\""
-  triple = quote + quote + quote
-  bindFile = "Int foo -> Int = Bind emit: " + triple + "(+ $0 1)" + triple
-  fileMain = "x = 41 foo"
-
-  result = ResolverHelper resolve: #{"main" fileMain "main.bind" bindFile} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(+ 41 1)", assertTrue
-  Assert that: (clj contains: "\"\"(+ 41 1)\"\"") equals: false
+  Assert nivaFilesToClj: #{
+    "main" "x = 41 foo"
+    "main.bind" ("Int foo -> Int = Bind emit: " + ((34 toChar) toString) + ((34 toChar) toString) + ((34 toChar) toString) + "(+ $0 1)" + ((34 toChar) toString) + ((34 toChar) toString) + ((34 toChar) toString))
+  } containsAll: {"(+ 41 1)"} containsNone: {"\"\"(+ 41 1)\"\""}
 ]
 
-// Clojure preserves the declared external function name. The receiver is the
-// first Clojure arg.
 Test cljBindByNameInstance = [
-  bindFile = """
-    String upper-case -> String = []
-  """
-  fileMain = """
-    a = "hi" upper-case
-  """
-  result = ResolverHelper resolve: #{"main" fileMain "clojure.string.bind" bindFile} entryPoint: "main"
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(clojure.string/upper-case \"hi\")", assertTrue
-  clj contains: "[clojure.string]", assertTrue
+  Assert nivaFilesToClj: #{
+    "main" "a = \"hi\" upper-case"
+    "clojure.string.bind" "String upper-case -> String = Bind pkg: \"clojure.string\" name: \"upper-case\""
+  } containsAll: {"(clojure.string/upper-case \"hi\")" "[clojure.string]"}
 ]
 
-// Static bind: the receiver type is not part of the external call arguments.
 Test cljBindByNameStatic = [
-  bindFile = """
-    static String parse-long: String -> Int = []
-  """
-  fileMain = """
-    x = String parse-long: "42"
-  """
-  result = ResolverHelper resolve: #{"main" fileMain "clojure.core.bind" bindFile} entryPoint: "main"
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(clojure.core/parse-long \"42\")", assertTrue
-  clj contains: "[clojure.core]", assertTrue
+  Assert nivaFilesToClj: #{
+    "main" "x = String parse-long: \"42\""
+    "clojure.core.bind" "static String parse-long: String -> Int = Bind pkg: \"clojure.core\" name: \"parse-long\""
+  } containsAll: {"(clojure.core/parse-long \"42\")" "[clojure.core]"}
 ]
 
-// A multi-expression body in a bind file remains a normal function, while its
-// ordinary Bind emit expression is still emitted inline in that function.
 Test cljBindEmitInBody = [
-  bindFile = """
-    Int compute -> Int = [
-      a::Int = Bind emit: "(+ 1 41)"
-      ^ a
-    ]
-  """
-  fileMain = """
-    x = 0 compute
-  """
-  result = ResolverHelper resolve: #{"main" fileMain "main.bind" bindFile} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
+  Assert nivaFilesToClj: #{
+    "main" "x = 0 compute"
+    "main.bind" """
+      Int compute -> Int = [
+        a::Int = Bind emit: "(+ 1 41)"
+        ^ a
+      ]
+    """
+  } containsAll: {"(+ 1 41)" "(defn main__core_Int__compute"}
+]
 
-  clj contains: "(+ 1 41)", assertTrue
-  clj contains: "(defn main__core_Int__compute", assertTrue
+// a call without arguments is not a bind emit so its empty args stay unread
+Test cljCallWithoutArgs = [
+  Assert nivaToClj: """
+    type Input
+      name: String
+
+    static Input sas = 42 echo
+
+    Input sas
+
+    1 echo
+  """ containsAll: {"(main_Input__sas__ctor_0)"}
 ]
 
 Test cljDestructure = [
-  fileMain = """
+  Assert nivaToClj: """
     type Person
       name: String
       age: Int
 
     alice = Person name: "Alice" age: 24
     {age name} = alice
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "{age :age name :name}", assertTrue
+  """ containsAll: {"{age :age name :name}"}
 ]
 
 Test cljAtomIdentifierAsKeyword = [
-  fileMain = """
+  Assert nivaToClj: """
     color = #red
     other = #blue
-  """
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "color :red", assertTrue
-  clj contains: "other :blue", assertTrue
+  """ containsAll: {"color :red" "other :blue"}
 ]
 
 Test cljErrorDomainThrowCodegen = [
-  fileMain = """
+  Assert nivaToClj: """
     errordomain MyError =
     | Error1 text: String
     | Error2 code: Int
@@ -827,20 +1013,37 @@ Test cljErrorDomainThrowCodegen = [
       (Error2 code: 404) throw
       ^ 42
     ]
-  """
+  """ containsAll: {"(defrecord main_Error1 [text nivaMessage])" "(defrecord main_Error2 [code nivaMessage])" "(->main_Error2 404 \"\")" "(throw (ex-info (str __cljErr) {:value __cljErr}))"}
+]
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
+Test cljTailThrowInMatchBranches = [
+  Assert nivaToClj: """
+    errordomain E =
+    | Bad text: String
+    | Absent
 
-  clj contains: "(defrecord main_Error1 [text])", assertTrue
-  clj contains: "(defrecord main_Error2 [code])", assertTrue
-  // JVM throws only Throwables: the error record is wrapped in an ex-info
-  clj contains: "(->main_Error2 404)", assertTrue
-  clj contains: "(throw (ex-info (str __cljErr) {:value __cljErr}))", assertTrue
+    Bool remove -> Unit!{Bad} = [
+      | this
+      | true => [Bad text: "missing", throw]
+      |=> []
+    ]
+
+    Bool read -> String!{Bad} = [
+      | this
+      | true => [Bad text: "missing", throw]
+      |=> "ok"
+    ]
+
+    Unit fail -> Unit!{Absent} = [Absent throw]
+  """ containsAll: {
+    "(->main_Bad \"missing\" \"\")"
+    "(->main_Absent)"
+    "(throw (ex-info (str __cljErr) {:value __cljErr}))"
+  } containsNone: {"niva.core/Error__throw"}
 ]
 
 Test cljErrorDomainHandledMatchCodegen = [
-  fileMain = """
+  Assert nivaToClj: """
     errordomain MyError =
     | Error1 text: String
     | Error2 code: Int
@@ -857,25 +1060,11 @@ Test cljErrorDomainHandledMatchCodegen = [
                 |=> [it]
       ^ default
     ]
-  """
-
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  // with an else branch, the success/handled plumbing hides in niva.core/handling
-  clj contains: "(niva.core/handling [it", assertTrue
-  clj contains: "[niva.core]", assertTrue
-  clj contains: "(condp instance? it", assertTrue
-  clj contains: "main_Error1 0", assertTrue
-  clj contains: "main_Error2 1", assertTrue
-  // unhandled errors -> sentinel, which the macro turns into a re-throw
-  clj contains: ":niva.core/miss", assertTrue
-  Assert that: (clj contains: ":niva-ok") equals: false
-  Assert that: (clj contains: ":niva-done") equals: false
+  """ containsAll: {"(niva.core/handling [it" "[niva.core]" "(condp instance? it" "main_Error1 0" "main_Error2 1" ":niva.core/miss"} containsNone: {":niva-ok" ":niva-done"}
 ]
 
 Test cljErrorDomainMatchByCoreErrorCodegen = [
-  fileMain = """
+  Assert nivaToClj: """
     errordomain MyError =
     | Error1 text: String
     | Error2 code: Int
@@ -891,21 +1080,11 @@ Test cljErrorDomainMatchByCoreErrorCodegen = [
                 |=> [it]
       ^ default
     ]
-  """
-
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  // the base `Error` type has no runtime class, so Object is the catch-all
-  clj contains: "(niva.core/handling [it", assertTrue
-  clj contains: "Object 0", assertTrue
-  clj contains: ":niva.core/miss", assertTrue
+  """ containsAll: {"(niva.core/handling [it" "Object 0" ":niva.core/miss"}
 ]
 
-// A ByError match with no else branch needs no success/handled bookkeeping:
-// it emits a plain, idiomatic try/catch/condp with an unhandled re-throw.
 Test cljErrorDomainNoElseMatchCodegen = [
-  fileMain = """
+  Assert nivaToClj: """
     errordomain MyError =
     | Error1 text: String
     | Error2 code: Int
@@ -920,25 +1099,18 @@ Test cljErrorDomainNoElseMatchCodegen = [
         | Error1 => [0]
         | Error2 => [1]
     ]
-  """
-
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(catch clojure.lang.ExceptionInfo __cljErr", assertTrue
-  clj contains: "(:value (ex-data __cljErr))", assertTrue
-  clj contains: "(condp instance? it", assertTrue
-  clj contains: "main_Error1 0", assertTrue
-  clj contains: "main_Error2 1", assertTrue
-  // the condp default re-throws so an unexpected error would keep propagating
-  clj contains: "(throw __cljErr)", assertTrue
-  // no macro and no tuples for the else-less shape
-  Assert that: (clj contains: "niva.core/handling") equals: false
-  Assert that: (clj contains: ":niva-ok") equals: false
+  """ containsAll: {
+    "(catch clojure.lang.ExceptionInfo __cljErr"
+    "(:value (ex-data __cljErr))"
+    "(condp instance? it"
+    "main_Error1 0"
+    "main_Error2 1"
+    "(throw __cljErr)"
+  } containsNone: {"niva.core/handling" ":niva-ok"}
 ]
 
 Test cljTryKeepsExpression = [
-  fileMain = """
+  Assert nivaToClj: """
     errordomain MyError =
     | Error1 text: String
 
@@ -948,42 +1120,24 @@ Test cljTryKeepsExpression = [
     ]
 
     value = () foo try
-  """
-
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(main__core_Unit__foo :unit)", assertTrue
-  Assert that: (clj contains: "niva.core/Unit__try") equals: false
+  """ containsAll: {"(main__core_Unit__foo :unit)"} containsNone: {"niva.core/Unit__try"}
 ]
 
 Test cljTryPanicsOnNull = [
-  fileMain = """
+  Assert nivaToClj: """
     value::Int? = null
     result = value try
-  """
-
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(nil? __tryValue)", assertTrue
-  clj contains: "try on null", assertTrue
+  """ containsAll: {"(nil? __tryValue)" "try on null"}
 ]
 
 Test cljCoreErrorThrowUsesSentinel = [
-  fileMain = """
+  Assert nivaToClj: """
     Error throw
-  """
-
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(niva.core/Error__throw :niva.core/Error)", assertTrue
-  Assert that: (clj contains: "core_Error") equals: false
+  """ containsAll: {"(niva.core/Error__throw :niva.core/Error)"} containsNone: {"core_Error"}
 ]
 
 Test cljCoreErrorFromCallbackUsesErrorMatch = [
-  fileMain = """
+  Assert nivaToClj: """
     Int sas -> Int! = [
       1 > 2 ifTrue: [Error throwWithMsg: "hello"]
       1
@@ -992,13 +1146,375 @@ Test cljCoreErrorFromCallbackUsesErrorMatch = [
     | 1 sas
     | Error => ["handled" echo]
     |=> ["success" echo]
+  """ containsAll: {"(niva.core/handling [it" "Object (niva.core/Any__echo \"handled\")"} containsNone: {":niva.core/Error (let"}
+]
+
+Test cljInterpolatedStringConcat = [
+  Assert nivaToClj: ("type Point\n  x: Int\n\nn = 5\np = Point x: 1\nt = " + ((34 toChar) toString) + ("$") + "[n + 1] of " + ("$") + "[p]" + ((34 toChar) toString) + "\n") containsAll: {
+    "(str (str (niva.core/Any__toString (+ n 1)) \" of \") (niva.core/Any__toString p))"
+  }
+]
+
+Test cljRangeUntilExclusive = [
+  Assert nivaToClj: "r = 1..<3" containsAll: {"(niva.core/Int__rangeUntil 1 3)"}
+]
+
+// a `^` the backend can't put in tail position is reported, not dropped
+Test cljEarlyReturnInLoopOrValueIsReported = [
+  fileMain = """
+    List(Int) hasThree -> Bool = [
+      this forEach: [it == 3 ifTrue: [^ true]]
+      false
+    ]
+    Int inValue -> String = [
+      s = this > 0 ifTrue: [^ "returned"] ifFalse: ["kept"]
+      s + "!"
+    ]
+    Int inBranch -> String = [
+      this > 0 ifTrue: [^ "positive"]
+      "not positive"
+    ]
+  """
+  result = fileMain testResolveMain
+  Assert that: result db listOfErrors count equals: 0
+  ctx = CljContext newDebug: false
+  sb = StringBuilder new
+  (result toIrModule) packages first functions forEach: [CljBackend emitFunction: it ctx: ctx sb: sb]
+
+  Assert that: ctx unsupportedReturns count equals: 3
+  ctx unsupportedReturns toList first contains: "can't return from here", assertTrue
+]
+
+Test cljListEquality = [
+  Assert nivaToClj: """
+    ({1 2} == {1 2}) echo
+    ({1 2} != {1 3}) echo
+  """ containsAll: {"(= [1 2] [1 2])" "(not= [1 2] [1 3])"}
+]
+
+Test cljDeclaredEqIsCalled = [
+  Assert nivaToClj: """
+    type Point x: Int y: Int
+    Point == other::Point -> Bool = x == other x
+    p1 = Point x: 1 y: 2
+    p2 = Point x: 1 y: 3
+    (p1 == p2) echo
+    (p1 != p2) echo
+  """ containsAll: {"(niva.core/Any__echo (main_Point__== p1 p2))" "(niva.core/Any__echo (= (main_Point__== p1 p2) false))"}
+]
+
+Test cljMutListOfBranchesIsAtom = [
+  Assert nivaToClj: """
+    union Expr = | Num v: Int | Sym name: String
+    l::mut List(Expr) = {(Num v: 1)}
+    l add: (Sym name: "y")
+  """ containsAll: {"(let [l (atom [(->main_Num 1)])"}
+]
+
+Test cljStringsAreOrderedWithCompare = [
+  Assert nivaToClj: """
+    a = "apple"
+    b = "banana"
+    (a < b) echo
+    (a >= b) echo
+    (1 < 2) echo
+    (a + b) echo
+  """ containsAll: {"(< (compare a b) 0)" "(>= (compare a b) 0)" "(< 1 2)" "(str a b)"}
+]
+
+Test cljInjectIntoCallsRuntimeFunction = [
+  fileMain = """
+    ({1 2 3} inject: 0 into: [acc, x -> acc + x]) echo
   """
 
-  result = ResolverHelper resolve: #{"main" fileMain} entryPoint: "main" backend: "clj"
+  result = fileMain testResolveMain
   Assert that: result db listOfErrors count equals: 0
   clj = CljBackend fullFromIrModule: (result toIrModule)
 
-  clj contains: "(niva.core/handling [it", assertTrue
-  clj contains: "Object (niva.core/Any__echo \"handled\")", assertTrue
-  Assert that: (clj contains: ":niva.core/Error (let") equals: false
+  // the call inject:into: compiles to has to be the function the runtime defines
+  clj contains: "(niva.core/List__inject__into ", assertTrue
+  Assert that: (CompilerConstants nivaCoreSource contains: "(defn List__inject__into ") equals: true
+]
+
+Test cljSortedWithCallsRuntimeFunction = [
+  fileMain = """
+    ({3 1 2} sortedWith: [a, b -> a - b]) echo
+  """
+
+  result = fileMain testResolveMain
+  Assert that: result db listOfErrors count equals: 0
+  clj = CljBackend fullFromIrModule: (result toIrModule)
+
+  clj contains: "(niva.core/List__sortedWith ", assertTrue
+  Assert that: (CompilerConstants nivaCoreSource contains: "(defn List__sortedWith ") equals: true
+]
+
+// a core method on an operator calls the runtime's word for it, as on Go
+Test cljCollectionOperatorsCallRuntimeWords = [
+  fileMain = """
+    ({1 2} + {3}) echo
+    (#(1 2) + #(3)) echo
+    (#(1 2) - #(1)) echo
+    (#{1 2} + #{3 4}) echo
+    (#{1 2 3 4} - 1) echo
+  """
+
+  result = fileMain testResolveMain
+  Assert that: result db listOfErrors count equals: 0
+  clj = CljBackend fullFromIrModule: (result toIrModule)
+
+  {"List__plus" "Set__plus" "Set__minus" "Map__plus" "Map__minus"} forEach: [name ->
+    clj contains: "(niva.core/$name ", assertTrue
+    Assert that: (CompilerConstants nivaCoreSource contains: "(defn $name ") equals: true
+  ]
+  Assert that: (clj contains: "__+") equals: false
+  Assert that: (clj contains: "__-") equals: false
+]
+
+Test cljAnyCallsRuntimeFunction = [
+  fileMain = """
+    ({1 2} any: [it > 1]) echo
+  """
+
+  result = fileMain testResolveMain
+  Assert that: result db listOfErrors count equals: 0
+  clj = CljBackend fullFromIrModule: (result toIrModule)
+
+  clj contains: "(niva.core/List__any ", assertTrue
+  Assert that: (CompilerConstants nivaCoreSource contains: "(defn List__any ") equals: true
+]
+
+Test cljCollectionOperatorsAndAnyRunOnBabashka = [
+  fileMain = """
+    ({1 2} + {3}) echo
+    (#(1 2) - #(1)) echo
+    ({1 2} any: [it > 1]) echo
+    ({1 2} any: [it > 5]) echo
+  """
+  result = fileMain testResolveMain
+  Assert that: result db listOfErrors count equals: 0
+  output = CljBackend fullOutputFromIrModuleForTarget: (result toIrModule)
+    debug: false mode: CljEmitMode.Program target: CljTarget.Bb
+  io = IO_Container new
+  root = ".niva_clj/collection-ops"
+  setupExit = io runProgram args: {"sh" "-c"
+    "rm -rf .niva_clj/collection-ops && mkdir -p .niva_clj/collection-ops/niva/generated"}
+  Assert that: setupExit equals: 0
+  output files forEach: [relativePath, content ->
+    io writeFile file: root + "/" + relativePath :content
+  ]
+  io writeFile file: root + "/niva/core.clj" content: (CompilerConstants nivaCoreSource)
+
+  exit = io runProgramFromPath path: root args: {"sh" "-c" "bb -cp . -m niva.generated.main > result.txt"}
+  Assert that: exit equals: 0
+  Assert that: (io readFile path: root + "/result.txt") equals: "{1 2 3}\n#(2)\ntrue\nfalse\n"
+  io deleteRecursively path: root
+]
+
+Test cljBindHostErrorWrapping = [
+  sourceMap = #{
+    "main" """
+      Unit main -> Unit = [
+        | "x" readFile
+        | Error => "bad" echo
+        |=> it echo
+      ]
+    """,
+    "main.bind" """
+      String readFile -> String!Error =
+        Bind pkg: "clojure.core" name: "slurp"
+    """
+  }
+  result = ResolverHelper resolve: sourceMap entryPoint: "main"
+  clj = CljBackend fullFromIrModule: (result toIrModule)
+  clj echo
+]
+
+// the wrapper keeps the original Throwable as the ex-info cause and under :nivaHostError
+Test cljBindHostErrorPreservationCodegen = [
+  sourceMap = #{
+    "main" """
+      errordomain FsError =
+      | ReadFailed
+
+      String probe -> String!{ReadFailed} = [
+        ^ this readMissing
+      ]
+      "ready" echo
+    """,
+    "main.bind" """
+      String readMissing -> String!{ReadFailed} =
+        Bind emit: "(slurp $0)"
+    """
+  }
+  result = ResolverHelper resolve: sourceMap entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  output = CljBackend fullOutputFromIrModule: (result toIrModule)
+    debug: false mode: CljEmitMode.Program
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
+  main assertCljContents: {
+    ":nivaHostError __cljBindError"
+    // the caught Throwable is passed as the ex-info cause (third arg)
+    ":nivaHostError __cljBindError} __cljBindError)"
+  } excludes: {}
+]
+
+// shared probe: a function that performs a failing host call and lets it propagate,
+// so a host-boundary catch can inspect the preserved cause chain and stack trace
+IO_Container writeHostErrorProbeFilesTo(root): String -> Unit = [
+  io = this
+  sourceMap = #{
+    "main" """
+      errordomain FsError =
+      | ReadFailed
+
+      String probe -> String!{ReadFailed} = [
+        ^ this readMissing
+      ]
+      "ready" echo
+    """,
+    "main.bind" """
+      String readMissing -> String!{ReadFailed} =
+        Bind emit: "(slurp $0)"
+    """
+  }
+  result = ResolverHelper resolve: sourceMap entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  output = CljBackend fullOutputFromIrModule: (result toIrModule)
+    debug: false mode: CljEmitMode.Program
+  output files forEach: [relativePath, content ->
+    io writeFile file: root + "/" + relativePath :content
+  ]
+  io writeFile file: root + "/niva/core.clj" content: (CompilerConstants nivaCoreSource)
+  io writeFile file: root + "/deps.edn" content: "{:paths [\".\"]}\n"
+  // a host-boundary harness: catch the ExceptionInfo and report the preserved metadata
+  io writeFile file: root + "/harness.clj" content: """
+(require 'niva.generated.main)
+(try
+  (niva.generated.main/main__core_String__probe "/no/such/file/niva_clj_test_xyz")
+  (println "NOERROR")
+  (catch clojure.lang.ExceptionInfo e
+    (let [c (.getCause e) d (ex-data e)]
+      (println (str "HASCAUSE=" (some? c)))
+      (println (str "HASHOSTERR=" (contains? d :nivaHostError)))
+      (println (str "SAME=" (identical? c (:nivaHostError d))))
+      (println (str "STACKPOS=" (boolean (and c (pos? (count (.getStackTrace c))))))))))
+"""
+  ()
+]
+
+// Clojure JVM: the original Throwable, its identity, and its stack trace survive wrapping
+Test cljBindHostErrorPreservedAtBoundaryJvm = [
+  io = IO_Container new
+  root = ".niva_clj/host-error-jvm"
+  setupExit = io runProgram args: {"sh" "-c" "rm -rf .niva_clj/host-error-jvm && mkdir -p .niva_clj/host-error-jvm/niva/generated"}
+  Assert that: setupExit equals: 0
+  io writeHostErrorProbeFilesTo: root
+  exit = io runProgramFromPath path: root args: {"sh" "-c" "clojure -M harness.clj > result.txt 2>&1"}
+  out = io readFile path: root + "/result.txt"
+  Assert that: exit equals: 0
+  out assertCljContents: {"HASCAUSE=true" "HASHOSTERR=true" "SAME=true" "STACKPOS=true"} excludes: {"NOERROR"}
+  io deleteRecursively path: root
+]
+
+// Babashka: cause chain and a non-empty stack trace are preserved under SCI too
+Test cljBindHostErrorPreservedAtBoundaryBb = [
+  io = IO_Container new
+  root = ".niva_clj/host-error-bb"
+  setupExit = io runProgram args: {"sh" "-c" "rm -rf .niva_clj/host-error-bb && mkdir -p .niva_clj/host-error-bb/niva/generated"}
+  Assert that: setupExit equals: 0
+  io writeHostErrorProbeFilesTo: root
+  exit = io runProgramFromPath path: root args: {"sh" "-c" "bb -cp . harness.clj > result.txt 2>&1"}
+  out = io readFile path: root + "/result.txt"
+  Assert that: exit equals: 0
+  out assertCljContents: {"HASCAUSE=true" "HASHOSTERR=true" "SAME=true" "STACKPOS=true"} excludes: {"NOERROR"}
+  io deleteRecursively path: root
+]
+
+Test cljHostTypeSkipsRecordAndImportsJavaClass = [
+  bindSource = """
+    host type Vec2 = com.example.Point
+
+    constructor Vec2 at(x): Int y(y): Int -> Vec2 =
+      Bind imports: #("java:com.example.Point") emit: "(com.example.Point. $0 $1)"
+
+    extend Vec2 [
+      on getX -> Int = Bind imports: #() emit: "(.x $0)"
+    ]
+  """
+  result = ResolverHelper resolve: #{
+    "main" """Unit main -> Unit = [
+  a = Vec2 at: 1 y: 2
+  a getX echo
+  ()
+]"""
+    "demo.bind" bindSource
+  } entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  clj = CljBackend fullFromIrModule: (result toIrModule)
+  clj assertCljContents: {
+    "(:import com.example.Point)"
+    "(com.example.Point. 1 2)"
+    "(.x a)"
+  } excludes: {"defrecord"}
+]
+
+Test cljHostDepsReachIrModule = [
+  bindSource = "host deps: [\"org.clojure/core.match {:mvn/version \\\"1.1.0\\\"}\"]"
+  result = ResolverHelper resolve: #{
+    "main" "Unit main -> Unit = [\"x\" echo\n()]"
+    "demo.bind" bindSource
+  } entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  Assert that: ((result toIrModule) hostDeps) equals: {"org.clojure/core.match {:mvn/version \"1.1.0\"}"}
+]
+
+Test cljBindTemplateUnescapesEscapedQuotes = [
+  bindSource = """
+    String hi -> String = Bind emit: "(str \"v \" $0)"
+  """
+  result = ResolverHelper resolve: #{
+    "main" "Unit main -> Unit = [q = \"p\" hi ()]"
+    "main.bind" bindSource
+  } entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  clj = CljBackend fullFromIrModule: (result toIrModule)
+  clj assertCljContents: {"(str \"v \" \"p\")"} excludes: {}
+]
+
+Test hostTypeOutsideBindFileIsError = [
+  result = ResolverHelper resolve: #{
+    "main" "host type Vec2 = com.example.Point"
+  } entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 1
+]
+
+Test cljBindFileTypeEmitsRecord = [
+  Assert nivaFilesToClj: #{
+    "main" """Unit main -> Unit = [
+  a = Vec2 x: 1 y: 2
+  a getX echo
+  ()
+]"""
+    "t.bind" """type Vec2
+  x: Int
+  y: Int
+
+extend Vec2 [
+  on getX -> Int = Bind imports: #() emit: "(:x $0)"
+]
+"""
+  } containsAll: {"(defrecord t_Vec2 [x y])"} containsNone: {}
+]
+
+Test cljMutableFieldReadsFresh = [
+  Assert nivaToClj: """
+    type Box value: mut Int
+    constructor Box new -> Box = Box value: 1
+    mut Box bumpThenEcho -> Int = [
+      value <- value + 1
+      ^ value
+    ]
+  """ containsAll: {"(swap! this assoc :value (+ (:value (deref this)) 1))" "(:value (deref this))"}
 ]
