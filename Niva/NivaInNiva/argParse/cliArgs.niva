@@ -13,22 +13,20 @@ type ArgsParsed
   nativeBuild: Bool
   incremental: Bool
   capability: Bool
-  runtimeArgs: List::String
+  runtimeArgs: List(String)
 
-String compilerRuntimeFromCli -> CompilerRuntime? =
-  | true
-  | this == "jvm" => CompilerRuntime.Jvm
-  | this == "bb" => CompilerRuntime.Bb
-  | this == "jolt" => CompilerRuntime.Jolt
+String compilerRuntimeFromCli -> CompilerRuntime? = | this
+  | "jvm"  => CompilerRuntime.Jvm
+  | "bb"   => CompilerRuntime.Bb
+  | "jolt" => CompilerRuntime.Jolt
   |=> null
 
-String compilerTargetFromCli -> CompilerTarget? =
-  | true
-  | this == "jvm" => CompilerTarget.Jvm
-  | this == "bb" => CompilerTarget.Bb
-  | this == "go" => CompilerTarget.Go
-  | this == "ixgo" => CompilerTarget.Ixgo
-  | this == "jolt" => CompilerTarget.Jolt
+String compilerTargetFromCli -> CompilerTarget? = | this
+  | "jvm" => CompilerTarget.Jvm
+  | "bb"  => CompilerTarget.Bb
+  | "go"  => CompilerTarget.Go
+  | "ixgo" => CompilerTarget.Ixgo
+  | "jolt" => CompilerTarget.Jolt
   |=> null
 
 constructor ArgsParsed help = ArgsParsed path: null option: CompilerOption.Help
@@ -84,8 +82,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
     |=> CompilerOption.Help
 
   unknownCommand = (option == CompilerOption.Help) && (commandIsHelp not)
-  unknownCommand ifTrue: ["$command arg is unknown" echo
-    ()]
+  unknownCommand ifTrue: ["$command arg is unknown" echo]
 
   mut verbose = false
   mut debug = false
@@ -94,7 +91,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   mut nativeBuild = false
   mut incremental = false
   mut capability = false
-  mut runtimeArgs::List::String = {}
+  mut runtimeArgs::List(String) = {}
   mut backend = CompilerBackend.Clj
   mut backendExplicit = false
   mut runtime = CompilerRuntime.Bb
@@ -107,7 +104,6 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   args count > 1 ifTrue: [
     second = args at: 1
     (second startsWith: "--") ifFalse: [path <- second]
-    ()
   ]
   optionStart = path == null ifTrue: [1] ifFalse: [2]
 
@@ -119,7 +115,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
       candidate = args at: nextIndex
       isOption = candidate startsWith: "--"
       isOption ifTrue: [invalid <- true]
-      isOption ifFalse: [value <- candidate]
+               ifFalse: [value <- candidate]
     ]
     (nextIndex < args count) ifFalse: [invalid <- true]
     value
@@ -228,8 +224,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   replSession && (runtimeExplicit not) ifTrue: [runtime <- CompilerRuntime.Jvm]
   replWatch ifTrue: [option <- CompilerOption.Watch]
 
-  explicitHelp ifTrue: [help echo
-    ()]
+  explicitHelp ifTrue: [help echo]
   shouldReturnHelp = invalid || explicitHelp || commandIsHelp || (option == CompilerOption.Help)
   | shouldReturnHelp
   | true => ArgsParsed help
