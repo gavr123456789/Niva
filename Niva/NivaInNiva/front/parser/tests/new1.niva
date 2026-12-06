@@ -1,0 +1,7 @@
+Test twoDotsOnNewLines = [
+  input = """
+    .from: 2 inc
+    .to: 3 dec
+  """
+  statements = TestParse withInput: input expectedCount: 2
+]

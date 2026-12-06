@@ -269,30 +269,16 @@ Shape getArea -> Double = | this
   <summary><b>Bind JVM</b></summary>
 
 ```Scala
-// this is a message `package:content:` for Bind object
-Bind package: "java.io" content: [
-  type File path: String
-  File readText -> String
-  File writeText: String -> Unit
-  File exists -> Boolean
-]
-// use
-content = File path: "main.niva", readText
-File path: "newFile.txt", writeText
+// TODO replace with golang
+String upperCase -> String = Bind emit: "(clojure.string/upper-case $0)"
+"hello" upperCase // will be replaced with (clojure.string/upper-case "hello")
 
+// simple files 
+String readFile -> String =
+    Bind emit: "(slurp $0)"
 
-Bind package: "java.math" content: [
-  type BigDecimal value: String
-  BigDecimal + x: BigDecimal -> BigDecimal
-  BigDecimal - x: BigDecimal -> BigDecimal
-  BigDecimal * x: BigDecimal -> BigDecimal
-  BigDecimal / x: BigDecimal -> BigDecimal
-]
-
-x = BigDecimal value: "123456789123435"
-y = BigDecimal value: "123456789123435"
-z = x + y
-z echo // 246913578246870
+String writeTo(fileName): String -> Unit =
+    Bind emit: "(spit $1 $0)"
 ```
 
 Other bindings: https://github.com/gavr123456789/bazar/tree/main/Bindings
@@ -302,25 +288,28 @@ Other bindings: https://github.com/gavr123456789/bazar/tree/main/Bindings
 join the github [discussions](https://github.com/gavr123456789/Niva/discussions) or niva channels on  
 [Programming Language Development](https://discord.com/channels/530598289813536771/985983920849952768) | [The Fixpoint](https://discord.com/channels/1530640725807464570/1562043908228255794) discord servers
   
+## Status
+Self hosting achieved(niva compiles itself). LSP. 2 Backends - go and Clojure. Plans - Zig with GC, bindings to basic libs(network, ui)
 
 ## Features
 
 - Simple expression-based syntax inspired by Smalltalk
-- Smalltalk-like hierarchy: projects -> packages -> protocols -> methods
-- Everything is an object, and every method has a receiver (`this`/`self`)
-  - So methods can be defined for core types like `Int` or `List` (unlike in Go)
-  - Methods are not tied to a type declaration; you can define a new method in a different file (like in Go)
-  - That means you can define `5 days`, which returns seconds, just like in Ruby, but in a statically typed language
-  - Smalltalk syntax is great for creating DSLs without any complicated macros or AST manipulations: `1d/12m/2028y`; in a Java-like language, it would look like this: `(1.d()) / (12.m()) / (2028.y())`
-  - Operators are nothing special—they are just methods—but you cannot define new kinds of operators (so `+` for Vectors is OK, but no UFO-like `<=>` from functional languages)
+  - Arg names ARE function signatures: `"a-b-c" replace: "-" with: "_"` I find it more readable than: `replace("a-b-c", "-", "_")`
+  - I assume this is also better for agents? probably
+  - Smalltalk syntax is great for creating DSLs without any complicated macros or AST manipulations: `1d/12m/2028y`, in a Java-like language, it would look like this: `(1.d()) / (12.m()) / (2028.y())`
+- Conceptual Integrity: everything is a message send for receiver(function call, like lisp, but no () everywhere), 
+  - `"radar" isPalindrome ifTrue: [...]`, `[i > 0] whileTrue: [...]`, control flow are msgs too, only ~5 keywords, mostly for type declarations
+- Pure by default, mutations are possible but explicit
+  - there are something like checked exceptions, but not like in java, but more like Roc or Nim's error effects(they can be fully inffered, only catching on some stack level is required), zero boilerplate - just mark return type with `!` 
+  - explicit mutability, you should mark arg's type/ type's field as `mut` to be able to mutate it
+  - separate mutability for types and variables(u can reassign mutable variable without changing it's immut value or the opposite)
 - Simple semantics—the whole language is essentially types (`type`/`enum`/`union`) and methods for them.
   - A [type](https://gavr123456789.github.io/niva-site/type-declaration.html) is a sum of fields, an [enum](https://gavr123456789.github.io/niva-site/enum.html) is a union of objects, and a [union](https://gavr123456789.github.io/niva-site/unions.html) is a union of types
-- No build system, project files, etc.—just use `niva run` to compile and run a project.
+- No build system, project files, etc.—just use `niva run` to compile and run a project, entry point is `main.niva`
 - IDE support—LSP with plugins for [VSC](https://github.com/gavr123456789/niva-vscode-bundle) and [Zed](https://github.com/gavr123456789/zed-niva) (check out some demos [here](https://github.com/gavr123456789/niva-vscode-bundle?tab=readme-ov-file#features-include))
-- No NPEs; nullability works the same as in Kotlin/Swift/TS
+- No NPEs, type level nullability like in Kotlin/Swift/TS/Dart
 - Errors work like a middle ground between values and exceptions (think Nim or Roc effects). In any given scope, all possible errors form a union that you can match against exhaustively. [Error docs](https://gavr123456789.github.io/niva-site/error-handling.html)
-- JVM/Kotlin compatibility and easy library [bindings](https://github.com/gavr123456789/bazar) ([File example](https://github.com/gavr123456789/bazar/blob/main/Bindings/Files/simpleReadWrite.bind.niva))
-- Easily serialize any object via the `Dynamic` type. There are no docs yet, but it’s like JSON for JS or EDN for Clojure: write a `Dynamic toJson` method, and you get `toJson` for every type (since every type can be converted to/from `Dynamic`)
+- ~~JVM/Kotlin compatibility and easy library [bindings](https://github.com/gavr123456789/bazar) ([File example](https://github.com/gavr123456789/bazar/blob/main/Bindings/Files/simpleReadWrite.bind.niva))~~ now its Go and Clojure
 - Docgen and unit tests included
 - No imports until the full type name and fields clash. Since every modern IDE adds imports for you, I decided to do the same at the compiler level
 
@@ -330,14 +319,14 @@ join the github [discussions](https://github.com/gavr123456789/Niva/discussions)
 <details>
     <summary>Backend</summary>
 
-Current backend is Kotlin, because you get 4 backends for free - JVM, Native, JS, Wasm, also ecosystem is rich. A lot of pet-project languages are translated into js, which is very high-level, so why not be translated into a real language.
-Different backends are planned for self hosted implementation
+In new niva I designed FIR the way its pretty easy to add new backend langs, right now its Go and Clojure. STD does not contail any IO, this is kinda like Roc lang platforms, a little. In the future there will be FIR serialization, so new backend can be added even by third party program(read serialized Niva-FIR, translate it to ... Wasm for example). Im planning to add Zig backend with GC.
 </details>
 
 <details>
     <summary>About syntax</summary>
 
-If you are not familiar with Smalltalk, its like lisp - everything is an expression(ifs, cicles etc) but not S-expressions, a different one without parentheses.
+If you are not familiar with Smalltalk, its like lisp - everything is an expression(even ifs and cycles etc)  
+but not lisp's S-expressions, a different one without parentheses.
 
 For example, everything except the declaration is sending messages to objects(receivers).
 `1 + 2` is not a `+` operator, but a `+ Int` message for `Int` receiver.
@@ -411,9 +400,9 @@ Not mine:
 - [main site](https://gavr123456789.github.io/niva-site/reference.html)
 - [learn x in y minutes](https://learnxinyminutes.com/niva/)
 
-## Install
-
-Compiler  
+## OLD Install
+This is an instruction for bootsrap compiler, with it you can compile NivaInNiva with Go backend and get new self-hosted version. 
+  
 ```bash
 git clone https://github.com/gavr123456789/Niva.git &&
 cd Niva/Niva/Niva &&
@@ -427,8 +416,22 @@ LSP
 
 [Zed](https://github.com/gavr123456789/zed-niva)  
 [VSC](https://github.com/gavr123456789/niva-vscode-bundle)  
-[build ur own](https://github.com/gavr123456789/tree-sitter-niva)  
+[tree sitter grammar](https://github.com/gavr123456789/tree-sitter-niva)  
 More in [Installation](./INSTALL.md)  
+
+## New install
+
+```bash
+git clone https://github.com/gavr123456789/Niva.git &&
+cd Niva/Niva/Niva &&
+./gradlew buildJvmNiva &&
+cd ../NivaInNiva &&
+$HOME/.niva/niva/bin/niva build &&
+java -jar main.jar build main.niva --backend=go
+# get the binary from .niva_go/build
+```
+Zed plugin: TODO  
+VSC plugin: TODO
 
 ## First program
 ```Scala
