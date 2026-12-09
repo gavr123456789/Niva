@@ -132,15 +132,26 @@ extend mut Parser [
     ]
   ]
 
+  on matchDotOnLine(line): Int -> Bool = [
+    x = (this peek kind == TokenType.Dot) && (this peek line == line)
+    x ifTrue: [this step]
+    x
+  ]
+
   /// a^.b.c
   on parseDotSeparatedIdentifier(tok): Token -> Identifier = [
-    ^ this match: TokenType.Dot, ifTrue: [
-
+    // do not match `a.b
+    // .c`
+    ^ (this peek kind == TokenType.Dot) && (this peek line == tok line) ifTrue: [
       path = {(tok lexeme)}!
+      mut lastLine = tok line
       [
-        ident = this matchAssert: TokenType.Identifier
-        path add: ident lexeme
-        this match: TokenType.Dot
+        (this matchDotOnLine: lastLine) ifTrue: [
+          ident = this matchAssert: TokenType.Identifier
+          path add: ident lexeme
+          lastLine <- ident line
+          true
+        ] ifFalse: [false]
       ] whileTrue: []
       Identifier token: tok name: tok lexeme :path
     ] ifFalse: [

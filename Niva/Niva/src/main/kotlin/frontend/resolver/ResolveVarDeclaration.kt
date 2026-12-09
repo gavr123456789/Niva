@@ -194,10 +194,7 @@ fun Resolver.resolveVarDeclaration(
                     }
                 }
                 is UnaryMsg -> {
-                    if (f.kind == UnaryMsgKind.Getter) {
-                        statement.token.compileError(errorText)
-                    }
-
+                    statement.token.compileError(errorText)
                 }
                 else -> {}
             }

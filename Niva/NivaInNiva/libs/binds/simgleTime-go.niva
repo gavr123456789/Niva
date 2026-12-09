@@ -11,6 +11,3 @@ constructor System currentDir -> String =
 
 constructor System exitWith::Int -> Unit =
   Bind imports: #("os") emit: """(func() core.Unit { os.Exit($0); return core.UnitInstance })()"""
-
-constructor System getEnv::String -> String =
-  Bind imports: #("os") emit: "os.Getenv($0)"

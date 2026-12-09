@@ -57,7 +57,10 @@ fun Resolver.resolveUnaryMsg(
             }
             is UnaryMsg -> {
                 val decl = actualReceiver.declaration
-                decl is ConstructorDeclaration && decl.returnType == decl.forType
+                val constructorReceiver = actualReceiver.receiver as? IdentifierExpr
+                (decl is ConstructorDeclaration && decl.returnType == decl.forType) ||
+                    (actualReceiver.selectorName == "new" &&
+                        constructorReceiver?.isType == true)
             }
             is MessageSendKeyword -> {
                 // check if the first message in the chain is a constructor

@@ -931,22 +931,18 @@ extend TyperDB [
 
 
     // 2 add to methods db
-    // already registered type is fine, re resolve passes and duplicate
-    // declarations land here so keep the first registration
     x = this typeToMethodBuckets at: (nivaType toMangledName)
     | x
     | null => [
       this typeToMethodBuckets at: (nivaType toMangledName) put: (MethodBuckets new) // new type does't have any methods yet
-    ]
-    |=> []
+    ] |=> TO DO: "Compiler bug: such type was already added to methodDB"
 
     // 3 to constructors
     xc = this constructorsTypeToMethodNameToMethod at: (nivaType toMangledName)
     | xc
     | null => [
       this constructorsTypeToMethodNameToMethod at: (nivaType toMangledName) put: #{}! // new type does't have any methods yet
-    ]
-    |=> []
+    ] |=> TO DO: "Compiler bug: such type was already added to constructorsDB"
   ]
 
   on registerTypeDeclaration(t): TypeT token: Token declNameToken: Token = [

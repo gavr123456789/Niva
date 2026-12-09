@@ -462,7 +462,8 @@ fun Lexer.next() {
             createToken(TokenType.InlineReplWithNum)
         }
 
-        check(":") && peek(1).firstOrNull()?.isLetter() == true -> {
+        check(":") && peek(1).firstOrNull()?.isLetter() == true &&
+            (start == 0 || (!source[start - 1].isLetterOrDigit() && source[start - 1] != '_')) -> {
             // :sas -> sas: sas
 
             createToken(TokenType.Identifier, addToLexeme = "temp")

@@ -186,7 +186,7 @@ TypeDeclVisitor
       ]
       | EnumDecl => [
         noFieldsType = TypeT noFieldsWithName: it name :pkgName
-        registerTypeStub stub: noFieldsType tok: it token
+        noFieldsTypes at: it name put: noFieldsType
         db addNewType: noFieldsType inPkg: pkgName
         db registerTypeDeclaration: noFieldsType token: it token declNameToken: it declNameToken
         db addNewConstructor: noFieldsType generateDefaultConstructor forType: noFieldsType
@@ -200,7 +200,7 @@ TypeDeclVisitor
           ()
         ] ifTrue: [
           hostType = TypeT noFieldsWithName: it name :pkgName
-          registerTypeStub stub: hostType tok: it token
+          noFieldsTypes at: it name put: hostType
           // host types behave like bind types so no record ctor is generated
           db markBindTypeId: (hostType toMangledName)
           hostDecl = TypeDecl token: it token name: it name declNameToken: it declNameToken genericParams: {} fields: {}

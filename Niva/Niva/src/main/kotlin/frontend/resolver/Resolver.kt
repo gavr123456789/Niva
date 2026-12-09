@@ -195,9 +195,10 @@ private fun Resolver.resolveStatement(
                 statement.isType = true
 
                 // check if user type with zero fields is used as expression without calling new
-//                if (type is Type.UserLike && type.fields.isEmpty() && rootStatement !is KeywordMsg && rootStatement !is ControlFlow.Switch) {
-//                    statement.token.compileError("Type ${type.name} with zero fields cannot be used as an expression. Use `${type.name} new` instead")
-//                }
+                val isConstructorReceiver = rootStatement is UnaryMsg && rootStatement.selectorName == "new"
+                if (type is Type.UserLike && type.fields.isEmpty() && rootStatement !is ControlFlow.Switch && !isConstructorReceiver) {
+                    statement.token.compileError("Type ${type.name} with zero fields cannot be used as an expression. Use `${type.name} new` instead")
+                }
             }
 
             if (GlobalVariables.isLspMode) {
@@ -332,8 +333,9 @@ private fun Resolver.resolveStatement(
             resolveSingle((statement.value), previousAndCurrentScope, statement)
             currentLevel--
             val q = previousAndCurrentScope[statement.name]
-            if (q != null) {
-                if (fieldOfThis == null && !q.isVarMutable) {
+            val targetType = q ?: fieldOfThis?.type
+            if (targetType != null) {
+                if (fieldOfThis == null && q != null && !q.isVarMutable) {
                     statement.token.compileError("Variable ${statement.name} is immutable, can't assign with `<-`")
                 }
                 // this is <- reassignment
@@ -341,7 +343,7 @@ private fun Resolver.resolveStatement(
                 val valueOfVarDecl = statement.value
 
                 // If left side is mutable collection, make right side mutable too
-                if (q.isMutable && q is Type.UserLike) {
+                if (targetType.isMutable && targetType is Type.UserLike) {
                     if (valueOfVarDecl is CollectionAst) {
                         valueOfVarDecl.isMutableCollection = true
                     } else if (valueOfVarDecl is MapCollection) {
@@ -356,14 +358,12 @@ private fun Resolver.resolveStatement(
                     }
                 }
 
-                if (!compare2Types(q, w, statement.token, unpackNullForFirst = true)) {
-                    compare2Types(q, w, statement.token, unpackNullForFirst = true)
-                    statement.token.compileError("Wrong assign types: In $WHITE$statement $YEL$q$RESET != $YEL$w")
+                if (!compare2Types(targetType, w, statement.token, unpackNullForFirst = true)) {
+                    compare2Types(targetType, w, statement.token, unpackNullForFirst = true)
+                    statement.token.compileError("Wrong assign types: In $WHITE$statement $YEL$targetType$RESET != $YEL$w")
                 }
             } else {
-                val currentType = statement.value.type!!
-                currentScope[statement.name] = currentType.copyAnyType().also { it.isVarMutable = true }
-                statement.isDeclaration = true
+                statement.token.compileError("Variable ${statement.name} does not exist, can't assign with `<-`")
             }
             addToTopLevelStatements(statement)
 

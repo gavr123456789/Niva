@@ -165,11 +165,6 @@ type LspWorkspace
   session: CompilerSession
   requestVersion: Int
   verbose: Bool
-  // eval bridge state mirrors the watch repl session: a separate clj session
-  // and the accepted history of snippets that keep context
-  evalSession: CompilerSession
-  evalHistory: String
-  evalVersion: Int
 
 constructor LspWorkspace fresh(rootFile): String withIO(io): IO_Container verbose: Bool -> LspWorkspace = [
   rootPath = rootFile toPath
@@ -185,7 +180,6 @@ constructor LspWorkspace fresh(rootFile): String withIO(io): IO_Container verbos
     config: (CompilerConfigFingerprint compilerVersion: "nin-lsp" irSchema: "nir/v0"
       backend: lspBackend target: "jvm" abiOptions: "" hotReload: false coreAbiHash: "")
     docs: #{} session: (CompilerSession empty) requestVersion: 0 :verbose
-    evalSession: (CompilerSession empty) evalHistory: "" evalVersion: 0
 ]
 
 LspWorkspace logEvent(text): String -> Unit = [
@@ -201,7 +195,6 @@ LspWorkspace withDocument(doc): LspDocument -> LspWorkspace = [
   nextDocs::mut Map(String, LspDocument) = docs toMutableMap
   nextDocs at: (this absolutePath: doc path) put: doc
   ^ LspWorkspace :rootFile :io :entryPoint :config docs: nextDocs :session :requestVersion :verbose
-    :evalSession :evalHistory :evalVersion
 ]
 
 LspWorkspace withoutDocument(path): String -> LspWorkspace = [
@@ -210,7 +203,6 @@ LspWorkspace withoutDocument(path): String -> LspWorkspace = [
   docs forEach: [key, doc -> (key != target) ifTrue: [nextDocs at: key put: doc] ifFalse: [()]]
   ^ LspWorkspace :rootFile :io :entryPoint :config
     docs: nextDocs :session :requestVersion :verbose
-    :evalSession :evalHistory :evalVersion
 ]
 
 type LspCompileReport
@@ -258,7 +250,6 @@ LspWorkspace compileAndReport(path): String -> LspCompileReport = [
         compilerDiagnostics: (result diagnostics) workspace: this
       nextWorkspace = LspWorkspace :rootFile :io :entryPoint :config
         docs: docs session: (session commitResult: result) requestVersion: newVersion :verbose
-        :evalSession :evalHistory :evalVersion
       this logEvent: ("compile done version " + (newVersion toString) + " diagnostics " + ((result diagnostics count) toString))
       ^ LspCompileReport workspace: nextWorkspace :notice
     ]

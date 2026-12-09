@@ -10,9 +10,3 @@ kotlin|simgleTime.bind|libs/binds/simgleTime-kotlin.niva
 kotlin|stackTrace|libs/binds/stackTrace-kotlin.niva
 go|lsp.stdio.bind|libs/binds/lsp-go.niva
 kotlin|lsp.bind|libs/binds/lsp-kotlin.niva
-zig|compiler.compiler.bind|compiler/compiler-zig.niva
-zig|libs.binds.okio.bind|libs/binds/okio-zig.niva
-zig|lsp.stdio.bind|libs/binds/lsp-zig.niva
-zig|libs.binds.simgleTime.bind|libs/binds/simgleTime-zig.niva
-zig|libs.binds.hash.bind|libs/binds/hash-zig.niva
-zig|libs.binds.process.bind|libs/binds/process-zig.niva

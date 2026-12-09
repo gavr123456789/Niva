@@ -13,22 +13,20 @@ type ArgsParsed
   nativeBuild: Bool
   incremental: Bool
   capability: Bool
-  runtimeArgs: List::String
+  runtimeArgs: List(String)
 
-String compilerRuntimeFromCli -> CompilerRuntime? =
-  | true
-  | this == "jvm" => CompilerRuntime.Jvm
-  | this == "bb" => CompilerRuntime.Bb
-  | this == "jolt" => CompilerRuntime.Jolt
+String compilerRuntimeFromCli -> CompilerRuntime? = | this
+  | "jvm"  => CompilerRuntime.Jvm
+  | "bb"   => CompilerRuntime.Bb
+  | "jolt" => CompilerRuntime.Jolt
   |=> null
 
-String compilerTargetFromCli -> CompilerTarget? =
-  | true
-  | this == "jvm" => CompilerTarget.Jvm
-  | this == "bb" => CompilerTarget.Bb
-  | this == "go" => CompilerTarget.Go
-  | this == "ixgo" => CompilerTarget.Ixgo
-  | this == "jolt" => CompilerTarget.Jolt
+String compilerTargetFromCli -> CompilerTarget? = | this
+  | "jvm" => CompilerTarget.Jvm
+  | "bb"  => CompilerTarget.Bb
+  | "go"  => CompilerTarget.Go
+  | "ixgo" => CompilerTarget.Ixgo
+  | "jolt" => CompilerTarget.Jolt
   |=> null
 
 constructor ArgsParsed help = ArgsParsed path: null option: CompilerOption.Help
@@ -54,7 +52,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
       FILE defaults to main.niva.
 
       Options:
-        --backend=go|clj|zig — select backend (default: clj)
+        --backend=go|clj — select backend (default: clj)
         --debug — include Niva stack traces in the Clojure backend
         --repl — with run start a watched niva with nrepl , with build emit a loadable module
         --repl-line=N — with build --repl emit entry expressions starting at source line N
@@ -84,8 +82,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
     |=> CompilerOption.Help
 
   unknownCommand = (option == CompilerOption.Help) && (commandIsHelp not)
-  unknownCommand ifTrue: ["$command arg is unknown" echo
-    ()]
+  unknownCommand ifTrue: ["$command arg is unknown" echo]
 
   mut verbose = false
   mut debug = false
@@ -94,7 +91,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   mut nativeBuild = false
   mut incremental = false
   mut capability = false
-  mut runtimeArgs::List::String = {}
+  mut runtimeArgs::List(String) = {}
   mut backend = CompilerBackend.Clj
   mut backendExplicit = false
   mut runtime = CompilerRuntime.Bb
@@ -107,7 +104,6 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   args count > 1 ifTrue: [
     second = args at: 1
     (second startsWith: "--") ifFalse: [path <- second]
-    ()
   ]
   optionStart = path == null ifTrue: [1] ifFalse: [2]
 
@@ -119,7 +115,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
       candidate = args at: nextIndex
       isOption = candidate startsWith: "--"
       isOption ifTrue: [invalid <- true]
-      isOption ifFalse: [value <- candidate]
+               ifFalse: [value <- candidate]
     ]
     (nextIndex < args count) ifFalse: [invalid <- true]
     value
@@ -179,7 +175,6 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
             | backendValue
             | "go" => backend <- CompilerBackend.Go
             | "clj" | "clojure" => backend <- CompilerBackend.Clj
-            | "zig" => backend <- CompilerBackend.Zig
             |=> invalid <- true
           ]
           arg startsWith: "--repl-line=", ifTrue: [
@@ -229,8 +224,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   replSession && (runtimeExplicit not) ifTrue: [runtime <- CompilerRuntime.Jvm]
   replWatch ifTrue: [option <- CompilerOption.Watch]
 
-  explicitHelp ifTrue: [help echo
-    ()]
+  explicitHelp ifTrue: [help echo]
   shouldReturnHelp = invalid || explicitHelp || commandIsHelp || (option == CompilerOption.Help)
   | shouldReturnHelp
   | true => ArgsParsed help
@@ -238,6 +232,6 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
 ]
 
 enum CompilerOption = Run | Build | Watch | Ir | Daemon | RunTests | Info | InfoFull | LspServer | Help
-enum CompilerBackend = Go  | Clj | Zig
+enum CompilerBackend = Go  | Clj
 enum CompilerRuntime = Jvm | Bb | Jolt
 enum CompilerTarget = Jvm | Bb | Go | Ixgo | Jolt

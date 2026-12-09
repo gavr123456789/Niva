@@ -80,18 +80,9 @@ String toNivaBindingProvider -> NivaBindingProvider = [
 
 String parseNivaBindingManifest -> List(NivaBindingProvider) = [
   providers::mut List(NivaBindingProvider) = {}!
-  // a duplicated row would put one provider file in the source set twice and
-  // its methods would be registered twice so keep the first row only
-  seen::mut Set(String) = #()!
   (this split: "\n") forEach: [line ->
     trimmed = line
-    trimmed isEmpty ifFalse: [
-      (seen contains: trimmed) ifFalse: [
-        seen add: trimmed
-        providers add: (trimmed toNivaBindingProvider)
-      ]
-      ()
-    ]
+    trimmed isEmpty ifFalse: [providers add: (trimmed toNivaBindingProvider)]
   ]
   ^ providers toList
 ]
@@ -526,13 +517,6 @@ constructor NivaCompiler [
                 ifFalse: [requiredCommands add: "clojure"]
             ]
           ]
-          | CompilerBackend.Zig => [
-            zigFound = io exists path: (ZigRuntimeSources zigBinaryPath)
-            zigFound ifFalse: [
-              TO DO: ("zig is not found at " + (ZigRuntimeSources zigBinaryPath))
-              ()
-            ]
-          ]
           |=> ()
         requiredCommands isNotEmpty ifTrue: [
           NivaBuildSystem requireCommands: requiredCommands withIO: io
@@ -542,7 +526,6 @@ constructor NivaCompiler [
         realIrPath = io currentDir + "/.niva_ir"
         realGoPath = io currentDir + "/.niva_go/build"
         realCljPath = io currentDir + "/.niva_clj"
-        realZigPath = io currentDir + "/.niva_zig/build"
 
         generateIrFromResolver = [res::ResolverHelper ->
             io createDirectories path: realIrPath
@@ -587,37 +570,7 @@ constructor NivaCompiler [
             ]
         ]
 
-        generateZigFromResolver = [res::ResolverHelper ->
-            irModule = res toIrModuleForZig
-            zigContent = ZigBackend fullFromIrModule: irModule
-            io createDirectories path: realZigPath
-            io createDirectories path: realZigPath + "/src"
-            io writeFile file: realZigPath + "/build.zig" content: (ZigRuntimeSources buildSource)
-            io writeFile file: realZigPath + "/build.zig.zon" content: (ZigRuntimeSources moduleSource)
-            io writeFile file: realZigPath + "/src/main.zig" content: zigContent
-            io writeFile file: realZigPath + "/src/core.zig" content: (ZigRuntimeSources coreSource)
-        ]
-
-        zigTool = ZigRuntimeSources zigBinaryPath
-        buildZigProject = [
-          buildResult = io runProgramFromPath path: realZigPath
-            args: {zigTool "build" "-Doptimize=Debug"}
-          buildResult != 0 ifTrue: [
-            TO DO: "zig build failed"
-            ()
-          ]
-        ]
-
-        runZigProject = [
-          zigBinaryPath = realZigPath + "/zig-out/bin/niva_zig"
-          runResult = io runProgram args: {zigBinaryPath} + runtimeArgs
-          System exitWith: runResult
-        ]
-
-        backendStr = backend == CompilerBackend.Go
-          ifTrue: ["go"] ifFalse: [
-            backend == CompilerBackend.Zig ifTrue: ["zig"] ifFalse: ["clj"]
-          ]
+        backendStr = backend == CompilerBackend.Go ifTrue: ["go"] ifFalse: ["clj"]
 
         // for `info package.Type`, we always start from main
         // path arg in info mode is PKG.TYPE
@@ -672,17 +625,36 @@ constructor NivaCompiler [
           compileRepl = [code: String ->
             requestVersion <- requestVersion + 1
             sources = NivaBuildSystem findAllFilesFrom: watchPathMaybe withIO: io backend: "clj"
-            snippet = ReplSnippet compile: code :sources :entryPoint history: replHistory
-              session: replSession :config requestVersion: requestVersion
-            snippet ok
-              ifFalse: ["error\n" + (snippet diagnostics)]
+            entrySourceMaybe = sources find: [it moduleId == entryPoint]
+            entrySource = entrySourceMaybe expect: "REPL entry source is missing"
+            prefix = entrySource content + "\n" + replHistory
+            startLine = (prefix split: "\n") count
+            combined = prefix + code + "\n"
+            replSources = sources map: [source ->
+              source moduleId == entryPoint
+                ifTrue: [NivaSourceInput moduleId: source moduleId relativePath: source relativePath
+                                             path: source path          content: combined]
+                ifFalse: [source]
+            ]
+            snapshot = WorkspaceSnapshot fromSources: replSources revision: requestVersion
+                                         :entryPoint              documentVersions: #{}
+            result = replSession compileSnapshot: snapshot :config
+                                 :requestVersion cancelled: false incremental: true
+            result commitReady
+              ifFalse: ["error\n" + (result diagnostics joinWith: "\n" transform: [it message])]
               ifTrue: [
-                candidate = ((snippet result) expect: "REPL compilation has no result") candidate expect: "REPL compilation has no candidate"
-                ir = candidate irModule fromEntryLine: (snippet startLine)
+                candidate = result candidate expect: "REPL compilation has no candidate"
+                ir = candidate irModule fromEntryLine: startLine
                 clj = CljBackend fullFromIrModule: ir :debug mode: CljEmitMode.Repl
-                pendingHistory <- (snippet keepsContext)
-                  ifTrue: [replHistory + code + "\n"] ifFalse: [replHistory]
-                pendingResult <- snippet result
+                tokens = Lexer get-tokens: code file: (SourceFile path: rootFile)
+                parsed = Parser newParseTokens: tokens
+                keepsContext = parsed statements any: [statement ->
+                  | statement
+                  | VarDeclaration | DestructingAssign | TypeDecl | EnumDecl | UnionDecl | ExtendDecl | MessageDecl => true
+                  |=> false
+                ]
+                pendingHistory <- keepsContext ifTrue: [replHistory + code + "\n"] ifFalse: [replHistory]
+                pendingResult <- result
                 "ok\n" + clj
               ]
           ]
@@ -813,7 +785,7 @@ constructor NivaCompiler [
                       buildGoProject do
                       t6 = measureTimeFrom from: t5 text: "go build"
                       binaryPath = realGoPath + "/niva_go"
-                      runResult = io runProgram args: {binaryPath} + runtimeArgs
+                      runResult = io runProgram args: {binaryPath}
                       t7 = measureTimeFrom from: t6 text: "run binary"
                       System exitWith: runResult
                     ]
@@ -924,20 +896,7 @@ constructor NivaCompiler [
                   ]
                 ]
                 ()
-            ] ifFalse: [backend == CompilerBackend.Zig ifTrue: [
-                t5 = measureTimeFrom from: t1 text: "full niva until IR"
-                generateZigFromResolver res: resolver
-                t6 = measureTimeFrom from: t5 text: "IR + codegen"
-                option == CompilerOption.Run ifTrue: [
-                  buildZigProject do
-                  t7 = measureTimeFrom from: t6 text: "zig build"
-                  runZigProject do
-                ]
-                option == CompilerOption.Build ifTrue: [
-                  buildZigProject do
-                ]
-                ()
-            ] ifFalse: [()]]]
+            ] ifFalse: [()]]
             ()
         ]
         option == CompilerOption.Ir ifTrue: [
