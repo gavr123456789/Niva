@@ -193,12 +193,6 @@ private fun Resolver.resolveStatement(
                 }
 
                 statement.isType = true
-
-                // check if user type with zero fields is used as expression without calling new
-                val isConstructorReceiver = rootStatement is UnaryMsg && rootStatement.selectorName == "new"
-                if (type is Type.UserLike && type.fields.isEmpty() && rootStatement !is ControlFlow.Switch && !isConstructorReceiver) {
-                    statement.token.compileError("Type ${type.name} with zero fields cannot be used as an expression. Use `${type.name} new` instead")
-                }
             }
 
             if (GlobalVariables.isLspMode) {
