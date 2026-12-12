@@ -296,7 +296,7 @@ Self hosting achieved(niva compiles itself). LSP. 2 Backends - go and Clojure. P
 - Simple expression-based syntax inspired by Smalltalk
   - Arg names ARE function signatures: `"a-b-c" replace: "-" with: "_"` I find it more readable than: `replace("a-b-c", "-", "_")`
   - I assume this is also better for agents? probably
-  - Smalltalk syntax is great for creating DSLs without any complicated macros or AST manipulations: `1d/12m/2028y`, in a Java-like language, it would look like this: `(1.d()) / (12.m()) / (2028.y())`
+  - Smalltalk syntax is great for creating DSLs without any complicated macros or AST manipulations: `1d/12m/2028y`, C-like: `(1.d()) / (12.m()) / (2028.y())`
 - Conceptual Integrity: everything is a message send for receiver(function call, like lisp, but no () everywhere), 
   - `"radar" isPalindrome ifTrue: [...]`, `[i > 0] whileTrue: [...]`, control flow are msgs too, only ~5 keywords, mostly for type declarations
 - Pure by default, mutations are possible but explicit
@@ -400,20 +400,10 @@ Not mine:
 - [main site](https://gavr123456789.github.io/niva-site/reference.html)
 - [learn x in y minutes](https://learnxinyminutes.com/niva/)
 
-## OLD Install
-This is an instruction for bootsrap compiler, with it you can compile NivaInNiva with Go backend and get new self-hosted version. 
+## Old LSP
+This is for stage0 compiler(before self hosting)  
+`git clone https://github.com/gavr123456789/vaLSe.git && ./gradlew installDist`  
   
-```bash
-git clone https://github.com/gavr123456789/Niva.git &&
-cd Niva/Niva/Niva &&
-./gradlew buildJvmNiva 
-
-# takes one min for the first time, gradle :(
-# read the instructions from output on how to add compiler binary to PATH for each shell
-```
-LSP
-`git clone https://github.com/gavr123456789/vaLSe.git && ./gradlew installDist`
-
 [Zed](https://github.com/gavr123456789/zed-niva)  
 [VSC](https://github.com/gavr123456789/niva-vscode-bundle)  
 [tree sitter grammar](https://github.com/gavr123456789/tree-sitter-niva)  
@@ -430,8 +420,8 @@ $HOME/.niva/niva/bin/niva build &&
 java -jar main.jar build main.niva --backend=go
 # get the binary from .niva_go/build
 ```
-Zed plugin: TODO  
-VSC plugin: TODO
+Zed plugin: https://github.com/gavr123456789/zed-niva  
+VSC plugin: TODO(small update is needed)
 
 ## First program
 ```Scala
