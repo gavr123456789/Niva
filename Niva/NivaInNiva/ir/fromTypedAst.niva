@@ -530,9 +530,8 @@ CodeBlockT toIrLambdaExpr(db): TyperDB currentPkg: String typeFieldsById: Map(St
           | lambdaType
           | FuntionT => [
               lambdaType fields map: [f ->
-                argName = | f name
-                  | "__unnamed" => "it"
-                  |=> f name
+                fieldName = f name
+                argName = (fieldName isEmpty || (fieldName == "__unnamed")) ifTrue: ["it"] ifFalse: [fieldName]
                 IrArg name: argName typeRef: (f typeT toIrType-immut-no-errors) needsGoPointer: false
               ]
             ]
@@ -1766,10 +1765,17 @@ ResolverHelper toIrModule -> IrModule =
 ResolverHelper toIrModuleForGo -> IrModule =
   this toIrModuleUncheckedFromEntryLine: 0
 
+// zig reuses the go ir shape for now
+ResolverHelper toIrModuleForZig -> IrModule =
+  this toIrModuleForGo
+
 // the cycle ban protects only the clj package layout
 // go emits a single file so cross package cycles are fine
-ResolverHelper toIrModuleForBackend(backend): String -> IrModule =
-  backend == "go" ifTrue: [this toIrModuleForGo] ifFalse: [this toIrModule]
+ResolverHelper toIrModuleForBackend(backend): String -> IrModule = [
+  backend == "go" ifTrue: [^ this toIrModuleForGo]
+  backend == "zig" ifTrue: [^ this toIrModuleForZig]
+  ^ this toIrModule
+]
 
 ResolverHelper toIrModuleFromEntryLine(startLine): Int -> IrModule =
   .toIrModule fromEntryLine: startLine

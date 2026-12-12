@@ -529,9 +529,9 @@ CodeBlock resolveWithExpectedType(db): TyperDB withContext(upperContext): Contex
     | expectedFields count == 1 => [
         expectedField = expectedFields first
         // a nameless expected arg still gets the it var inside the block
-        blockArgName = | expectedField name
-          | "__unnamed" => "it"
-          |=> expectedField name
+        // the placeholder name from unnamed lambda types means nameless too
+        blockArgName = ((expectedField name) isEmpty || ((expectedField name) == "__unnamed"))
+          ifTrue: ["it"] ifFalse: [expectedField name]
         c defineVar: blockArgName withType: expectedField typeT toTypeInfoDefault
         blockArgField = TypeTField name: (expectedField name) typeT: expectedField typeT isMut: expectedField isMut
         { blockArgField }
@@ -1102,7 +1102,8 @@ Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: N
     bindingTypeInfo = valueIsTry
       ifTrue: [TypeInfo t: typedExpr typeInfo t isMut: typedExpr typeInfo isMut listOfErrors: {}]
       ifFalse: [varTypeInfo]
-    declarationErrors = c defineVar: name withType: bindingTypeInfo tok: this token isMut: this isMut
+    declarationErrors = c defineVar: name withType: bindingTypeInfo tok: this token
+      isMut: (bindingTypeInfo isMut) || (this isMut)
     declarationErrors forEach: [db addErrorMessage: it]
 
     isVarUsed = c currentBlockRefNames contains: name

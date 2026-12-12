@@ -43,8 +43,11 @@ extend MethodBuckets [
     |=> keyword
 
   on put(m): NivaMethod = [
-    bucket::mut Map(String, NivaMethod) = this bucketFor: m methodBucketKind
-    bucket at: m name put: m
+    // write through the field so the shared bucket keeps every entry
+    | m methodBucketKind
+    | MethodBucketKind.Unary => [unary at: m name put: m]
+    | MethodBucketKind.Binary => [binary at: m name put: m]
+    |=> [keyword at: m name put: m]
   ]
 
   on contains(kind): MethodBucketKind name: String -> Bool = [
