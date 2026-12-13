@@ -21,7 +21,6 @@ constructor NivaProtocol errorFromDefaultTypes(dtc): DefaultTypesContainer error
   errProto = NivaProtocol common
   errProto addMethod: (NivaMethod errorThrowMethod: "throw" :errorType :nothing :str hasArg: false)
   errProto addMethod: (NivaMethod errorThrowMethod: "throwWithMsg" :errorType :nothing :str hasArg: true)
-  errProto addMethod: (NivaMethod errorThrowMethod: "throwWithMessage" :errorType :nothing :str hasArg: true)
 
   ^ errProto methods
 ]

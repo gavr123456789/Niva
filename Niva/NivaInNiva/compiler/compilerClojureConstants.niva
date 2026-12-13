@@ -35,9 +35,6 @@ constructor CompilerConstants nivaCoreSource -> String = """
 (defrecord CharRange [start end-inclusive])
 (defrecord Option [value has-value])
 
-(defn ThrowWithMessage [msg]
-  (throw (ex-info msg {})))
-
 (defn Error__throw [self]
   (throw (ex-info (str self) {:value self})))
 

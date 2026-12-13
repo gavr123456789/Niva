@@ -6,8 +6,8 @@ constructor Assert that: Any? equals: Any? -> Unit = [
   //b = "COMPILE TIME REFLECTION TODO"
   //codePlace = "COMPILE TIME REFLECTION TODO"
   that != equals ifTrue: [
-    //Error throwWithMessage: "$codePlace Assertion failed: ($a != $b) \n\n$that\n\n----!=----\n\n$equals\n", orPANIC
-    Error throwWithMessage: "Assertion failed: \n\n$that\n\n----!=----\n\n$equals\n", orPANIC
+    //Error throwWithMsg: "$codePlace Assertion failed: ($a != $b) \n\n$that\n\n----!=----\n\n$equals\n", orPANIC
+    Error throwWithMsg: "Assertion failed: \n\n$that\n\n----!=----\n\n$equals\n", orPANIC
   ]
 ]
 
@@ -17,18 +17,18 @@ constructor Assert that: Any? equals: Any? andSay: String -> Unit = [
   //codePlace = "COMPILE TIME REFLECTION TODO"
 
   that != equals ifTrue: [
-    //Error throwWithMessage: "$codePlace Assertion failed: ($a != $b) \n\n$that\n\n----!=----\n\n$equals\n $andSay", orPANIC
-    Error throwWithMessage: "Assertion failed:\n\n$that\n\n----!=----\n\n$equals\n $andSay", orPANIC
+    //Error throwWithMsg: "$codePlace Assertion failed: ($a != $b) \n\n$that\n\n----!=----\n\n$equals\n $andSay", orPANIC
+    Error throwWithMsg: "Assertion failed:\n\n$that\n\n----!=----\n\n$equals\n $andSay", orPANIC
   ]
 ]
 
 /// If thats false - ends the program with message
 Bool assert(msg): String = [
   //x = "COMPILE TIME REFLECTION TODO"
-  this == false ifTrue: [Error throwWithMessage: "assert failed: \n" + msg, orPANIC]
+  this == false ifTrue: [Error throwWithMsg: "assert failed: \n" + msg, orPANIC]
 ]
 
 Bool assertTrue = [
   //x = "COMPILE TIME REFLECTION TODO"
-  this == false ifTrue: [Error throwWithMessage: "assert failed: its false", orPANIC]
+  this == false ifTrue: [Error throwWithMsg: "assert failed: its false", orPANIC]
 ]

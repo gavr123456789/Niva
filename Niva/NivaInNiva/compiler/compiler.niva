@@ -26,7 +26,9 @@ String isHiddenPath -> Bool = [
 String isTestSource -> Bool = [
   normalized = (this replace: "\\" with: "/") lowercase
   fileName = normalized substringAfterLast: "/"
-  inTestsDirectory = normalized contains: "/tests/"
+  segments = normalized split: "/"
+  directories = segments dropLast: 1
+  inTestsDirectory = directories any: [it == "tests"]
   namedTest = (fileName endsWith: "test.niva") || (fileName endsWith: "tests.niva")
   inTestsDirectory || namedTest
 ]
@@ -152,6 +154,14 @@ static NivaBuildSystem missingCommandMessage(command): String -> String = [
 
 constructor NivaBuildSystem [
     on findAllFilesFrom(path): String? withIO(io): IO_Container backend: String -> List(NivaSourceInput) = [
+      ^ NivaBuildSystem collectFilesFrom: path withIO: io backend: backend includeTests: false
+    ]
+
+    on findAllTestFilesFrom(path): String? withIO(io): IO_Container backend: String -> List(NivaSourceInput) = [
+      ^ NivaBuildSystem collectFilesFrom: path withIO: io backend: backend includeTests: true
+    ]
+
+    on collectFilesFrom(path): String? withIO(io): IO_Container backend: String includeTests: Bool -> List(NivaSourceInput) = [
         bindingMismatch = NivaBuildSystem bindingInterfaceMismatch: path withIO: io
         bindingMismatch ifNotNull: [mismatch -> TO DO: mismatch]
 
@@ -162,8 +172,9 @@ constructor NivaBuildSystem [
 
         walkedFiles = io walkDir path: p,
             filter: [
-              (it relativePath endsWith: ".niva") &&
-                ((it relativePath isTestSource) not)
+              isNivaFile = it relativePath endsWith: ".niva"
+              testAllowed = includeTests ifTrue: [true] ifFalse: [(it relativePath isTestSource) not]
+              isNivaFile && testAllowed
             ],
             sortedBy: [it relativePath]
 
@@ -448,7 +459,7 @@ constructor NivaCompiler [
 
 
         argsParsed = ArgParser :args
-        {option path backend runtime target verbose debug repl replLine nativeBuild capability runtimeArgs} = argsParsed
+        {option path testName backend runtime target verbose debug repl replLine nativeBuild capability runtimeArgs} = argsParsed
         cljTarget = | target
           | CompilerTarget.Bb => CljTarget.Bb
           | CompilerTarget.Jolt => CljTarget.Jolt
@@ -499,7 +510,7 @@ constructor NivaCompiler [
               ifFalse: [requiredCommands add: "go"]
           ]
           | CompilerBackend.Clj => [
-            option == CompilerOption.Run ifTrue: [
+            ((option == CompilerOption.Run) || (option == CompilerOption.RunTests)) ifTrue: [
               | runtime
               | CompilerRuntime.Jvm => requiredCommands add: "clojure"
               | CompilerRuntime.Jolt => requiredCommands add: "jolt"
@@ -529,14 +540,20 @@ constructor NivaCompiler [
 
         generateIrFromResolver = [res::ResolverHelper ->
             io createDirectories path: realIrPath
-            irModule = res toIrModule
+            rawIrModule = res toIrModule
+            irModule = option == CompilerOption.RunTests
+              ifTrue: [rawIrModule withTestEntry: testName]
+              ifFalse: [rawIrModule]
             irContent = irModule toDebugString
             destanation = realIrPath + "/" + (res entryPointName) + ".nir"
             io writeFile file: destanation content: irContent
         ]
 
         generateGoFromResolver = [res::ResolverHelper ->
-            irModule = res toIrModuleForGo
+            rawIrModule = res toIrModuleForGo
+            irModule = option == CompilerOption.RunTests
+              ifTrue: [rawIrModule withTestEntry: testName]
+              ifFalse: [rawIrModule]
             goContent = GoBackend fullFromIrModule: irModule
             io initializeGoProjectAt: realGoPath hostDeps: (irModule hostDeps)
             destanation = realGoPath + "/main.go"
@@ -555,9 +572,12 @@ constructor NivaCompiler [
         generateCljFromResolver = [res: ResolverHelper ->
             io ensureCljProjectAt: realCljPath hotReload: false
             io createDirectories path: realCljPath
-            irModule = repl
+            rawIrModule = repl
               ifTrue:  [res toIrModuleFromEntryLine: replLine]
               ifFalse: [res toIrModule]
+            irModule = option == CompilerOption.RunTests
+              ifTrue: [rawIrModule withTestEntry: testName]
+              ifFalse: [rawIrModule]
             mode = repl ifTrue: [CljEmitMode.Repl] ifFalse: [CljEmitMode.Program]
             repl ifTrue: [
               cljContent = CljBackend fullFromIrModule: irModule :debug :mode
@@ -586,7 +606,13 @@ constructor NivaCompiler [
 
         runOrBuild = [
 
-          sources = NivaBuildSystem findAllFilesFrom: path withIO: io backend: backendStr
+          sources = option == CompilerOption.RunTests
+            ifTrue: [
+              NivaBuildSystem findAllTestFilesFrom: path withIO: io backend: backendStr
+            ]
+            ifFalse: [
+              NivaBuildSystem findAllFilesFrom: path withIO: io backend: backendStr
+            ]
           //t3 = measureTimeFrom from: t2 text: "collect-files"
 
           resolver = ResolverHelper resolveSources: sources :entryPoint backend: backendStr capability: capability
@@ -764,7 +790,7 @@ constructor NivaCompiler [
           runWatch do
           ()
         ]
-        ((option == CompilerOption.Run) || (option == CompilerOption.Build)) ifTrue: [
+        ((option == CompilerOption.Run) || (option == CompilerOption.Build) || (option == CompilerOption.RunTests)) ifTrue: [
             t3 = System currentTimeMillis
 
             resolver = runOrBuild do
@@ -774,7 +800,7 @@ constructor NivaCompiler [
                 generateGoFromResolver res: resolver
                 t5 = measureTimeFrom from: t1 text: "full niva until go generated"
 
-                option == CompilerOption.Run ifTrue: [
+                ((option == CompilerOption.Run) || (option == CompilerOption.RunTests)) ifTrue: [
                   goInterprets
                     ifTrue: [
                       // ixgo interprets the generated Go source directly
@@ -801,7 +827,7 @@ constructor NivaCompiler [
             ] ifFalse: [backend == CompilerBackend.Clj ifTrue: [
                 t5 = measureTimeFrom from: t1 text: "full niva until IR"
                 generateCljFromResolver res: resolver
-                option == CompilerOption.Run ifTrue: [
+                ((option == CompilerOption.Run) || (option == CompilerOption.RunTests)) ifTrue: [
                   t6 = measureTimeFrom from: t5 text: "IR + codegen"
                   generatedPath = realCljPath + "/generated"
                   // repl modules have no -main: load the emitted module into a
@@ -811,7 +837,8 @@ constructor NivaCompiler [
                     cljRunArgs = repl
                       ifTrue: [{"clojure"} + runtimeArgs + {"-M" "-i" "main.clj" "-e" ("(do (in-ns '" + replNamespace + ") nil)") "-r"}]
                       ifFalse: [{"clojure"} + runtimeArgs + {"-M" "-m" "main"}]
-                    io runProgramFromPath path: realCljPath args: cljRunArgs
+                    runResult = io runProgramFromPath path: realCljPath args: cljRunArgs
+                    System exitWith: runResult
                     ()
                   ] ifFalse: [
                     runtime == CompilerRuntime.Jolt ifTrue: [
@@ -820,7 +847,8 @@ constructor NivaCompiler [
                       cljRunArgs = repl
                         ifTrue: [{"jolt"} + runtimeArgs + {"-e" joltReplExpr}]
                         ifFalse: [{"jolt"} + runtimeArgs + {"-M" "-m" "main"}]
-                      io runProgramFromPath path: realCljPath args: cljRunArgs
+                      runResult = io runProgramFromPath path: realCljPath args: cljRunArgs
+                      System exitWith: runResult
                       ()
                     ] ifFalse: [
                     repl ifTrue: [
@@ -829,11 +857,13 @@ constructor NivaCompiler [
                       initPath = realCljPath + "/repl_init.clj"
                       initSource = "(load-file \"main.clj\")\n(refer '" + replNamespace + ")\n"
                       io writeFile file: initPath content: initSource
-                      io runProgramFromPath path: realCljPath
+                      runResult = io runProgramFromPath path: realCljPath
                         args: {"bb" "-cp" (generatedPath + ":" + realCljPath) "--init" "repl_init.clj" "repl"}
+                      System exitWith: runResult
                       ()
                     ] ifFalse: [
-                      io runProgram args: {"bb" "-cp" (generatedPath + ":" + realCljPath) "-m" "main" }
+                      runResult = io runProgram args: {"bb" "-cp" (generatedPath + ":" + realCljPath) "-m" "main" }
+                      System exitWith: runResult
                       ()
                     ]
                     ]

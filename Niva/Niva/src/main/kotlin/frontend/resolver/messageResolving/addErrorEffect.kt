@@ -50,7 +50,7 @@ fun Resolver.addErrorEffect(msgFromDB: MessageMetadata?, returnType: Type, state
         // maybe we are on the top level, so no decl to add errors
         currentMsgDecl?.stackOfPossibleErrors?.add(pairOfStAndErrorSet)
         val returnTypeWithErrors =
-            if (statement.selectorName == "throwWithMessage" && errors == returnType.errors)
+            if (statement.selectorName == "throwWithMsg" && errors == returnType.errors)
                 returnType
             else
                 returnType.copyAndAddErrors(errors)

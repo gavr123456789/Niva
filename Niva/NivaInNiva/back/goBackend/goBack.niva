@@ -912,7 +912,7 @@ extend IrTypeRef [
             | "core_Unit"    => "struct{}"
             | "core_Any" | "core_Nothing" | "core_Null" => "interface{}"
             | "core_Error"   => "error"
-            | "core_Compiler" => "struct{}"
+            | "core_Compiler" | "core_Test" => "struct{}"
             | "core_StringBuilder" => [
                 ctx addImport: "niva_go/core"
                 "*core.StringBuilder"
@@ -1450,6 +1450,9 @@ extend IrExpr [
           "core.NewStringBuilder()"
         ] ifFalse: [
         // adding [int] to tests_Box[int]{42}
+        typeId goNormalizeTypeId == "core_Test" ifTrue: [
+          ^ "struct{}{}"
+        ]
         name = (typeRef kind == IrTypeRefKind.Custom)
           ifTrue: [typeRef toGoType: ctx]
           ifFalse: [ctx goTypeNameFor: (typeId goNormalizeTypeId)]

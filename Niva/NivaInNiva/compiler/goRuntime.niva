@@ -95,10 +95,8 @@ constructor GoRuntimeSources coreSource -> String = """
   	HasValue bool
   }
 
-  func ThrowWithMessage(msg string)              { panic(msg) }
   func Error__throw() (any, error)                         { return nil, fmt.Errorf("error") }
-  func Error__throwWithMsg(msg string) (any, error)       { return nil, fmt.Errorf("%s", msg) }
-  func Error__throwWithMessage(msg string) (any, error)   { return nil, fmt.Errorf("%s", msg) }
+  func Error__throwWithMsg(msg string) (any, error)        { return nil, fmt.Errorf("%s", msg) }
 
   func Int__inc(s int) int          { return s + 1 }
   func Int__dec(s int) int          { return s - 1 }

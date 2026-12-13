@@ -337,7 +337,7 @@ constructor Assert that::Any? equals::Any? -> Unit = [
   b = Compiler getName: 2
   codePlace = Compiler getPlace
   that != equals => [
-    Error throwWithMessage: "$codePlace Assertion failed: ($a != $b) ($that != $equals)", orPANIC
+    Error throwWithMsg: "$codePlace Assertion failed: ($a != $b) ($that != $equals)", orPANIC
   ]
 ]
 

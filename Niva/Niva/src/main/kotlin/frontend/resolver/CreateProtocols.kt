@@ -645,15 +645,15 @@ fun createExceptionForCustomErrors(
 //            createKeyword(KeywordArg("addSuppressed", errorType), unitType),
         ),
         staticMsgs = mutableMapOf(
-            throwWithMessageGenerate(stringType, nothingType),
+            throwWithMsgGenerate(stringType, nothingType),
         )
     )
     return mutableMapOf(protocol.name to protocol)
 }
 
-fun throwWithMessageGenerate(stringType: Type, nothingType: Type) =
-    createKeyword(KeywordArg("throwWithMessage", stringType), nothingType)
-        .emitKeyword("throwWithMessage($1)")
+fun throwWithMsgGenerate(stringType: Type, nothingType: Type) =
+    createKeyword(KeywordArg("throwWithMsg", stringType), nothingType)
+        .emitKeyword("throwWithMsg($1)")
 
 fun createExceptionProtocols(
     errorType: Type.UnionBranchType,
@@ -674,7 +674,7 @@ fun createExceptionProtocols(
             createKeyword(KeywordArg("addSuppressed", errorType), unitType),
         ),
         staticMsgs = mutableMapOf(
-            throwWithMessageGenerate(stringType, nothingTypeWithError).also {
+            throwWithMsgGenerate(stringType, nothingTypeWithError).also {
                 it.second.addError(errorType)
             }
         )

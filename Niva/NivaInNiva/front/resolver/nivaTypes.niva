@@ -654,6 +654,7 @@ type DefaultTypesContainer
   bool: BoolT
   bind: TypeT
   compiler: TypeT
+  test: TypeT
   error: TypeT
   unit: UnitT
   // utils
@@ -685,6 +686,7 @@ constructor DefaultTypesContainer new -> DefaultTypesContainer = [
   bool = BoolT new
   bind = TypeT noFieldsWithName: "Bind" pkgName: "core"
   compiler = TypeT noFieldsWithName: "Compiler" pkgName: "core"
+  test = TypeT noFieldsWithName: "Test" pkgName: "core"
   unit = UnitT new
   nothing = NothingT new
   any = AnyT new
@@ -714,7 +716,7 @@ constructor DefaultTypesContainer new -> DefaultTypesContainer = [
     genericArgs: {}!
 
   dtc = DefaultTypesContainer
-    :char :int :long :float :double :str :bool :bind :compiler :error :unit :nothing :any :t :g :list :list2 :map :map2 :set :set2 :intRange :charRange
+    :char :int :long :float :double :str :bool :bind :compiler :test :error :unit :nothing :any :t :g :list :list2 :map :map2 :set :set2 :intRange :charRange
   ^ dtc
 ]
 
@@ -730,7 +732,7 @@ DefaultTypesContainer collection-with-different-generic(collection): NivaType ->
 /// create basic types like String Int List
 constructor NivaPkg core -> Tuple(NivaPkg, DefaultTypesContainer) = [
   dtc = DefaultTypesContainer new
-  {char, int, float, double, str, bool, bind, compiler, error, unit,
+  {char, int, float, double, str, bool, bind, compiler, test, error, unit,
   long,
   // utils
   nothing, any,
@@ -751,6 +753,7 @@ constructor NivaPkg core -> Tuple(NivaPkg, DefaultTypesContainer) = [
     "Double" double
     "Bind" bind
     "Compiler" compiler
+    "Test" test
     "Error" error
     "IntRange" intRange
     "CharRange" charRange

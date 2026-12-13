@@ -59,7 +59,7 @@ constructor TyperDB new -> TyperDB = [
   corePkg types at: "StringBuilder" put: sbNivaType
 
   {charT = char, intT = int, longT = long, floatT = float, doubleT = double,
-  strT = str, boolT = bool, bindT = bind, compilerT = compiler, errorT = error,
+  strT = str, boolT = bool, bindT = bind, compilerT = compiler, testT = test, errorT = error,
   unitT = unit, anyT = any, listT = list, mapT = map, setT = set,
   intRangeT = intRange, charRangeT = charRange} = dtc
 
@@ -82,6 +82,7 @@ constructor TyperDB new -> TyperDB = [
 
   emptyFloatMethods::mut Map(String, NivaMethod) = #{}!
   emptyUnitMethods::mut Map(String, NivaMethod) = #{}!
+  emptyTestMethods::mut Map(String, NivaMethod) = #{}!
   typeToMethodBuckets::mut Map(String, MethodBuckets) = #{}!
   typeToMethodBuckets at: (charT toMangledName) put: (MethodBuckets fromMethods: charProtocol)
   typeToMethodBuckets at: (intT toMangledName) put: (MethodBuckets fromMethods: intProtocol)
@@ -91,6 +92,7 @@ constructor TyperDB new -> TyperDB = [
   typeToMethodBuckets at: (strT toMangledName) put: (MethodBuckets fromMethods: strProtocol)
   typeToMethodBuckets at: (boolT toMangledName) put: (MethodBuckets fromMethods: boolProtocol)
   typeToMethodBuckets at: (unitT toMangledName) put: (MethodBuckets fromMethods: emptyUnitMethods)
+  typeToMethodBuckets at: (testT toMangledName) put: (MethodBuckets fromMethods: emptyTestMethods)
   typeToMethodBuckets at: (anyT toMangledName) put: (MethodBuckets fromMethods: anyProtocol)
   typeToMethodBuckets at: (errorT toMangledName) put: (MethodBuckets fromMethods: errorProtocol)
   typeToMethodBuckets at: (listT toMangledName) put: (MethodBuckets fromMethods: listProtocol)
