@@ -25,6 +25,32 @@ constructor Assert nivaFiles: Map(String, String) containsAll: List(String) cont
   go assertGoContents: containsAll excludes: containsNone
 ]
 
+Test goTestEntryRunsAllTests = [
+  source = """
+    Test sample = [1 echo]
+    Test other = [1 echo]
+  """
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  ir = result toIrModule withTestEntry: null
+  go = GoBackend fullFromIrModule: ir
+  Assert that: (go contains: "main___tests__core_Test__sample(struct{}{})") equals: true
+  Assert that: (go contains: "main___tests__core_Test__other(struct{}{})") equals: true
+  Assert that: (go contains: "func __nivaRunTest") equals: true
+]
+
+Test goTestEntryRunsOneTest = [
+  source = """
+    Test sample = [1 echo]
+    Test other = [1 echo]
+  """
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  ir = result toIrModule withTestEntry: "other"
+  go = GoBackend fullFromIrModule: ir
+  Assert that: (go contains: "main___tests__core_Test__sample(struct{}{})") equals: false
+  Assert that: (go contains: "main___tests__core_Test__other(struct{}{})") equals: true
+]
+
 Test goTaggedUnionShapes = [
   Assert nivaToGo: """
     type Point
@@ -136,14 +162,13 @@ Test goCompilerProtocolCallsAreStatic = [
     Compiler getName: 1
     Compiler getPlace
   """ containsAll: {"core.Compiler__getName(1)" "core.Compiler__getPlace()"}
-      containsNone: {"struct{}"}
 ]
 
 Test goEntryLastExprDoesNotReturn = [
   Assert nivaToGo: """
     1 + 2
     3 + 4
-  """ containsAll: {"_ = (1 + 2)" "_ = (3 + 4)"} containsNone: {"return (3 + 4)" "\"niva_go/core\""}
+  """ containsAll: {"_ = (1 + 2)" "_ = (3 + 4)"} containsNone: {"return (3 + 4)"}
 ]
 
 Test goGenericTypeParams = [

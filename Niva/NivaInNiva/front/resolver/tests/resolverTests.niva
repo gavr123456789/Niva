@@ -1082,6 +1082,16 @@ Test codeblockReturnType = [
 
 ]
 
+Test expectedLambdaWithoutArgNamesUsesIt = [
+  fileMain = """
+    type Op f: [Int -> Int]
+    op = Op f: [it + 1]
+  """
+
+  result = fileMain testResolveMain
+  Assert that: result db listOfErrors count equals: 0
+]
+
 Test wrongArgTypeError = [
   fileMain = """
     type Person name: String

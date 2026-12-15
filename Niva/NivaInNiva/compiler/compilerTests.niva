@@ -136,6 +136,30 @@ Test buildLoaderFiltersBindingsBeforeParsing = [
   io deleteRecursively path: root
 ]
 
+Test buildLoaderIncludesTestSourcesOnlyWhenRequested = [
+  io = IO_Container new
+  root = ".niva_go/test-source-loader-tests"
+  io deleteRecursively path: root
+  io createDirectories path: root + "/tests"
+  io writeFile file: root + "/main.niva" content: "1 echo"
+  io writeFile file: root + "/shared.niva" content: "type Shared value: String"
+  io writeFile file: root + "/sampleTest.niva" content: "Test sample = [1 echo]"
+  io writeFile file: root + "/tests/other.niva" content: "Test other = [1 echo]"
+
+  normalSources = NivaBuildSystem findAllFilesFrom: root + "/main.niva"
+    withIO: io backend: "go"
+  testSources = NivaBuildSystem findAllTestFilesFrom: root + "/main.niva"
+    withIO: io backend: "go"
+
+  Assert that: (normalSources any: [it relativePath == "sampleTest.niva"]) equals: false
+  Assert that: (normalSources any: [it relativePath == "tests/other.niva"]) equals: false
+  Assert that: (testSources any: [it relativePath == "sampleTest.niva"]) equals: true
+  Assert that: (testSources any: [it relativePath == "tests/other.niva"]) equals: true
+  Assert that: (testSources any: [it relativePath == "main.niva"]) equals: true
+  Assert that: (testSources any: [it relativePath == "shared.niva"]) equals: true
+  io deleteRecursively path: root
+]
+
 Test buildLoaderUsesBindingManifest = [
   io = IO_Container new
   root = ".niva_go/binding-manifest-tests"
@@ -204,7 +228,7 @@ Test goRuntimeRepresentationIsStable = [
   Assert that: (source contains: "func List__mut_clear[T any](s *[]T)") equals: true
   Assert that: (source contains: "func Set__mut_add[T comparable](s map[T]struct{}") equals: true
   Assert that: (source contains: "func Map__at[K comparable, V any](s map[K]V, k K) Option[V]") equals: true
-  Assert that: (source contains: "func Error__throwWithMessage(msg string)") equals: true
+  Assert that: (source contains: "func Error__throwWithMsg(msg string)") equals: true
   Assert that: (source contains: "(any, error)") equals: true
 ]
 

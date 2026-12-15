@@ -529,9 +529,9 @@ CodeBlock resolveWithExpectedType(db): TyperDB withContext(upperContext): Contex
     | expectedFields count == 1 => [
         expectedField = expectedFields first
         // a nameless expected arg still gets the it var inside the block
-        // the placeholder name from unnamed lambda types means nameless too
-        blockArgName = ((expectedField name) isEmpty || ((expectedField name) == "__unnamed"))
-          ifTrue: ["it"] ifFalse: [expectedField name]
+        expectedArgName = expectedField name
+        argNameIsPlaceholder = (expectedArgName isEmpty) || (expectedArgName startsWith: "__")
+        blockArgName = argNameIsPlaceholder ifTrue: ["it"] ifFalse: [expectedArgName]
         c defineVar: blockArgName withType: expectedField typeT toTypeInfoDefault
         blockArgField = TypeTField name: (expectedField name) typeT: expectedField typeT isMut: expectedField isMut
         { blockArgField }

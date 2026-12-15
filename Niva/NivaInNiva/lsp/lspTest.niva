@@ -238,7 +238,7 @@ p = Person name: "x"
   textMaybe = LspNavigation hoverText: resolver token: typeToken
   text = textMaybe expect: "type hover must exist"
   Assert that: (text contains: "#### Static") equals: true
-  Assert that: (text contains: "Person name: String -> Person") equals: true
+  Assert that: (text contains: "- Person name: String -> Person") equals: true
 ]
 
 Test lspHoverOnMethodUsage = [

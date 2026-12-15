@@ -159,6 +159,13 @@ static LspJson position(line): Int character: Int -> JObject = [
   ^ JObject map: map
 ]
 
+static LspJson markupContent(value): String -> JObject = [
+  map::mut Map(String, JsonValue) = #{}
+  map at: "kind" put: (JString value: "markdown")
+  map at: "value" put: (JString value: value)
+  ^ JObject map: map
+]
+
 
 // lsp positions are zero based and count characters like tokens do
 type LspDiagnosticItem

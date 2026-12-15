@@ -715,7 +715,7 @@ fun addStd(mainCode: String, compilationTarget: CompilationTarget): String {
         data class DynamicList(val value: List<Dynamic>): Dynamic()
         data class DynamicObj(val value: MutableMap<String, Dynamic>): Dynamic()
         
-        fun throwWithMessage(message: String): Nothing {
+        fun throwWithMsg(message: String): Nothing {
             //@ core.niva:::0
             throw kotlin.Exception(message)
         }
@@ -957,7 +957,7 @@ fun putInMainKotlinCode(
             }
         }
         val methodName = q[0].methodName
-        replaceLinesInStackTrace(if (methodName == "unpackOrPANIC" || methodName == "throwWithMessage") q.drop(1) else q.toList())
+        replaceLinesInStackTrace(if (methodName == "unpackOrPANIC" || methodName == "throwWithMsg") q.drop(1) else q.toList())
     }
     """
 

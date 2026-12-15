@@ -221,6 +221,161 @@ extend IrTypeRef [
     this isGoPointerParam && ((nullable not) || (typeId goNormalizeTypeId == "core_List"))
 ]
 
+IrFunction isTestFunction -> Bool =
+  receiverType typeId == "core_Test"
+
+IrModule testFunctions -> List(IrFunction) = [
+  tests::mut List::IrFunction = {}!
+  packages forEach: [pkg ->
+    pkg functions forEach: [fn ->
+      fn isTestFunction ifTrue: [tests add: fn]
+    ]
+  ]
+  ^ tests toList
+]
+
+IrModule isTestRunnerModule -> Bool =
+  pkg endsWith: ".__tests"
+
+IrModule testRunnerFunctions -> List(IrFunction) = [
+  this isTestRunnerModule ifFalse: [^ {}]
+  runnerPackageMaybe = packages find: [it name == pkg]
+  runnerPackage = runnerPackageMaybe expect: "test runner package is missing"
+  ^ runnerPackage functions
+]
+
+IrModule withTestEntry(testName): String? -> IrModule = [
+  tests = this testFunctions
+  selected::List(IrFunction) = testName == null
+    ifTrue: [tests]
+    ifFalse: [
+      name = testName expect: "test name is missing"
+      tests filter: [it name == name]
+    ]
+  selected isEmpty ifTrue: [
+    filterName = testName orElse: "all tests"
+    TO DO: "no tests found for " + filterName
+    ()
+  ]
+
+  runnerPkg = this pkg + ".__tests"
+  movedFunctions::mut List::IrFunction = {}!
+  selected forEach: [fn ->
+    suffix = fn id drop: (fn pkgId count + 1)
+    movedFunctions add: (IrFunction
+      id: runnerPkg + "." + suffix
+      pkgId: runnerPkg
+      name: fn name
+      receiverType: fn receiverType
+      args: fn args
+      returnType: fn returnType
+      requiresMutReceiver: fn requiresMutReceiver
+      generics: fn generics
+      instantiations: fn instantiations
+      body: fn body
+      token: fn token)
+  ]
+
+  updatedPackages = this packages map: [pkg ->
+    IrPackage
+      name: pkg name
+      imports: pkg imports
+      dependencies: pkg dependencies
+      types: pkg types
+      unions: pkg unions
+      enums: pkg enums
+      stateDefs: pkg stateDefs
+      functions: (pkg functions filter: [fn -> fn isTestFunction not])
+  ]
+
+  selectedPackageNames = (selected map: [it pkgId]) toSet
+  dependencies::mut List::IrDependency = {}!
+  this packages forEach: [pkg ->
+    (selectedPackageNames contains: pkg name) ifTrue: [
+      selected filter: [it pkgId == pkg name], forEach: [fn ->
+        dependencies add: (IrDependency
+          fromPkg: runnerPkg
+          toPkg: pkg name
+          kind: IrDependencyKind.Call
+          token: fn token
+          symbol: fn id)
+      ]
+      pkg dependencies forEach: [dependency ->
+        dependencies add: (IrDependency
+          fromPkg: runnerPkg
+          toPkg: dependency toPkg
+          kind: dependency kind
+          token: dependency token
+          symbol: dependency symbol)
+      ]
+    ]
+  ]
+
+  runnerPackage = IrPackage
+    name: runnerPkg
+    imports: {}
+    dependencies: dependencies toList
+    types: {}
+    unions: {}
+    enums: {}
+    stateDefs: {}
+    functions: movedFunctions toList
+
+  allPackages::mut List::IrPackage = {}!
+  updatedPackages forEach: [pkg -> allPackages add: pkg]
+  allPackages add: runnerPackage
+
+  unitType = IrTypeRef
+    kind: IrTypeRefKind.Builtin
+    typeId: "core_Unit"
+    ownerPkg: "core"
+    args: {}
+    returnType: null
+    isMut: false
+    nullable: false
+    errors: {}
+
+  testStatements::mut List::IrStmt = {}!
+  movedFunctions forEach: [fn ->
+    testType = fn receiverType
+    receiver = IrNewExpr
+      typeRef: testType
+      token: fn token
+      typeId: testType typeId
+      args: {}
+      constructorBind: null
+    call = IrCall
+      typeRef: fn returnType
+      token: fn token
+      funcId: fn id
+      callee: null
+      args: {receiver}
+      paramTypes: {testType}
+      genericArgs: {}
+      isConstructor: false
+      isBindCall: false
+      isInline: false
+      msgName: fn name
+      declPkg: fn pkgId
+      receiverType: testType
+      propagatingErrVar: null
+      bind: null
+    testStatements add: (IrExprStmt token: fn token expr: call)
+  ]
+
+  testEntry = IrBlock
+    stmts: testStatements toList
+    result: null
+    resultType: unitType
+
+  ^ IrModule
+    version: this version
+    pkg: runnerPkg
+    packages: allPackages toList
+    entry: testEntry
+    hostDeps: this hostDeps
+]
+
 IrModule imports -> List(IrImport) = [
   imports::mut List::IrImport = {}!
   seenLocalImports::mut Set(String) = #()!

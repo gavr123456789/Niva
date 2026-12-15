@@ -410,6 +410,46 @@ constructor GoBackend [
     ^ GoBackend finishFragment: frame pkgId: "main" fileKey: "main.go" orderKey: "90_entry_main"
   ]
 
+  on emitTestEntry(tests): List(IrFunction) ctx: GoContext sb: StringBuilder -> Unit = [
+    ctx addImport: "fmt"
+    ctx addImport: "os"
+    sb appendLine: "func __nivaRunTest(name string, test func()) (passed bool) {"
+    sb appendIndent: 1 line: "passed = true"
+    sb appendIndent: 1 line: "defer func() {"
+    sb appendIndent: 2 line: "if recovered := recover(); recovered != nil {"
+    sb appendIndent: 3 line: "passed = false"
+    sb appendIndent: 3 line: "fmt.Fprintln(os.Stderr, \"FAIL\", name)"
+    sb appendIndent: 3 line: "fmt.Fprintln(os.Stderr, recovered)"
+    sb appendIndent: 2 line: "}"
+    sb appendIndent: 1 line: "}()"
+    sb appendIndent: 1 line: "test()"
+    sb appendIndent: 1 line: "fmt.Println(\"PASS\", name)"
+    sb appendIndent: 1 line: "return"
+    sb appendLine: "}"
+    sb appendLine: ""
+    sb appendLine: "func main() {"
+    sb appendIndent: 1 line: "failures := 0"
+    tests forEach: [fn ->
+      fnName = ctx goFuncNameForFn: fn
+      sb appendIndent: 1 line: ("if !__nivaRunTest(\"" + fn name + "\", func() { " +
+        fnName + "(struct{}{}) }) { failures++ }")
+    ]
+    sb appendIndent: 1 line: "if failures > 0 {"
+    sb appendIndent: 2 line: "fmt.Fprintln(os.Stderr, \"tests failed\", failures)"
+    sb appendIndent: 2 line: "os.Exit(1)"
+    sb appendIndent: 1 line: "}"
+    sb appendIndent: 1 line: "fmt.Println(\"all tests passed\")"
+    sb appendLine: "}"
+    sb appendLine: ""
+    ()
+  ]
+
+  on testEntryFragment(tests): List(IrFunction) symbols: GoSymbolTable imports: GoImportPlan -> GoFragment = [
+    frame = GoBackend newFragmentFrame: symbols :imports fileKey: "main.go"
+    GoBackend emitTestEntry: tests ctx: frame ctx sb: frame sb
+    ^ GoBackend finishFragment: frame pkgId: "main" fileKey: "main.go" orderKey: "90_entry_main"
+  ]
+
   on emitPackage(pkg): IrPackage symbols: GoSymbolTable imports: GoImportPlan -> List(GoFragment) = [
     fragments::mut List(GoFragment) = {}!
 
@@ -433,9 +473,16 @@ constructor GoBackend [
     ir packages forEach: [pkg ->
       fragments addAll: (GoBackend emitPackage: pkg :symbols :imports)
     ]
-    ir entries forEach: [it ->
-      fragments add: (GoBackend entryFragment: it :symbols :imports)
-    ]
+    ir isTestRunnerModule
+      ifTrue: [
+        fragments add: (GoBackend testEntryFragment: (ir testRunnerFunctions) :symbols :imports)
+        ()
+      ]
+      ifFalse: [
+        ir entries forEach: [it ->
+          fragments add: (GoBackend entryFragment: it :symbols :imports)
+        ]
+      ]
 
     ^ fragments toList
   ]

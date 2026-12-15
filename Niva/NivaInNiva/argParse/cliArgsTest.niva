@@ -121,6 +121,27 @@ Test cliArgsInfoTypePath = [
   Assert that: result path equals: "main.Person"
 ]
 
+Test cliArgsTestRunsAllTests = [
+  result = ArgParser args: {"test"} toList
+  Assert that: result option equals: CompilerOption.RunTests
+  Assert that: result testName equals: null
+  Assert that: result path equals: null
+  Assert that: result backend equals: CompilerBackend.Clj
+]
+
+Test cliArgsTestRunsOneTest = [
+  result = ArgParser args: {"test" "someTest" "--backend=go"} toList
+  Assert that: result option equals: CompilerOption.RunTests
+  Assert that: result testName equals: "someTest"
+  Assert that: result path equals: null
+  Assert that: result backend equals: CompilerBackend.Go
+]
+
+Test cliArgsTestRejectsExtraPositionals = [
+  result = ArgParser args: {"test" "someTest" "otherTest"} toList
+  Assert that: result option equals: CompilerOption.Help
+]
+
 Test cliArgsBuildDefaultsToMain = [
   result = ArgParser args: {"build"} toList
   Assert that: result option equals: CompilerOption.Build

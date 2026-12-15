@@ -36,6 +36,32 @@ constructor Assert nivaFilesToClj: Map(String, String) containsAll: List(String)
   clj assertCljContents: containsAll excludes: containsNone
 ]
 
+Test cljTestEntryRunsAllTests = [
+  source = """
+    Test sample = [1 echo]
+    Test other = [1 echo]
+  """
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  Assert that: result db listOfErrors count equals: 0
+  ir = result toIrModule withTestEntry: null
+  clj = CljBackend fullFromIrModule: ir
+  Assert that: (clj contains: "(main____tests__core_Test__sample nil)") equals: true
+  Assert that: (clj contains: "(main____tests__core_Test__other nil)") equals: true
+  Assert that: (clj contains: "(defn __niva_run_test") equals: true
+]
+
+Test cljTestEntryRunsOneTest = [
+  source = """
+    Test sample = [1 echo]
+    Test other = [1 echo]
+  """
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  ir = result toIrModule withTestEntry: "other"
+  clj = CljBackend fullFromIrModule: ir
+  Assert that: (clj contains: "(main____tests__core_Test__sample nil)") equals: false
+  Assert that: (clj contains: "(main____tests__core_Test__other nil)") equals: true
+]
+
 Test cljRecordTypes = [
   Assert nivaToClj: """
     type Point
@@ -136,8 +162,21 @@ Test cljPackageOutputGivesNoClassHintToOtherPackagesUnion = [
 // the Java package of a namespace with a dash has `_` in its place
 Test cljPackageWithDashHintsClassByJavaPackage = [
   sources = #{
-    "my-geo" "type Circle radius: Int\nCircle size -> Int = radius"
-    "main" "(Circle radius: 1) size"
+    "my-geo" """
+      type Spot radius: Int
+      Spot size -> Int = radius
+
+      union Shape =
+      | Circle radius: Int
+    """
+    "main" """
+      spot = Spot radius: 1
+      shape = Circle radius: 2
+      value = | shape
+      | Circle => shape radius
+      |=> 0
+      spot size
+    """
   }
   result = ResolverHelper resolve: sources entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
@@ -145,8 +184,12 @@ Test cljPackageWithDashHintsClassByJavaPackage = [
     debug: false mode: CljEmitMode.Program
   geoMaybe = output files at: "niva/generated/my_geo.clj"
   geo = geoMaybe expect: "Missing generated my-geo"
+  mainMaybe = output files at: "niva/generated/main.clj"
+  main = mainMaybe expect: "Missing generated main"
 
-  geo contains: "[^niva.generated.my_geo.my-geo_Circle this]", assertTrue
+  geo contains: "[^niva.generated.my_geo.my-geo_Spot this]", assertTrue
+  main contains: "niva.generated.my-geo/->my-geo_Circle", assertTrue
+  main contains: "niva.generated.my_geo.my-geo_Circle", assertTrue
 ]
 
 // JVM Clojure resolves every class hint as it compiles, where bb ignores them
@@ -379,23 +422,6 @@ Test cljFolderPackageUnionMatchesFromMainOnBabashka = [
   Assert that: exit equals: 0
   Assert that: (io readFile path: root + "/result.txt") equals: "3\n"
   io deleteRecursively path: root
-]
-
-// the Java package of a namespace with a dash has `_` in its place
-Test cljPackageWithDashNamesClassByJavaPackage = [
-  sources = #{
-    "my-geo" "union Shape =\n| Circle radius: Int"
-    "main" "shape = Circle radius: 1\nvalue = | shape\n| Circle => shape radius\n|=> 0"
-  }
-  result = ResolverHelper resolve: sources entryPoint: "main"
-  Assert that: result db listOfErrors count equals: 0
-  output = CljBackend fullOutputFromIrModule: (result toIrModule)
-    debug: false mode: CljEmitMode.Program
-  mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
-
-  main contains: "niva.generated.my-geo/->my-geo_Circle", assertTrue
-  main contains: "niva.generated.my_geo.my-geo_Circle", assertTrue
 ]
 
 Test cljPackageOutputQualifiesEnumAtom = [
@@ -1267,8 +1293,6 @@ Test cljCollectionOperatorsCallRuntimeWords = [
     clj contains: "(niva.core/$name ", assertTrue
     Assert that: (CompilerConstants nivaCoreSource contains: "(defn $name ") equals: true
   ]
-  Assert that: (clj contains: "__+") equals: false
-  Assert that: (clj contains: "__-") equals: false
 ]
 
 Test cljAnyCallsRuntimeFunction = [

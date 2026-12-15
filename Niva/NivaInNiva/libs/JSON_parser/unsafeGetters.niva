@@ -4,10 +4,10 @@ JsonValue atKey::String -> JsonValue = [
   | JObject => [
       value = map at: atKey
       | value
-      | null => Error throwWithMessage: "no such key `$atKey`", orPANIC
+      | null => Error throwWithMsg: "no such key `$atKey`", orPANIC
       |=> [ ^ value ]
   ]
-  |=> Error throwWithMessage: "thats not an object, thats $this", orPANIC
+  |=> Error throwWithMsg: "thats not an object, thats $this", orPANIC
 ]
 
 JsonValue atIndex::Int -> JsonValue = [
@@ -16,14 +16,14 @@ JsonValue atIndex::Int -> JsonValue = [
       atIndex >= 0 ifTrue: [
         atIndex < list count ifTrue: [^ list at: atIndex]
       ]
-      Error throwWithMessage: "no such index `$atIndex`, length = " + list count toString, orPANIC
+      Error throwWithMsg: "no such index `$atIndex`, length = " + list count toString, orPANIC
   ]
-  |=> Error throwWithMessage: "thats not an array, thats $this", orPANIC
+  |=> Error throwWithMsg: "thats not an array, thats $this", orPANIC
 ]
 
 JsonValue unsafeToArray -> JArray =  | this
   | JArray => this
-  |=> Error throwWithMessage: "thats not an array, thats $this", orPANIC
+  |=> Error throwWithMsg: "thats not an array, thats $this", orPANIC
 
 JsonValue first -> JsonValue = this unsafeToArray list first
 JsonValue last -> JsonValue = this unsafeToArray list last
@@ -38,12 +38,12 @@ JsonValue ifNotNull: [ JsonValue -> Unit ] -> Unit = | this
 
 JsonValue getStr -> String = | this
   | JString => value
-  |=> Error throwWithMessage: "thats not a string, thats $this", orPANIC
+  |=> Error throwWithMsg: "thats not a string, thats $this", orPANIC
 
 JsonValue getNum -> Double = | this
   | JNumber => value
-  |=> Error throwWithMessage: "thats not a number, thats $this", orPANIC
+  |=> Error throwWithMsg: "thats not a number, thats $this", orPANIC
 
 JsonValue getBool -> Bool = | this
   | JBool => value
-  |=> Error throwWithMessage: "thats not an bool, thats $this", orPANIC
+  |=> Error throwWithMsg: "thats not an bool, thats $this", orPANIC

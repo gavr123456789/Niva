@@ -116,7 +116,7 @@ extend mut Lexer [
           this step
           this createToken: TokenType.Else lexeme: "|=>"
         ] ifFalse: [
-          Error throwWithMessage: "expected |=>", orPANIC
+          Error throwWithMsg: "expected |=>", orPANIC
         ]
       ] ifFalse: [
         this peekChar == '|', ifTrue: [
@@ -187,7 +187,7 @@ extend mut Lexer [
           lit = this readIdentifier
           ^ this createToken: TokenType.AtomIdentifier lexeme: "#" + lit
         ]
-        Error throwWithMessage: "only { or ( or identifier can be after #", orPANIC
+        Error throwWithMsg: "only { or ( or identifier can be after #", orPANIC
       ]
     ]
 

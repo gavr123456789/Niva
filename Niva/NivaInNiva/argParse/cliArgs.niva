@@ -1,6 +1,7 @@
 type ArgParser
 type ArgsParsed
   path: String?
+  testName: String?
   option: CompilerOption
   backend: CompilerBackend
   runtime: CompilerRuntime
@@ -31,7 +32,7 @@ String compilerTargetFromCli -> CompilerTarget? =
   | this == "jolt" => CompilerTarget.Jolt
   |=> null
 
-constructor ArgsParsed help = ArgsParsed path: null option: CompilerOption.Help
+constructor ArgsParsed help = ArgsParsed path: null testName: null option: CompilerOption.Help
   backend: CompilerBackend.Clj runtime: CompilerRuntime.Jvm target: CompilerTarget.Jvm
   verbose: false debug: false repl: false replLine: 0 nativeBuild: false incremental: false capability: false
   runtimeArgs: {}
@@ -44,6 +45,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
         niva — compile and run main.niva
         niva run [FILE] [OPTIONS]
         niva build [FILE] [OPTIONS]
+        niva test [TESTNAME] [OPTIONS]
         niva watch [FILE] [OPTIONS]
         niva ir [FILE] [OPTIONS]
         niva lsp [OPTIONS] — run the lsp server
@@ -76,6 +78,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   mut option::CompilerOption = | command
     | "run" => CompilerOption.Run
     | "build" => CompilerOption.Build
+    | "test" => CompilerOption.RunTests
     | "watch" => CompilerOption.Watch
     | "ir" => CompilerOption.Ir
     | "info" => CompilerOption.Info
@@ -104,12 +107,18 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   mut explicitHelp = false
 
   mut path::String? = null
+  mut testName::String? = null
   args count > 1 ifTrue: [
     second = args at: 1
-    (second startsWith: "--") ifFalse: [path <- second]
-    ()
+    (second startsWith: "--") ifFalse: [
+      option == CompilerOption.RunTests
+        ifTrue: [testName <- second]
+        ifFalse: [path <- second]
+    ]
   ]
-  optionStart = path == null ifTrue: [1] ifFalse: [2]
+  optionStart = path != null
+    ifTrue: [2]
+    ifFalse: [testName != null ifTrue: [2] ifFalse: [1]]
 
   readSeparatedValue = [index: Int ->
     nextIndex = index + 1
@@ -234,7 +243,7 @@ constructor ArgParser args::List(String) -> ArgsParsed = [
   shouldReturnHelp = invalid || explicitHelp || commandIsHelp || (option == CompilerOption.Help)
   | shouldReturnHelp
   | true => ArgsParsed help
-  |=> ArgsParsed :path :option :backend :runtime :target :verbose :debug :repl :replLine :nativeBuild :incremental :capability :runtimeArgs
+  |=> ArgsParsed :path :testName :option :backend :runtime :target :verbose :debug :repl :replLine :nativeBuild :incremental :capability :runtimeArgs
 ]
 
 enum CompilerOption = Run | Build | Watch | Ir | Daemon | RunTests | Info | InfoFull | LspServer | Help
