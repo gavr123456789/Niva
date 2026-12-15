@@ -49,6 +49,17 @@ static LspNavigation methodsNamed(db): ResolverHelper name: String -> List(NivaM
   ^ found toList
 ]
 
+static LspNavigation methodsAsMarkdownList(methods): List(NivaMethod) -> String = [
+  methods isEmpty
+    ifTrue: [""]
+    ifFalse: [
+      methods sortedBy: [it infoSignature],
+              joinWith: "\n" transform: [method ->
+                "- " + (method receiverType nameForInfo + " " + method infoSignature)
+              ]
+    ]
+]
+
 // constructors and static declarations live in the constructor table
 static LspNavigation staticMethodsText(db): TyperDB forType: NivaType -> String? = [
   constructorsMaybe = db constructorsTypeToMethodNameToMethod at: (forType toMangledName)
@@ -57,9 +68,7 @@ static LspNavigation staticMethodsText(db): TyperDB forType: NivaType -> String?
   |=> [
       constructors = constructorsMaybe values toList
       constructors isEmpty ifTrue: [null] ifFalse: [
-        "#### Static\n" + ((constructors sortedBy: [it infoSignature]) joinWith: "\n" transform: [method ->
-          (method receiverType nameForInfo) + " " + (method infoSignature)
-        ])
+        "#### Static\n" + (LspNavigation methodsAsMarkdownList: constructors)
       ]
     ]
 ]
@@ -68,11 +77,9 @@ static LspNavigation staticMethodsText(db): TyperDB forType: NivaType -> String?
 static LspNavigation hoverText(db): ResolverHelper token: Token -> String? = [
   typeMaybe = db db tryFindTypeByName: token lexeme
   methods = LspNavigation methodsNamed: db name: token lexeme
-  methodsText = methods isEmpty ifTrue: [null] ifFalse: [
-    methods joinWith: "\n" transform: [method ->
-      (method receiverType nameForInfo) + " " + (method infoSignature)
-    ]
-  ]
+  methodsText = methods isEmpty
+    ifTrue: [null]
+    ifFalse: [LspNavigation methodsAsMarkdownList: methods]
   | typeMaybe
   | null => methodsText
   |=> [
@@ -204,9 +211,9 @@ static LspNavigation hoverTextFrom(resolver): ResolverHelper node: TypedExpr2 ->
       | MessageSendKind.CustomConstructor => LspNavigation typeTextWithStatics: (resolver db) forType: receiverType
       |=> [
           signatures = LspNavigation methodsOnType: resolver db forType: receiverType name: (method name)
-          signatures isEmpty ifTrue: [(receiverType nameForInfo) + " " + (method infoSignature)] ifFalse: [
-            signatures joinWith: "\n" transform: [it -> (receiverType nameForInfo) + " " + (it infoSignature)]
-          ]
+          signatures isEmpty
+            ifTrue: ["- " + ((receiverType nameForInfo) + " " + (method infoSignature))]
+            ifFalse: [LspNavigation methodsAsMarkdownList: signatures]
         ]
     ]
   | IdentifierT => node isNameOfTheType
@@ -296,7 +303,7 @@ static LspNavigation hoverResult(path): String line: Int character: Int
       | null => JNull new
       |=> [
           map::mut Map(String, JsonValue) = #{}
-          map at: "contents" put: (JString value: hoverMaybe)
+          map at: "contents" put: (LspJson markupContent: hoverMaybe)
           JObject map: map
         ]
     ]
