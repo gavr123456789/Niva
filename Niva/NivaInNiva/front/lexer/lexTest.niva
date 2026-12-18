@@ -1,6 +1,6 @@
 type LexTest
 constructor LexTest input::String -> List::Token = [
-  l = Lexer lex-input: input
+  l::mut Lexer = Lexer lex-input: input
   tokens = l lex dropLast: 1  // drop EOF
   ^ tokens
 ]
