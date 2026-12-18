@@ -82,6 +82,19 @@ extend mut Lexer [
     ^ tok
   ]
 
+  /// for tokens that can span lines (string literals):
+  /// position is where the token starts, not where the lexer is now
+  on createToken(kind): TokenType lexeme: String startLine: Int startCol: Int -> Token = [
+    tok = Token
+      :kind
+      :lexeme
+      line: startLine
+      start: startCol end: startCol + lexeme count
+      :file
+    pos <- readPos
+    ^ tok
+  ]
+
   on nextToken -> Token = [
     this skipWhiteSpaces
     this skipComments
@@ -130,16 +143,20 @@ extend mut Lexer [
 
     | '"' => [
       hasAdvancedToNext <- true
+      startLine = line
+      startCol = posOnLine
       result = this parseStringLike: '"'
       kind = (result startsWith: "\"\"\"")
         ifTrue: [TokenType.RawString]
         ifFalse: [TokenType.String]
-      ^ this createToken: kind lexeme: result
+      ^ this createToken: kind lexeme: result :startLine :startCol
     ]
     | '\'' => [
       hasAdvancedToNext <- true
+      startLine = line
+      startCol = posOnLine
       result = this parseStringLike: '\''
-      ^ this createToken: TokenType.Char lexeme: result
+      ^ this createToken: TokenType.Char lexeme: result :startLine :startCol
     ]
 
     | '/' => this createToken: TokenType.BinarySymbol lexeme: l
@@ -310,6 +327,16 @@ extend mut Lexer [
       posOnLine <- 0
     ]
   ]
+
+  /// step inside a string literal, counting the newlines it contains,
+  /// so tokens after a multi-line string get the right line
+  on stepInString = [
+    this ch == '\n' ifTrue: [
+      line <- this line inc
+      posOnLine <- 0
+    ]
+    this step
+  ]
 ]
 
 
@@ -329,7 +356,7 @@ mut Lexer parseStringLike(delimiter): Char -> String = [
       ((this ch == '"') && (this peekChar == '"') && (this peekSecondChar == '"')) ifTrue: [
         found <- true
       ] ifFalse: [
-        this step
+        this stepInString
       ]
     ]
     found == false ifTrue: [
@@ -348,13 +375,13 @@ mut Lexer parseStringLike(delimiter): Char -> String = [
 
       escaped ifTrue: [
         escaped <- false
-        this step
+        this stepInString
       ] ifFalse: [
         this ch == '\\' ifTrue: [
           escaped <- true
           this step
         ] ifFalse: [
-          this step
+          this stepInString
         ]
       ]
     ]

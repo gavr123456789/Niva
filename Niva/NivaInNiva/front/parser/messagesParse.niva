@@ -52,7 +52,7 @@ extend mut Parser [
               | null => TO DO: "Cant find primary"
               |=> primaryMaybe
             ]
-          unaryList = this peek line == receiver token line, ifTrue: [
+          unaryList = this peek line == receiver token lastLine, ifTrue: [
             this parseManyIdentSeparated: null
           ] ifFalse: [{}!]
 

@@ -981,8 +981,9 @@ extend mut Parser [
     //        p greet
     // the last token of the primary and not `tok`, because the primary itself can be
     // multiline, and then the msg is on the line of its last token(`[\n 1 echo \n] do`)
+    // that token can itself span lines (`"""\n...\n""" trimIndent`), so use its last line
     lastTokOfPrimary = this peekAt: -1
-    shouldReturnPrimary = (next line > lastTokOfPrimary line) && (lastTokOfPrimary lexeme != ",")
+    shouldReturnPrimary = (next line > lastTokOfPrimary lastLine) && (lastTokOfPrimary lexeme != ",")
     mut result::Expr = maybePrimary
     shouldReturnPrimary ifFalse: [
       | next kind

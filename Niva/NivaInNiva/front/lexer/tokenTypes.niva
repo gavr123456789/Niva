@@ -62,6 +62,9 @@ type Token
 
 Token toString = "$kind($lexeme)"
 Token toPosition = file path + ":" + line toString + ":" + start toString
+/// `line` is where the token starts; this is where it ends.
+/// They differ only for tokens that span lines, like multi-line string literals
+Token lastLine -> Int = line + (lexeme filter: [it == '\n']) count
 Token printGoLine-intoSb(sb): StringBuilder =
   file path != "" ifTrue: [sb appendLine: ("//line " + file path + ":" + line toString)]
 

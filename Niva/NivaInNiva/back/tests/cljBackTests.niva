@@ -435,9 +435,9 @@ Test cljPackageOutputQualifiesEnumAtom = [
     nullable: false
     errors: {}
   atom = IrLiteralExpr
-    literal: (IrLiteral kind: IrLiteralKind.Atom lexeme: "red")
     typeRef: enumRef
     token: (Token fake)
+    literal: (IrLiteral kind: IrLiteralKind.Atom lexeme: "red")
   ctx = CljContext newDebug: false imports: #() pkg: "main"
   clj = atom toCljExpr: ctx scope: CljScope new
 
