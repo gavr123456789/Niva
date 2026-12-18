@@ -147,6 +147,31 @@ Test multiLine = [
   ]
 ]
 
+// newlines inside a string literal must count toward the line of the tokens after it,
+// while the string token itself keeps the line and column where it starts
+Test multiLineStringLines = [
+  // a """
+  // x
+  // """ b
+  // c
+  tokens = LexTest input: "a \"\"\"\nx\n\"\"\" b\nc"
+
+  expectedKinds = {TokenType.Identifier TokenType.RawString TokenType.Identifier TokenType.Identifier}
+  expectedStarts = {1 3 5 1}
+  expectedEnds =   {2 12 6 2}
+  expectedLines =  {1 1 3 4}
+  expectedLastLines = {1 3 3 4}
+
+  Assert that: tokens count equals: expectedKinds count
+  tokens forEachIndexed: [ i, it ->
+    Assert that: it kind     equals: (expectedKinds at: i)
+    Assert that: it start    equals: (expectedStarts at: i)
+    Assert that: it end      equals: (expectedEnds at: i)
+    Assert that: it line     equals: (expectedLines at: i)
+    Assert that: it lastLine equals: (expectedLastLines at: i)
+  ]
+]
+
 Test delOp = [
   expectedKinds = {TokenType.Integer TokenType.BinarySymbol TokenType.Integer}
   LexTest
