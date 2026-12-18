@@ -149,14 +149,14 @@ extend mut Lexer [
       kind = (result startsWith: "\"\"\"")
         ifTrue: [TokenType.RawString]
         ifFalse: [TokenType.String]
-      ^ this createToken: kind lexeme: result startLine: startLine startCol: startCol
+      ^ this createToken: kind lexeme: result :startLine :startCol
     ]
     | '\'' => [
       hasAdvancedToNext <- true
       startLine = line
       startCol = posOnLine
       result = this parseStringLike: '\''
-      ^ this createToken: TokenType.Char lexeme: result startLine: startLine startCol: startCol
+      ^ this createToken: TokenType.Char lexeme: result :startLine :startCol
     ]
 
     | '/' => this createToken: TokenType.BinarySymbol lexeme: l
