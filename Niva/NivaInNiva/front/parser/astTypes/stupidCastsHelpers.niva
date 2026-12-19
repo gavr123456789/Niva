@@ -18,6 +18,10 @@ NivaType asFuntionT -> FuntionT = | this
   | FuntionT => this
   |=> TO DO: "Its not FuntionT, its $this"
 
+NivaType isNothingT -> Bool = | this
+  | NothingT => true
+  |=> false
+
 TypedExpr2 isIdentifierConstructor = | this
   | IdentifierT => this isNameOfTheType
   |=> false

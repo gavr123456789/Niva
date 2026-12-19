@@ -152,6 +152,72 @@ static NivaBuildSystem missingCommandMessage(command): String -> String = [
 ]
 
 
+static NivaBuildSystem sourceContent(file): NivaSourceFile contents: mut Map(String, String)
+    withIO(io): IO_Container -> String = [
+  contentMaybe = contents at: file path
+  | contentMaybe
+  | null => [
+      content = io readFile path: file path
+      contents at: file path put: content
+      content
+    ]
+  |=> contentMaybe
+]
+
+static NivaBuildSystem providerInterface(provider): NivaBindingProvider
+    files: List(NivaSourceFile) contents: mut Map(String, String) withIO(io): IO_Container
+    -> NivaBindingInterface = [
+  sourceMaybe = files find: [it relativePath == provider relativePath]
+  | sourceMaybe
+  | null => TO DO: "binding manifest source not found: " + provider relativePath
+  |=> [
+      source = sourceMaybe
+      content = NivaBuildSystem sourceContent: source :contents withIO: io
+      sourceFile = SourceFile path: source path
+      tokens = Lexer get-tokens: content file: sourceFile
+      parsed = Parser newParseTokens: tokens
+      statements = parsed statements
+      signatures = statements map: [it interfaceCanonical],
+                              filter: [it isNotEmpty],
+                              sortedBy: [it]
+      NivaBindingInterface backend: (provider backend) moduleId: (provider moduleId)
+        relativePath: (provider relativePath) signature: (signatures joinWith: "\n")
+    ]
+]
+
+static NivaBuildSystem bindingInterfaceMismatch(providers): List(NivaBindingProvider)
+    files: List(NivaSourceFile) contents: mut Map(String, String) withIO(io): IO_Container -> String? = [
+    groups::mut Map(String, mut List::NivaBindingProvider) = #{}!
+    providers forEach: [provider ->
+      existingMaybe = groups at: provider moduleId
+      mut group::mut List(NivaBindingProvider) = {}!
+      | existingMaybe
+      | null => ()
+      |=> group <- existingMaybe
+      group add: provider
+      groups at: provider moduleId put: group
+    ]
+
+    mut mismatch::String? = null
+    groups forEach: [moduleId, variants ->
+      backends = (variants map: [it backend]) toSet
+      backends count > 1 ifTrue: [
+        baseline = NivaBuildSystem providerInterface: (variants first) :files :contents withIO: io
+        (variants drop: 1) forEach: [provider ->
+          provider backend != baseline backend ifTrue: [
+            candidate = NivaBuildSystem providerInterface: provider :files :contents withIO: io
+            ((mismatch == null) && (candidate signature != baseline signature)) ifTrue: [
+              mismatch <- "binding interface mismatch for " + moduleId +
+                " between " + baseline backend + " (" + baseline relativePath +
+                ") and " + candidate backend + " (" + candidate relativePath + ")\n" +
+                baseline signature + "\n---\n" + candidate signature
+            ]
+          ]
+        ]
+      ]
+    ]
+    mismatch
+]
 constructor NivaBuildSystem [
     on findAllFilesFrom(path): String? withIO(io): IO_Container backend: String -> List(NivaSourceInput) = [
       ^ NivaBuildSystem collectFilesFrom: path withIO: io backend: backend includeTests: false
@@ -162,15 +228,12 @@ constructor NivaBuildSystem [
     ]
 
     on collectFilesFrom(path): String? withIO(io): IO_Container backend: String includeTests: Bool -> List(NivaSourceInput) = [
-        bindingMismatch = NivaBuildSystem bindingInterfaceMismatch: path withIO: io
-        bindingMismatch ifNotNull: [mismatch -> TO DO: mismatch]
-
-        // path is to main.niva, need to get its paret to start search
-        p = | path
+        root = | path
             | null => io currentDir
             |=> io getParent :path
 
-        walkedFiles = io walkDir path: p,
+        providers = io readBindingManifest: root
+        walkedFiles = io walkDir path: root,
             filter: [
               isNivaFile = it relativePath endsWith: ".niva"
               testAllowed = includeTests ifTrue: [true] ifFalse: [(it relativePath isTestSource) not]
@@ -178,7 +241,15 @@ constructor NivaBuildSystem [
             ],
             sortedBy: [it relativePath]
 
-        providers = io readBindingManifest: p
+        interfaceFiles = walkedFiles filter: [source ->
+          (source relativePath endsWith: ".niva") &&
+            ((source relativePath isTestSource) not)
+        ]
+        readFiles::mut Map(String, String) = #{}!
+        bindingMismatch = NivaBuildSystem bindingInterfaceMismatch: providers
+          files: interfaceFiles contents: readFiles withIO: io
+        bindingMismatch ifNotNull: [mismatch -> TO DO: mismatch]
+
         providerPaths = (providers map: [it relativePath]) toSet
 
         walkedFiles forEach: [source ->
@@ -186,7 +257,7 @@ constructor NivaBuildSystem [
             (source relativePath isBindingFile) &&
             ((providerPaths contains: source relativePath) not) ifTrue: [
             ("Skipping binding file without a provider in niva.bindings: " +
-              source relativePath) echo
+              source relativePath) lspLogStderr
             ()
           ]
         ]
@@ -199,7 +270,7 @@ constructor NivaBuildSystem [
 
         sources::mut List(NivaSourceInput) = {}!
         files forEach: [source ->
-            content = io readFile path: source path
+            content = NivaBuildSystem sourceContent: source contents: readFiles withIO: io
             sources add: (NivaSourceInput
               moduleId: source nivaModuleId
               relativePath: source relativePath
@@ -208,18 +279,19 @@ constructor NivaBuildSystem [
         ]
 
         (providers filter: [it backend == backend]) forEach: [provider ->
-          selectedFile = walkedFiles find: [it relativePath == provider relativePath]
-          selectedFileMaybe = selectedFile
+          selectedFileMaybe = walkedFiles find: [it relativePath == provider relativePath]
           | selectedFileMaybe
           | null => [TO DO: "binding manifest source not found: " + provider relativePath
             ()
           ]
           |=> [
+            selectedFile = selectedFileMaybe
+            content = NivaBuildSystem sourceContent: selectedFile contents: readFiles withIO: io
             sources add: (NivaSourceInput
               moduleId: provider moduleId
-              relativePath: selectedFileMaybe relativePath
-              path: selectedFileMaybe path
-              content: (io readFile path: selectedFileMaybe path))
+              relativePath: selectedFile relativePath
+              path: selectedFile path
+              :content)
             ()
           ]
         ]
@@ -558,6 +630,14 @@ constructor NivaCompiler [
             io initializeGoProjectAt: realGoPath hostDeps: (irModule hostDeps)
             destanation = realGoPath + "/main.go"
             io writeFile file: destanation content: goContent
+            (irModule hostDeps isNotEmpty) ifTrue: [
+              tidyResult = io runProgramFromPath path: realGoPath
+                args: {"go" "mod" "tidy"}
+              tidyResult != 0 ifTrue: [
+                TO DO: "go mod tidy failed"
+                ()
+              ]
+            ]
         ]
 
         buildGoProject = [

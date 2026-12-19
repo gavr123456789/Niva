@@ -211,34 +211,31 @@ extend MessageDecl [
       TO DO: "empty Bind declarations must specify pkg and name"
       ^ null
     ]
-    mut bindPlanResult::IrBind? = null
     explicitName = this bindConfigArg: "name"
-    | explicitName
-      | null => [
+    bindPlanResult::IrBind? = explicitName
+      ifNotNull: [nameValue ->
+        pkgMaybe = this bindConfigArg: "pkg"
+        namePlan::IrBind? = pkgMaybe ifNotNull: [pkgValue ->
+          pkgValue isEmpty ifTrue: [TO DO: "Bind pkg must not be empty"]
+          nameValue isEmpty ifTrue: [TO DO: "Bind name must not be empty"]
+          asString = this bindHasConfigArg: "asString"
+          IrBindByName :declaredTypeRef pkg: pkgValue name: nameValue
+            isStatic: isConstructor asString: asString
+        ] else: [null]
+        namePlan
+      ]
+      else: [
         tmplMaybe = this bindEmitTemplate
-        tmplMaybe ifNotNull: [tmplValue ->
+        emitPlan::IrBind? = tmplMaybe ifNotNull: [tmplValue ->
           importsMaybe = this bindImports
-          emptyImports::mut List(String) = {}!
-          mut imports::Set(String) = emptyImports toSet
-          | importsMaybe
-          | null => ()
-          |=> imports <- importsMaybe
+          imports::Set(String) = | importsMaybe
+            | null => #()
+            |=> importsMaybe
           asExitCode = this bindHasConfigArg: "asExitCode"
-          bindPlanResult <- IrBindEmit :declaredTypeRef template: tmplValue :imports
+          IrBindEmit :declaredTypeRef template: tmplValue :imports
             hasImports: (importsMaybe != null) asExitCode: asExitCode
-          ()
-        ]
-      ]
-      |=> [
-      pkgMaybe = this bindConfigArg: "pkg"
-      pkgMaybe ifNotNull: [pkgValue ->
-        pkgValue isEmpty ifTrue: [TO DO: "Bind pkg must not be empty"]
-        explicitName isEmpty ifTrue: [TO DO: "Bind name must not be empty"]
-        asString = this bindHasConfigArg: "asString"
-        bindPlanResult <- IrBindByName :declaredTypeRef pkg: pkgValue name: explicitName isStatic: isConstructor asString: asString
-        ()
-      ]
-      ()
+        ] else: [null]
+        emitPlan
       ]
     bindPlanResult
   ]
@@ -282,19 +279,13 @@ NivaMethod toCanonicalIrFunctionId(db): TyperDB -> String = [
       | TypeT => [
         chain = db unionAncestorChain: receiverTypeLocal
         findOwner = [declOnly::Bool ->
-          mut found::NivaMethod? = null
-          chain forEach: [t ->
-            found == null ifTrue: [
-              m = getMethodFromType :t
-              mMaybe::NivaMethod? = m
-              mMaybe ifNotNull: [mMaybeValue ->
-                declOnly ifTrue: [(mMaybeValue decl) != null ifTrue: [found <- mMaybeValue]]
-                declOnly ifFalse: [found <- mMaybeValue]
-                ()
-              ]
-            ]
+          ownerType = chain find: [t ->
+            mMaybe::NivaMethod? = getMethodFromType :t
+            | mMaybe
+            | null => false
+            |=> declOnly ifTrue: [(mMaybe decl) != null] ifFalse: [true]
           ]
-          found
+          ownerType ifNotNull: [t -> getMethodFromType :t] else: [null]
         ]
         foundWithDecl = findOwner declOnly: true
         | foundWithDecl

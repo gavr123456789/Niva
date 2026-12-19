@@ -544,18 +544,18 @@ extend TyperDB [
       | null => null
       |=> [
       branchIds = branchesMaybe toList
-      mut index = 0
-      mut found::TypeTField? = null
-      [(index < branchIds count) && (found == null)] whileTrue: [
-        branchId = branchIds at: index
-        index <- index inc
+      foundBranchId = branchIds find: [branchId ->
         branchType = typesById at: branchId
-        branchType ifNotNull: [branchTypeValue ->
-          field = branchTypeValue findField: fieldName
-          field != null ifTrue: [found <- field]
-        ]
+        | branchType
+        | null => false
+        |=> (branchType findField: fieldName) != null
       ]
-      found
+      ^ foundBranchId ifNotNull: [branchId ->
+        branchType = typesById at: branchId
+        | branchType
+        | null => null
+        |=> branchType findField: fieldName
+      ] else: [null]
       ]
   ]
   on nullableMethodKeyFor(inner): NivaType -> String = [
@@ -566,10 +566,7 @@ extend TyperDB [
   /// adds method to protocol, if no such protocol - creates it
   on addMethod(m): NivaMethod forType: NivaType = [
     // methods of an unknown type are not stored, the type resolves to nothing
-    isNothingReceiver = | forType
-      | NothingT => true
-      |=> false
-    isNothingReceiver ifTrue: [^ ()]
+    forType isNothingT ifTrue: [^ ()]
     | forType
     | NullableT => [
       bucketsMaybe = nullableMethods at: m name
@@ -854,6 +851,9 @@ extend TyperDB [
 
   on addNewConstructor(m): NivaMethod forType::NivaType = [
     Assert that: m kind equals: MessageSendKind.DefaultConstructor andSay: "add New DefaultConstructor, but its kind is " + m kind toString
+
+    // type was not found, we return Unit, so resolver can continue
+    forType isNothingT ifTrue: [^ ()]
 
     constructorsMaybe = this constructorsTypeToMethodNameToMethod at: (forType toMangledName)
     x::mut Map(String, NivaMethod) = | constructorsMaybe
@@ -1162,10 +1162,7 @@ extend TyperDB [
 
   on findMethodInAllProtocols(name): String forType::NivaType receiver::TypedExpr2 bucket: MethodBucketKind -> NivaMethod? = [
     lookupType = forType
-    isNothingReceiver = | lookupType
-      | NothingT => true
-      |=> false
-    isNothingReceiver ifTrue: [^ null]
+    lookupType isNothingT ifTrue: [^ null]
     constructorMethodMaybe = receiver isIdentifierConstructor ifTrue: [
       constructorsMaybe = this constructorsTypeToMethodNameToMethod at: (lookupType toMangledName)
       constructorsForType::mut Map(String, NivaMethod) = | constructorsMaybe
@@ -2304,6 +2301,25 @@ ResolverInterfaceSnapshot resolveBodiesFor(modules): Set(String) -> ResolverHelp
 
   fileToTypedStatements::mut Map(String, mut List::TypedStatement) = #{}!
   entryExprsTyped = typedMain v
+  entryExprsTyped forEach: [entryExpr ->
+    unhandledErrors::mut List(NivaType) = {}!
+    entryExpr isTryMessage ifFalse: [
+      | entryExpr
+      | VarDeclarationT =>
+          entryExpr value isTryMessage ifFalse: [
+            unhandledErrors addAll: (entryExpr value typeInfo listOfErrors filter: [error -> error name != "Error"])
+            ()
+          ]
+      |=> [
+          unhandledErrors addAll: (entryExpr typeInfo listOfErrors filter: [error -> error name != "Error"])
+          ()
+        ]
+    ]
+    unhandledErrors isNotEmpty ifTrue: [
+      db addErrorFromTok: entryExpr token
+        withMsg: "top level expression can produce an error handle it with match or orPANIC"
+    ]
+  ]
   mutableStatements forEach: [file, statements ->
     pkgMaybe = db packages at: file
     pkg = pkgMaybe expect: "Missing package $file during body resolution"

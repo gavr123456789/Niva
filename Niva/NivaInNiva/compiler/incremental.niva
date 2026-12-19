@@ -574,7 +574,8 @@ CompilerSession prepareCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot:
       :bodyResolver :bodyModules :config
 ]
 
-CompilerSession compileCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot: ResolverInterfaceSnapshot config: CompilerConfigFingerprint requestVersion: Int cancelled: Bool -> CompilerCompilationResult = [
+CompilerSession analyzeCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot: ResolverInterfaceSnapshot
+    config: CompilerConfigFingerprint requestVersion: Int cancelled: Bool -> CompilerCompilationResult = [
   | true
   | cancelled => CompilerCompilationResult cancelled: requestVersion
   |=> [
@@ -583,8 +584,7 @@ CompilerSession compileCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot:
     bodyResolver = interfaceSnapshot resolveBodiesFor: bodyModules
 
     diagnostics::mut List(CompilerDiagnostic) = {}!
-    // A working TyperDB starts with the declaration-pass errors, so reading it
-    // once avoids publishing duplicate diagnostics for the same source token.
+    // a working typer db starts with declaration pass errors so read it once
     bodyResolver db listOfErrors forEach: [error ->
       diagnostics add: (CompilerDiagnostic fromError: error :requestVersion)
     ]
@@ -593,32 +593,42 @@ CompilerSession compileCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot:
     ] ifTrue: [
       candidate = this prepareCandidate: snapshot :interfaceSnapshot
         :bodyResolver :bodyModules :config
-      artifact = candidate emitBackend
-      currentManifestMaybe = candidate cljManifest
-      previousManifestMaybe = cljManifest
-      shapeChanges::mut List(String) = {}!
-      config backend == "clj" ifTrue: [
-        currentManifestMaybe ifNotNull: [currentManifestValue ->
-          | previousManifestMaybe
-          | null => []
-          |=> [
-            shapeChanges addAll: (currentManifestValue incompatibleChanges: previousManifestMaybe)
-            ()
-          ]
-        ]
-      ]
-      shapeChanges forEach: [change ->
-        diagnostics add: (CompilerDiagnostic plain: (snapshot entryPoint + ".niva")
-          :requestVersion message: "hard restart required: " + change +
-            "; automatic state migration is not supported")
-      ]
-      diagnostics isEmpty ifFalse: [
-        this compilationFailure: requestVersion diagnostics: diagnostics toList
-      ] ifTrue: [
-        CompilerCompilationResult :requestVersion :candidate
-          backendArtifact: artifact diagnostics: {} cancelled: false
+      CompilerCompilationResult :requestVersion :candidate
+        backendArtifact: null diagnostics: {} cancelled: false
+    ]
+  ]
+]
+
+CompilerSession compileCandidate(snapshot): WorkspaceSnapshot interfaceSnapshot: ResolverInterfaceSnapshot
+    config: CompilerConfigFingerprint requestVersion: Int cancelled: Bool -> CompilerCompilationResult = [
+  analysis = this analyzeCandidate: snapshot :interfaceSnapshot
+    :config :requestVersion :cancelled
+  analysis commitReady not ifTrue: [^ analysis]
+  candidate = analysis candidate expect: "analysis candidate must exist"
+  artifact = candidate emitBackend
+  currentManifestMaybe = candidate cljManifest
+  previousManifestMaybe = cljManifest
+  shapeChanges::mut List(String) = {}!
+  config backend == "clj" ifTrue: [
+    currentManifestMaybe ifNotNull: [currentManifestValue ->
+      | previousManifestMaybe
+      | null => []
+      |=> [
+        shapeChanges addAll: (currentManifestValue incompatibleChanges: previousManifestMaybe)
+        ()
       ]
     ]
+  ]
+  shapeChanges isEmpty ifTrue: [
+    CompilerCompilationResult :requestVersion :candidate
+      backendArtifact: artifact diagnostics: {} cancelled: false
+  ] ifFalse: [
+    diagnostics = shapeChanges map: [change ->
+      CompilerDiagnostic plain: (snapshot entryPoint + ".niva")
+        :requestVersion message: "hard restart required: " + change +
+          "; automatic state migration is not supported"
+    ]
+    this compilationFailure: requestVersion :diagnostics
   ]
 ]
 
@@ -635,10 +645,30 @@ CompilerSession compileSnapshot(snapshot): WorkspaceSnapshot config: CompilerCon
   ]
 ]
 
-// shared routing point for future watch and lsp adapters
+CompilerSession compileSnapshot(snapshot): WorkspaceSnapshot config: CompilerConfigFingerprint
+    requestVersion: Int cancelled: Bool diagnosticsOnly: Bool -> CompilerCompilationResult = [
+  | true
+  | cancelled => CompilerCompilationResult cancelled: requestVersion
+  |=> [
+    interfaceSnapshot = ResolverInterfaceSnapshot
+      collectSources: snapshot sources entryPoint: snapshot entryPoint backend: config backend
+    | true
+    | diagnosticsOnly => this analyzeCandidate: snapshot :interfaceSnapshot
+      :config :requestVersion cancelled: false
+    |=> this compileCandidate: snapshot :interfaceSnapshot
+      :config :requestVersion cancelled: false
+  ]
+]
+
 CompilerSession compileSnapshot(snapshot): WorkspaceSnapshot config: CompilerConfigFingerprint
     requestVersion: Int cancelled: Bool incremental: Bool -> CompilerCompilationResult = [
+  this compileSnapshot: snapshot :config :requestVersion :cancelled :incremental diagnosticsOnly: false
+]
+
+// shared routing point for future watch and lsp adapters
+CompilerSession compileSnapshot(snapshot): WorkspaceSnapshot config: CompilerConfigFingerprint
+    requestVersion: Int cancelled: Bool incremental: Bool diagnosticsOnly: Bool -> CompilerCompilationResult = [
   activeSession = incremental ifTrue: [this] ifFalse: [CompilerSession empty]
   activeSession compileSnapshot: snapshot :config
-    :requestVersion :cancelled
+    :requestVersion :cancelled :diagnosticsOnly
 ]

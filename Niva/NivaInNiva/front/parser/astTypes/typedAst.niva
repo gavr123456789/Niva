@@ -83,6 +83,14 @@ TypedBody containsNonLocalReturn -> Bool = [
   v any: [it containsNonLocalReturn]
 ]
 
+TypedExpr2 isTryMessage -> Bool =
+  | this
+  | MessageSendT =>
+    | this
+    | UnaryMsgT => dbMsg name == "try"
+    |=> false
+  |=> false
+
 TypedExpr2 containsNonLocalReturn -> Bool = [
   | this
   | ReturnStatementT => true
