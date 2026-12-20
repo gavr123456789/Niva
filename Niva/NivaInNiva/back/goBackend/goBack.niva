@@ -5,6 +5,7 @@ type GoBackend
 type GoSymbolTable
    typeNames: Map(String, String)
    funcNames: Map(String, String)
+   functionReturnTypes: Map(String, IrTypeRef)
 packageNames: Map(String, String)
    fileNames: Map(String, String)
  fieldNames: Map(String, Set(String))
@@ -238,6 +239,77 @@ IrCall goWrapBindError(output): String ctx: GoContext -> String = [
     ]
 ]
 
+IrCall goWrapArgumentErrors(plainCall): String callStart: String callEnd: String ctx: GoContext scope: GoScope calleeReturnsError(calleeReturnsError): Bool -> String = [
+  hasArgumentErrors = args any: [it typeRef errors isNotEmpty]
+  hasArgumentErrors ifFalse: [^ plainCall]
+
+  sb = StringBuilder new
+  sb append: "func()"
+  sb append: (typeRef goReturnTypes: ctx)
+  sb appendLine: " {"
+  finalArgs::mut List(String) = {}!
+
+  args forEachIndexed: [i, arg ->
+    paramType = paramTypes at: i
+    argHasErrors = arg typeRef errors isNotEmpty
+    argIsErrorCall = arg isGoPropagatingCall
+    (argHasErrors && argIsErrorCall) ifTrue: [
+      valueName = "__argValue" uniqueName: scope locals
+      errName = "__argErr" uniqueName: scope locals
+      argExpr = arg toGoExpr: ctx :scope
+      returnError = typeRef goReturnError: errName :ctx
+      arg typeRef isGoUnitType
+        ifTrue: [
+          sb appendIndent: 1 line: "$errName := $argExpr"
+        ]
+        ifFalse: [
+          sb appendIndent: 1 line: "$valueName, $errName := $argExpr"
+        ]
+      sb appendIndent: 1 line: "if $errName != nil { $returnError }"
+      argVar = IrVarRef typeRef: arg typeRef token: arg token name: valueName
+      finalArgs add: (argVar toGoArgExpr: ctx :scope :paramType)
+    ] ifFalse: [
+      finalArgs add: (arg toGoArgExpr: ctx :scope :paramType)
+    ]
+  ]
+
+  callArgs = finalArgs toList goCallArgs
+  finalCall = "$callStart$callArgs$callEnd"
+  callErrName = "__callErr" uniqueName: scope locals
+  callReturnError = typeRef goReturnError: callErrName :ctx
+
+  calleeReturnsError
+    ifTrue: [
+      typeRef isGoUnitType
+        ifTrue: [
+          sb appendIndent: 1 line: "$callErrName := $finalCall"
+          sb appendIndent: 1 line: "if $callErrName != nil { $callReturnError }"
+          sb appendIndent: 1 line: "return nil"
+        ]
+        ifFalse: [
+          callValueName = "__callValue" uniqueName: scope locals
+          sb appendIndent: 1 line: "$callValueName, $callErrName := $finalCall"
+          sb appendIndent: 1 line: "if $callErrName != nil { $callReturnError }"
+          sb appendIndent: 1 line: "return $callValueName, nil"
+        ]
+    ]
+    ifFalse: [
+      typeRef isGoUnitType
+        ifTrue: [
+          sb appendIndent: 1 line: finalCall
+          sb appendIndent: 1 line: "return nil"
+        ]
+        ifFalse: [
+          callValueName = "__callValue" uniqueName: scope locals
+          sb appendIndent: 1 line: "$callValueName := $finalCall"
+          sb appendIndent: 1 line: "return $callValueName, nil"
+        ]
+    ]
+
+  sb appendLine: "}()"
+  ^ sb toString
+]
+
 IrCall toGoTryExpr(ctx): GoContext scope: GoScope -> String = [
   input = args first
   inputType = input typeRef
@@ -308,6 +380,13 @@ GoContext needsGoNullablePointerFor(typeRef): IrTypeRef -> Bool =
 
 GoContext goFieldGetterName(fieldName): String -> String =
   "nivaField__" + (fieldName toSafeGoIdent)
+
+GoSymbolTable returnTypeForCall(call): IrCall -> IrTypeRef? = [
+  funcIdMaybe = call funcId
+  funcIdLocal = funcIdMaybe orElse: ""
+  funcIdLocal isEmpty ifTrue: [^ null]
+  ^ this functionReturnTypes at: (call goSymbolKey: funcIdLocal)
+]
 
 GoSymbolTable irFieldTypeOf(receiverTypeRef): IrTypeRef field(fieldName): String -> IrTypeRef? = [
   key = receiverTypeRef typeId goNormalizeTypeId
@@ -446,7 +525,7 @@ IrCall toGoNullableOptionExpr(ctx): GoContext call(callExpr): String -> String =
   nullableGoType = typeRef toGoType: ctx
   baseGoType = typeRef goBaseType: ctx
   optionValue = (ctx needsGoNullablePointerFor: typeRef)
-    ifTrue: ["core.NewNullable(" + baseGoType + "(__nivaOption.Value))"]
+    ifTrue: ["new(" + baseGoType + "(__nivaOption.Value))"]
     ifFalse: ["__nivaOption.Value"]
   ^ "func() " + nullableGoType + " { __nivaOption := " + callExpr +
     "; if !__nivaOption.HasValue { return " + (typeRef goZeroValue: ctx) +
@@ -1140,9 +1219,8 @@ extend IrExpr [
     isNull = this isGoNullLiteral
 
     result = (typeRef nullable || isNull) ifTrue: [valueStr] ifFalse: [
-        ctx addImport: "niva_go/core"
         targetGoType = targetType goBaseType: ctx
-        "core.NewNullable(" + targetGoType + "(" + valueStr + "))"
+        "new(" + targetGoType + "(" + valueStr + "))"
       ]
     ^ result
   ]
@@ -1156,9 +1234,8 @@ extend IrExpr [
         sourceIsNullablePointer || isNull
           ifTrue: [valueStr]
           ifFalse: [
-            ctx addImport: "niva_go/core"
             sourceGoType = typeRef goBaseType: ctx
-            "core.NewNullable(" + sourceGoType + "(" + valueStr + "))"
+            "new(" + sourceGoType + "(" + valueStr + "))"
           ]
       ]
       ifFalse: [
@@ -1168,8 +1245,7 @@ extend IrExpr [
                     | this
                     | IrNewExpr => ["&" + valueStr]
                     |=> [
-                        targetGoType = typeRef goBaseType: ctx
-                        "func() *" + targetGoType + " { __nivaCell := " + valueStr + "; return &__nivaCell }()"
+                        "new(" + valueStr + ")"
                     ]
                 ]
             ] ifFalse: [
@@ -1204,8 +1280,7 @@ extend IrExpr [
             isAddressable
               ifTrue: ["&" + exprStr]
               ifFalse: [
-                targetGoType = paramType goBaseType: ctx
-                "func() *" + targetGoType + " { __nivaArg := " + exprStr + "; return &__nivaArg }()"
+                "new(" + exprStr + ")"
               ]
           ]
           ifFalse: [exprStr]
@@ -1383,9 +1458,19 @@ extend IrExpr [
             | null => "panic(\"IrCall without funcId must have callee\")"
             |=> [
               calleeExpr = calleeLocal
-              callExpr = "(" + (calleeExpr toGoExpr: ctx :scope) + ")(" + argsStr + ")"
+              calleeText = calleeExpr toGoExpr: ctx :scope
+              calleeReturnTypeMaybe = calleeExpr typeRef returnType
+              calleeReturnsError = calleeReturnTypeMaybe
+                ifNotNull: [calleeReturnType -> calleeReturnType errors isNotEmpty]
+                else: [false]
+              callExpr = this goWrapArgumentErrors: "($calleeText)($argsStr)"
+                              callStart: "($calleeText)("
+                              callEnd: ")"
+                              :ctx
+                              :scope
+                              :calleeReturnsError
               (typeRef isGoUnitType && typeRef errors isEmpty)
-                ifTrue: ["func() struct{} { " + callExpr + "; return struct{}{} }()"]
+                ifTrue: ["func() struct{} { $callExpr; return struct{}{} }()"]
                 ifFalse: [callExpr]
             ]
           ]
@@ -1434,7 +1519,17 @@ extend IrExpr [
               ifFalse: [
                 callKey = this goSymbolKey: funcIdLocal
                 fn = ctx goFuncNameFor: callKey
-                fn + "(" + argsStr + ")"
+                fnReturnTypeMaybe = ctx symbols returnTypeForCall: this
+                fnReturnsError = fnReturnTypeMaybe
+                  ifNotNull: [fnReturnType -> fnReturnType errors isNotEmpty]
+                  else: [false]
+                this goWrapArgumentErrors:
+                  "$fn($argsStr)"
+                  callStart: "$fn("
+                  callEnd: ")"
+                  ctx: ctx
+                  scope: scope
+                  calleeReturnsError: fnReturnsError
               ]
           ]
         ]
@@ -1839,14 +1934,12 @@ extend IrExpr [
       // a match on errors with no else branch has the subject's value
       elseBranchMaybe = elseBranch
       hasValueWithoutElse = (elseBranchMaybe == null) && (kind == IrMatchKind.ByError) && (subjectIsUnit not)
-      mut newElse::IrBlock? = null
-      hasValueWithoutElse ifTrue: [
-        valueRef = IrVarRef typeRef: subject typeRef :token name: this matchAliasOrIt
-        newElse <- (IrBlock stmts: {} result: valueRef resultType: typeRef) goEndingWith: bindTo :token :hasValue
-      ]
-      elseBranchMaybe ifNotNull: [elseBlock ->
-        newElse <- elseBlock goEndingWith: bindTo :token :hasValue
-      ]
+      newElse::IrBlock? = | elseBranchMaybe
+        | null => hasValueWithoutElse ifTrue: [
+            valueRef = IrVarRef typeRef: subject typeRef :token name: this matchAliasOrIt
+            (IrBlock stmts: {} result: valueRef resultType: typeRef) goEndingWith: bindTo :token :hasValue
+          ] ifFalse: [null]
+        |=> elseBranchMaybe goEndingWith: bindTo :token :hasValue
       IrMatchExpr
         :typeRef
         :token

@@ -207,6 +207,7 @@ constructor GoBackend [
   on planGoSymbols(ir): IrModule -> GoSymbolTable = [
     typeNames::mut Map(String, String) = #{}!
     funcNames::mut Map(String, String) = #{}!
+    functionReturnTypes::mut Map(String, IrTypeRef) = #{}!
     packageNames::mut Map(String, String) = #{}!
     fileNames::mut Map(String, String) = #{}!
     fieldNames::mut Map(String, Set(String)) = #{}!
@@ -282,14 +283,17 @@ constructor GoBackend [
       functionsUnsorted addAll: pkg functions
     ]
     functions = (functionsUnsorted toList) sortedBy: [it id]
-    functions forEach: [registerFuncName fn: it]
+    functions forEach: [fn ->
+      registerFuncName fn: fn
+      functionReturnTypes at: (fn goSymbolKey) put: fn returnType
+    ]
 
     ir packages forEach: [
       packageNames at: it name put: (it name toSafeGoIdent)
       fileNames at: it name put: "main.go"
     ]
 
-    symbols = GoSymbolTable :typeNames :funcNames :packageNames :fileNames :fieldNames :constructorFieldTypes :fieldTypesByName :unionTypeIds :unionDefs eqTypeIds: #()!
+    symbols = GoSymbolTable :typeNames :funcNames :functionReturnTypes :packageNames :fileNames :fieldNames :constructorFieldTypes :fieldTypesByName :unionTypeIds :unionDefs eqTypeIds: #()!
     ^ symbols eqTypeIds: ((GoContext forSymbols: symbols) goEqTypeIdsFor: ir)
   ]
 

@@ -25,30 +25,21 @@ constructor Assert nivaFiles: Map(String, String) containsAll: List(String) cont
   go assertGoContents: containsAll excludes: containsNone
 ]
 
-Test goTestEntryRunsAllTests = [
+Test goTestEntryModes = [
   source = """
     Test sample = [1 echo]
     Test other = [1 echo]
   """
   result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
-  ir = result toIrModule withTestEntry: null
-  go = GoBackend fullFromIrModule: ir
-  Assert that: (go contains: "main___tests__core_Test__sample(struct{}{})") equals: true
-  Assert that: (go contains: "main___tests__core_Test__other(struct{}{})") equals: true
-  Assert that: (go contains: "func __nivaRunTest") equals: true
-]
-
-Test goTestEntryRunsOneTest = [
-  source = """
-    Test sample = [1 echo]
-    Test other = [1 echo]
-  """
-  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
-  ir = result toIrModule withTestEntry: "other"
-  go = GoBackend fullFromIrModule: ir
-  Assert that: (go contains: "main___tests__core_Test__sample(struct{}{})") equals: false
-  Assert that: (go contains: "main___tests__core_Test__other(struct{}{})") equals: true
+  baseIr = result toIrModule
+  allGo = GoBackend fullFromIrModule: (baseIr withTestEntry: null)
+  oneGo = GoBackend fullFromIrModule: (baseIr withTestEntry: "other")
+  Assert that: (allGo contains: "main___tests__core_Test__sample(struct{}{})") equals: true
+  Assert that: (allGo contains: "main___tests__core_Test__other(struct{}{})") equals: true
+  Assert that: (allGo contains: "func __nivaRunTest") equals: true
+  Assert that: (oneGo contains: "main___tests__core_Test__sample(struct{}{})") equals: false
+  Assert that: (oneGo contains: "main___tests__core_Test__other(struct{}{})") equals: true
 ]
 
 Test goTaggedUnionShapes = [
@@ -297,10 +288,10 @@ Test goNullableValueInitializerCodegen = [
       | null => 0
       |=> nullableValue inc
   """ containsAll: {
-    "var nullableValue *int = core.NewNullable(int(42))" "var nullableNull *int = nil"
-    "var nullableText *string = core.NewNullable(string(\"text\"))"
-    "var nullableComputed *int = core.NewNullable(int((1 + 2)))"
-    "var nullablePerson *main_Person = core.NewNullable(main_Person(main_Person{\"Ada\"}))"
+    "var nullableValue *int = new(int(42))" "var nullableNull *int = nil"
+    "var nullableText *string = new(string(\"text\"))"
+    "var nullableComputed *int = new(int((1 + 2)))"
+    "var nullablePerson *main_Person = new(main_Person(main_Person{\"Ada\"}))"
     "var nullableAgain *int = nullableValue"
     "core.Int__inc(*nullableValue)"
   }
@@ -310,11 +301,11 @@ Test goNullableInt64UsesNonNullableTarget = [
   valueType = IrTypeRef kind: IrTypeRefKind.Builtin typeId: "core_Int64" ownerPkg: "core" args: {} returnType: null isMut: false nullable: false errors: {}
   nullableType = IrTypeRef kind: IrTypeRefKind.Builtin typeId: "core_Int64" ownerPkg: "core" args: {} returnType: null isMut: false nullable: true errors: {}
   value = IrLiteralExpr typeRef: valueType token: (Token fake) literal: (IrLiteral kind: IrLiteralKind.Int lexeme: "42")
-  symbols = GoSymbolTable typeNames: #{}! funcNames: #{}! packageNames: #{}! fileNames: #{}! fieldNames: #{}! constructorFieldTypes: #{}! fieldTypesByName: #{}! unionTypeIds: #()! unionDefs: #{}! eqTypeIds: #()!
+  symbols = GoSymbolTable typeNames: #{}! funcNames: #{}! functionReturnTypes: #{}! packageNames: #{}! fileNames: #{}! fieldNames: #{}! constructorFieldTypes: #{}! fieldTypesByName: #{}! unionTypeIds: #()! unionDefs: #{}! eqTypeIds: #()!
   ctx = GoContext forSymbols: symbols
   go = value toGoNullableInitExpr: ctx scope: (GoScope new) targetType: nullableType
 
-  Assert that: go equals: "core.NewNullable(int64(42))"
+  Assert that: go equals: "new(int64(42))"
 ]
 
 Test goWhileTrueCodegen = [
@@ -614,24 +605,7 @@ Test goInlineForEachCapturesMutableLocal = [
   """ containsAll: {"for {" "var item int =" "total = (total + item)"} containsNone: {"func(item int) {"}
 ]
 
-Test goErrorDomainThrowCodegen = [
-  Assert nivaToGo: """
-    errordomain MyError =
-    | Error1 text: String
-    | Error2 code: Int
-
-    Unit foo -> Int!{Error1 Error2} = [
-      (Error2 code: 404) throw
-      ^ 42
-    ]
-  """ containsAll: {
-    "type main_MyError interface {\n    error\n    ismain_MyError()\n}" "func (this main_Error1) Error() string { if this.nivaMessage != \"\" { return this.nivaMessage }; return \"Error1\" }"
-    "func (this main_Error1) Unwrap() error { return this.nivaCause }"
-    "func main__core_Unit__foo(this struct{}) (int, error) {" "return 0, main_Error2{404, \"\", nil, string(debug.Stack())}" "return 42, nil"
-  }
-]
-
-Test goErrorDomainHandledMatchCodegen = [
+Test goErrorDomainCodegen = [
   Assert nivaToGo: """
     errordomain MyError =
     | Error1 text: String
@@ -649,30 +623,59 @@ Test goErrorDomainHandledMatchCodegen = [
                 |=> [it]
       ^ default
     ]
-  """ containsAll: {
-    "func main__core_Unit__bar(this struct{}) int {" "__matchValue, __matchErr := main__core_Unit__foo(core.UnitInstance)"
-    "switch __matchErr.(type) {" "case main_Error1:" "it := __matchErr.(main_Error1)" "it := __matchValue"
-  } containsNone: {"func main__core_Unit__bar(this struct{}) (int, error)"}
-]
 
-Test goErrorDomainMatchByCoreErrorCodegen = [
-  Assert nivaToGo: """
-    errordomain MyError =
-    | Error1 text: String
-    | Error2 code: Int
-
-    Unit foo -> Int!{Error1 Error2} = [
-      (Error2 code: 404) throw
-      ^ 42
-    ]
-
-    Unit bar -> Int = [
+    Unit barByError -> Int = [
       default = | () foo
                 | Error => [0]
                 |=> [it]
       ^ default
     ]
-  """ containsAll: {"case error:" "it := __matchErr.(error)"}
+  """ containsAll: {
+    "type main_MyError interface {\n    error\n    ismain_MyError()\n}"
+    "func (this main_Error1) Error() string { if this.nivaMessage != \"\" { return this.nivaMessage }; return \"Error1\" }"
+    "func (this main_Error1) Unwrap() error { return this.nivaCause }"
+    "func main__core_Unit__foo(this struct{}) (int, error) {"
+    "return 0, main_Error2{404, \"\", nil, string(debug.Stack())}"
+    "return 42, nil"
+    "func main__core_Unit__bar(this struct{}) int {"
+    "__matchValue, __matchErr := main__core_Unit__foo(core.UnitInstance)"
+    "switch __matchErr.(type) {"
+    "case main_Error1:"
+    "it := __matchErr.(main_Error1)"
+    "it := __matchValue"
+    "case error:"
+    "it := __matchErr.(error)"
+  } containsNone: {"func main__core_Unit__bar(this struct{}) (int, error)"}
+]
+
+Test goArgumentErrorsWrapPureCallCodegen = [
+  Assert nivaToGo: """
+    errordomain Bad =
+    | BadValue message: String
+
+    Bool make -> Int!{BadValue} = [
+      this ifTrue: [(BadValue message: "bad input") throw]
+      ^ 42
+    ]
+
+    Int plus(x): Int -> Int = [
+      ^ this + x
+    ]
+
+    static Int caller(flag): Bool -> Int!{BadValue} = [
+      ^ 10 plus: (flag make)
+    ]
+  """ containsAll: {
+    "func main__core_Int__plus(this int, x int) int"
+    "func main__core_Bool__make(this bool) (int, error)"
+    "func main__core_Int__caller(flag bool) (int, error)"
+    "__argValue, __argErr := main__core_Bool__make(flag)"
+    "if __argErr != nil { return 0, __argErr }"
+    "__callValue := main__core_Int__plus(10, __argValue)"
+    "return __callValue, nil"
+  } containsNone: {
+    "func main__core_Int__plus(this int, x int) (int, error)"
+  }
 ]
 
 Test goErrorMatchStatementAliasAndElse = [
@@ -711,7 +714,10 @@ Test goTryRethrowsError = [
       ^ 42
     ]
 
-    value = () foo try
+    Unit caller -> Int!{Error1} = [
+      value = () foo try
+      ^ value
+    ]
   """ containsAll: {"if __tryErr != nil { return 0, __tryErr }" "return __tryValue, nil"}
 ]
 
@@ -768,7 +774,10 @@ Test goTryErrorableNullableValue = [
       ^ null
     ]
 
-    value = () foo try
+    Unit caller -> Unit?!{Error1} = [
+      value = () foo try
+      ^ value
+    ]
   """ containsAll: {"if __tryErr != nil { return __tryErr }" "if __tryValue == nil { panic(\"try on null\") }"}
 ]
 

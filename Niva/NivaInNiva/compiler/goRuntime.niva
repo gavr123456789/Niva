@@ -13,9 +13,11 @@ constructor GoRuntimeSources coreSource -> String = """
   package core
 
   import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/base64"
   	"fmt"
+    "io"
   	"math/rand/v2"
   	"os"
   	"reflect"
@@ -30,8 +32,6 @@ constructor GoRuntimeSources coreSource -> String = """
   type Unit struct{}
 
   var UnitInstance = Unit{}
-
-  func NewNullable[T any](value T) *T { return &value }
 
   // == by content for values go's == can't compare that way, lists built here are never nil so a nil one is null
   func Eq[T comparable](a, b T) bool { return a == b }
@@ -264,6 +264,34 @@ constructor GoRuntimeSources coreSource -> String = """
   		return fmt.Sprintf("%v", v)
   	}
   }
+  var lspStdioReader *bufio.Reader
+
+  func LspReadFrame() string {
+    if lspStdioReader == nil { lspStdioReader = bufio.NewReader(os.Stdin) }
+    header := make([]byte, 0, 64)
+    for {
+      b, err := lspStdioReader.ReadByte()
+      if err != nil { return "" }
+      header = append(header, b)
+      size := len(header)
+      if size >= 4 && header[size-4] == 13 && header[size-3] == 10 && header[size-2] == 13 && header[size-1] == 10 { break }
+      if size > 8192 { return "" }
+    }
+    contentLength := -1
+    for _, line := range strings.Split(string(header), string([]byte{10})) {
+      line = strings.TrimSpace(line)
+      if strings.HasPrefix(line, "Content-Length:") {
+        value := strings.TrimSpace(strings.TrimPrefix(line, "Content-Length:"))
+        parsed, err := strconv.Atoi(value)
+        if err == nil { contentLength = parsed }
+      }
+    }
+    if contentLength < 0 || contentLength > 8388608 { return "" }
+    payload := make([]byte, contentLength)
+    if _, err := io.ReadFull(lspStdioReader, payload); err != nil { return "" }
+    return string(payload)
+  }
+
   func Any__echo[T any](o T) T { fmt.Println(Any__toString(o, 0)); return o }
   func Any__echonl(o any)      { fmt.Print(Any__toString(o, 0)) }
 
@@ -924,6 +952,14 @@ constructor GoRuntimeSources coreSource -> String = """
   		}
   	}
   	return [][]T{t, f}
+  }
+  func List__contains[T comparable](s []T, i T) bool {
+	for _, item := range s {
+		if item == i {
+			return true
+		}
+	}
+	return false
   }
   func List__find[T any](s []T, p func(T) bool) Option[T] {
   	for _, it := range s {
