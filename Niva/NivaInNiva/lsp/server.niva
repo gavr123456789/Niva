@@ -8,123 +8,184 @@ type LspServerState
   isExited: Bool
   verbose: Bool
   workspace: LspWorkspace?
+  workspaces: Map(String, LspWorkspace)
 
 constructor LspServerState fresh(rootFile): String withIO(io): IO_Container verbose: Bool -> LspServerState = [
+  initialWorkspace = LspWorkspace fresh: rootFile withIO: io :verbose
+  workspaces::mut Map(String, LspWorkspace) = #{}!
+  workspaces at: (initialWorkspace rootFile) put: initialWorkspace
   ^ LspServerState isInitialized: false isShutdown: false isExited: false
-    :verbose workspace: (LspWorkspace fresh: rootFile withIO: io :verbose)
+    :verbose workspace: initialWorkspace :workspaces
 ]
 
 LspServerState logEvent(text): String -> Unit = [
   verbose ifTrue: [("lsp " + text) lspLogStderr]
 ]
+LspServerState withWorkspace(updated): LspWorkspace -> LspServerState = [
+  nextWorkspaces::mut Map(String, LspWorkspace) = workspaces toMutableMap
+  nextWorkspaces at: (updated rootFile) put: updated
+  ^ LspServerState :isInitialized :isShutdown
+    :isExited :verbose workspace: updated workspaces: nextWorkspaces
+]
+
+LspServerState withWorkspaceForPath(path): String -> LspServerState = [
+  workspaceMaybe = workspace
+  | workspaceMaybe
+  | null => this
+  |=> [
+      rootMaybe = LspDocument nearestRootFor: path io: (workspaceMaybe io)
+      | rootMaybe
+      | null => this
+      |=> [
+          root = rootMaybe lspRealPath
+          (workspaces containsKey: root)
+            ifTrue: [this]
+            ifFalse: [
+              created = LspWorkspace fresh: root withIO: (workspaceMaybe io) :verbose
+              nextWorkspaces::mut Map(String, LspWorkspace) = workspaces toMutableMap
+              nextWorkspaces at: root put: created
+              LspServerState :isInitialized :isShutdown
+                :isExited :verbose workspace: created workspaces: nextWorkspaces
+            ]
+        ]
+    ]
+]
+
+LspServerState workspaceForPath(path): String -> LspWorkspace? = [
+  workspaceMaybe = workspace
+  | workspaceMaybe
+  | null => null
+  |=> [
+      active = workspaceMaybe
+      rootMaybe = LspDocument nearestRootFor: path io: (active io)
+      | rootMaybe
+      | null => active
+      |=> [
+          root = rootMaybe lspRealPath
+          foundMaybe = workspaces at: root
+          | foundMaybe
+          | null => active
+          |=> foundMaybe
+        ]
+    ]
+]
 
 type LspHandleResult
   state: LspServerState
-  frame: String?
+  frames: List(String)
+
+LspHandleResult frame -> String? =
+  frames isEmpty
+    ifTrue: [null]
+    ifFalse: [frames first]
 
 LspServerState response(resultMaybe): JsonValue? id: JsonValue? -> LspHandleResult = [
   result = | resultMaybe
     | null => JNull new
     |=> resultMaybe
   frame = LspTransport formatFrame: ((JsonRpcResponse success: id result: result) toJsonStr)
-  ^ LspHandleResult state: this frame: frame
+  ^ LspHandleResult state: this frames: {frame}
 ]
 
 
 LspServerState withReport(report): LspCompileReport -> LspHandleResult =
   LspHandleResult
-    state: (LspServerState isInitialized: isInitialized isShutdown: isShutdown
-      isExited: isExited :verbose workspace: (report workspace))
-    frame: ((report notice) frame)
+    state: (this withWorkspace: (report workspace))
+    frames: ((report notices) map: [it frame])
 
 
 LspServerState handleDocument(doc): LspDocument -> LspHandleResult = [
-  workspaceMaybe = workspace
+  targetState = this withWorkspaceForPath: (doc path)
+  workspaceMaybe = targetState workspaceForPath: (doc path)
   | workspaceMaybe
-  | null => LspHandleResult state: this frame: null
-  |=> [
-      rootMaybe = LspDocument nearestRootFor: (doc path) io: (workspaceMaybe io)
-      targetWorkspace = | rootMaybe
-        | null => workspaceMaybe
-        |=> [
-            realRoot = rootMaybe lspRealPath
-            (realRoot == (workspaceMaybe rootFile)) ifTrue: [workspaceMaybe] ifFalse: [
-              // the document lives in another project so rebuild the workspace on its root
-              LspWorkspace fresh: realRoot withIO: (workspaceMaybe io) verbose: (workspaceMaybe verbose)
-            ]
-          ]
-      ^ this withReport: ((targetWorkspace withDocument: doc) compileAndReport: (doc path))
-    ]
+  | null => LspHandleResult state: this frames: {}
+  |=> this withReport: ((workspaceMaybe withDocument: doc) compileAndReport: (doc path))
 ]
-
 
 LspServerState handlePath(path): String -> LspHandleResult = [
-  workspaceMaybe = workspace
+  targetState = this withWorkspaceForPath: path
+  workspaceMaybe = targetState workspaceForPath: path
   | workspaceMaybe
-  | null => LspHandleResult state: this frame: null
-  |=> this withReport: (workspaceMaybe compileAndReport: path)
+  | null => LspHandleResult state: this frames: {}
+  |=> targetState withReport: (workspaceMaybe compileAndReport: path)
 ]
-
 
 LspServerState handleClosed(path): String -> LspHandleResult = [
-  workspaceMaybe = workspace
+  targetState = this withWorkspaceForPath: path
+  workspaceMaybe = targetState workspaceForPath: path
   | workspaceMaybe
-  | null => LspHandleResult state: this frame: null
-  |=> [
-      withoutDoc = workspaceMaybe withoutDocument: path
-      ^ this withReport: (withoutDoc compileAndReport: path)
-    ]
+  | null => LspHandleResult state: this frames: {}
+  |=> targetState withReport: ((workspaceMaybe withoutDocument: path) compileAndReport: path)
 ]
 
+LspServerState positionRequest(msg): LspParsedMessage kind: String -> LspHandleResult = [
+  posMaybe = LspPosition fromParams: (msg params)
+  workspaceMaybe = | posMaybe
+    | null => null
+    |=> this workspaceForPath: (posMaybe path)
+  resultMaybe = | workspaceMaybe
+    | null => null
+    |=> | posMaybe
+        | null => null
+        |=> [
+            targetWorkspace = workspaceMaybe
+            target = posMaybe
+            | kind
+            | "hover" => LspNavigation hoverResult: target path line: target line
+              character: target character workspace: targetWorkspace
+            | "definition" => LspNavigation definitionResult: target path line: target line
+              character: target character workspace: targetWorkspace
+            |=> LspCompletion completionResult: target path line: target line
+              character: target character workspace: targetWorkspace
+          ]
+  ^ this response: resultMaybe id: (msg id)
+]
 
 LspServerState handleMessage(msg): LspParsedMessage -> LspHandleResult = [
   | msg method
   | "initialize" => [
       nextState = LspServerState isInitialized: true isShutdown: isShutdown isExited: isExited :verbose
-        :workspace
-      initFrame = LspTransport formatFrame: ((JsonRpcResponse success: (msg id)
-        result: (LspCapabilities serverCapabilities)) toJsonStr)
-      LspHandleResult state: nextState frame: initFrame
+        :workspace :workspaces
+      nextState response: (LspCapabilities serverCapabilities) id: (msg id)
     ]
   | "initialized" => [
-      LspHandleResult state: this frame: null
+      LspHandleResult state: this frames: {}
     ]
   | "shutdown" => [
       nextState = LspServerState isInitialized: isInitialized isShutdown: true isExited: isExited :verbose
-        :workspace
-      shutdownFrame = LspTransport formatFrame: ((JsonRpcResponse success: (msg id)
-        result: (JNull new)) toJsonStr)
-      LspHandleResult state: nextState frame: shutdownFrame
+        :workspace :workspaces
+      nextState response: (JNull new) id: (msg id)
     ]
   | "exit" => [
       nextState = LspServerState isInitialized: isInitialized isShutdown: isShutdown isExited: true :verbose
-        :workspace
-      LspHandleResult state: nextState frame: null
+        :workspace :workspaces
+      LspHandleResult state: nextState frames: {}
     ]
   | "textDocument/didOpen" => [
       docMaybe = | workspace
         | null => null
         |=> LspDocument open: (msg params)
       | docMaybe
-      | null => [^ LspHandleResult state: this frame: null]
+      | null => [^ LspHandleResult state: this frames: {}]
       |=> this handleDocument: docMaybe
     ]
   | "textDocument/didChange" => [
-      workspaceMaybe = workspace
-      previousMaybe = | workspaceMaybe
-        | null => null
-        |=> [
-            pathMaybe = LspDocument pathFromParams: (msg params)
-            | pathMaybe
-              | null => null
-              |=> workspaceMaybe docs at: (workspaceMaybe absolutePath: pathMaybe)
-          ]
-      changedMaybe = | previousMaybe
-        | null => null
-        |=> LspDocument changed: (msg params) previous: previousMaybe
-      | changedMaybe
-      | null => [^ LspHandleResult state: this frame: null]
-      |=> this handleDocument: changedMaybe
+      pathMaybe = LspDocument pathFromParams: (msg params)
+      | pathMaybe
+      | null => [^ LspHandleResult state: this frames: {}]
+      |=> [
+          targetState = this withWorkspaceForPath: pathMaybe
+          targetWorkspaceMaybe = targetState workspaceForPath: pathMaybe
+          previousMaybe = | targetWorkspaceMaybe
+            | null => null
+            |=> targetWorkspaceMaybe docs at: (targetWorkspaceMaybe absolutePath: pathMaybe)
+          changedMaybe = | previousMaybe
+            | null => null
+            |=> LspDocument changed: (msg params) previous: previousMaybe
+          | changedMaybe
+          | null => [^ LspHandleResult state: this frames: {}]
+          |=> targetState handleDocument: changedMaybe
+        ]
     ]
   | "textDocument/didSave" => [
       pathMaybe = LspDocument pathFromParams: (msg params)
@@ -132,41 +193,17 @@ LspServerState handleMessage(msg): LspParsedMessage -> LspHandleResult = [
         | null => null
         |=> this handlePath: pathMaybe
       | handledMaybe
-      | null => [^ LspHandleResult state: this frame: null]
+      | null => [^ LspHandleResult state: this frames: {}]
       |=> handledMaybe
     ]
   | "textDocument/hover" => [
-      posMaybe = LspPosition fromParams: (msg params)
-      workspaceMaybe = workspace
-      resultMaybe = | workspaceMaybe
-        | null => null
-        |=> | posMaybe
-            | null => null
-            |=> LspNavigation hoverResult: posMaybe path line: posMaybe line
-              character: posMaybe character workspace: workspaceMaybe
-      ^ this response: resultMaybe id: (msg id)
+      ^ this positionRequest: msg kind: "hover"
     ]
   | "textDocument/definition" => [
-      posMaybe = LspPosition fromParams: (msg params)
-      workspaceMaybe = workspace
-      resultMaybe = | workspaceMaybe
-        | null => null
-        |=> | posMaybe
-            | null => null
-            |=> LspNavigation definitionResult: posMaybe path line: posMaybe line
-              character: posMaybe character workspace: workspaceMaybe
-      ^ this response: resultMaybe id: (msg id)
+      ^ this positionRequest: msg kind: "definition"
     ]
   | "textDocument/completion" => [
-      posMaybe = LspPosition fromParams: (msg params)
-      workspaceMaybe = workspace
-      resultMaybe = | workspaceMaybe
-        | null => null
-        |=> | posMaybe
-            | null => null
-            |=> LspCompletion completionResult: posMaybe path line: posMaybe line
-              character: posMaybe character workspace: workspaceMaybe
-      ^ this response: resultMaybe id: (msg id)
+      ^ this positionRequest: msg kind: "completion"
     ]
   | "textDocument/didClose" => [
       pathMaybe = LspDocument pathFromParams: (msg params)
@@ -174,7 +211,7 @@ LspServerState handleMessage(msg): LspParsedMessage -> LspHandleResult = [
         | null => null
         |=> this handleClosed: pathMaybe
       | handledMaybe
-      | null => [^ LspHandleResult state: this frame: null]
+      | null => [^ LspHandleResult state: this frames: {}]
       |=> handledMaybe
     ]
   |=> [
@@ -183,25 +220,28 @@ LspServerState handleMessage(msg): LspParsedMessage -> LspHandleResult = [
         ifTrue: [LspTransport formatFrame: ((JsonRpcResponse error: (msg id)
           code: -32601.0 message: ("method not found: " + msg method)) toJsonStr)]
         ifFalse: [null]
-      LspHandleResult state: this :frame
+      frames = frame
+        ifNotNull: [value -> {value}]
+        else: [{}]
+      LspHandleResult state: this :frames
     ]
 ]
 
 LspServerState processRawMessage(raw): String -> LspHandleResult = [
   raw lspValidJson ifFalse: [
     badFrame = LspTransport formatFrame: ((JsonRpcResponse parseError: "parse error") toJsonStr)
-    ^ LspHandleResult state: this frame: badFrame
+    ^ LspHandleResult state: this frames: {badFrame}
   ]
   parseResult = LspTransport parseMessage: raw
   | parseResult
   | LspParseFailed => [
       badFrame = LspTransport formatFrame: ((JsonRpcResponse parseError: (parseResult text)) toJsonStr)
-      LspHandleResult state: this frame: badFrame
+      LspHandleResult state: this frames: {badFrame}
     ]
   | LspParseOk => [
       this logEvent: ("message " + (parseResult message method))
       handled = this handleMessage: (parseResult message)
-      LspHandleResult state: (handled state) frame: (handled frame)
+      LspHandleResult state: (handled state) frames: (handled frames)
     ]
 ]
 
@@ -215,8 +255,9 @@ constructor LspServer run(rootFile): String withIO(io): IO_Container verbose: Bo
       ifFalse: [
         handled = state processRawMessage: raw
         state <- handled state
-        frameMaybe = handled frame
-        frameMaybe ifNotNull: [frame -> LspStdio writeFrame: frame]
+        (handled frames) forEach: [frame ->
+          LspStdio writeFrame: frame
+        ]
       ]
   ]
   state logEvent: "server stopped"

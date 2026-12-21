@@ -25,14 +25,15 @@ constructor LspDocument open(params): JsonValue? -> LspDocument? = [
       text = | textMaybe
         | null => ""
         |=> textMaybe
-      ^ LspDocument :uri path: pathMaybe version: version content: text
+      canonicalUri = pathMaybe lspPathToUri
+      ^ LspDocument uri: canonicalUri path: pathMaybe :version content: text
     ]
 ]
 
-static LspDocument pathFromUri(uri): String -> String? =
-  (uri startsWith: "file://")
-    ifTrue: [uri substringAfter: "file://"]
-    ifFalse: [null]
+static LspDocument pathFromUri(uri): String -> String? = [
+  decoded = uri lspUriToPath
+  decoded isEmpty ifTrue: [null] ifFalse: [decoded]
+]
 
 // nearest ancestor directory holding a main.niva for this document
 // the server may start in a parent folder so the real project sits deeper
@@ -54,107 +55,54 @@ static LspDocument nearestRootFor(docPath): String io: IO_Container -> String? =
   ^ found
 ]
 
-constructor LspDocument changed(params): JsonValue? previous: LspDocument -> LspDocument? = [
+static LspDocument isFullChange(change): JsonValue -> Bool = [
+  textMaybe = LspJson stringOf: (LspJson member: change key: "text")
+  rangeMaybe = LspJson member: change key: "range"
+  ^ (textMaybe != null) && (rangeMaybe == null)
+]
+
+static LspDocument allFullChanges(changes): List(JsonValue) index: Int -> Bool =
+  index >= (changes count)
+    ifTrue: [true]
+    ifFalse: [
+      (LspDocument isFullChange: (changes at: index)) &&
+        (LspDocument allFullChanges: changes index: (index + 1))
+    ]
+
+constructor LspDocument changed(params): JsonValue? previous: LspDocument -> LspDocument = [
   changesMaybe = LspJson member: params key: "contentChanges"
   versionMaybe = LspJson doubleOf: (LspJson member: (LspJson member: params key: "textDocument") key: "version")
   version = | versionMaybe
     | null => previous version
     |=> versionMaybe
   | changesMaybe
-  | null => null
-  |=> [
-      | changesMaybe
-      | JArray => [
-          content = LspDocument applyChanges: (previous content)
-            changes: (changesMaybe list) index: 0
-          ^ LspDocument uri: previous uri path: previous path :version content: content
+  | JArray => [
+      changes = changesMaybe list
+      valid = (changes isNotEmpty) && (LspDocument allFullChanges: changes index: 0)
+      ^ valid
+        ifTrue: [
+          last = changes last
+          textMaybe = LspJson stringOf: (LspJson member: last key: "text")
+          content = textMaybe expect: "full text must exist"
+          LspDocument uri: previous uri path: previous path :version :content
         ]
-      |=> null
+        ifFalse: [previous]
     ]
+  |=> previous
 ]
 
+type LspSourceSnapshot
+  sources: List(NivaSourceInput)
+  versions: Map(String, Int)
+  bindings: String
 
-// changes apply in order on top of the previous content
-static LspDocument applyChanges(content): String changes: List(JsonValue) index: Int -> String =
-  index >= (changes count)
-    ifTrue: [content]
-    ifFalse: [
-        next = LspDocument applyChange: (changes at: index) to: content
-        LspDocument applyChanges: next :changes index: (index + 1)
-      ]
+type LspNavigationCache
+  key: String
+  resolver: ResolverHelper?
+  resolveCount: Int
 
-
-// a change is either a full text or a range edit
-static LspDocument applyChange(change): JsonValue to: String -> String = [
-  textMaybe = LspJson stringOf: (LspJson member: change key: "text")
-  text = | textMaybe
-    | null => ""
-    |=> textMaybe
-  rangeMaybe = LspJson member: change key: "range"
-  | rangeMaybe
-  | null => text
-  |=> [
-      startOffset = LspDocument offsetIn: to line: (LspJson member: rangeMaybe key: "start")
-        character: (LspJson member: rangeMaybe key: "start")
-      endOffset = LspDocument offsetIn: to line: (LspJson member: rangeMaybe key: "end")
-        character: (LspJson member: rangeMaybe key: "end")
-      | startOffset
-      | null => to
-      |=> [
-          | endOffset
-          | null => to
-          |=> [
-              count = to count
-              prefix = startOffset <= 0 ifTrue: [""] ifFalse: [to slice: 0..(startOffset - 1)]
-              suffix = endOffset >= count ifTrue: [""] ifFalse: [to slice: endOffset..(count - 1)]
-              prefix + text + suffix
-            ]
-        ]
-    ]
-]
-
-
-// lsp offsets are utf16 code units and this uses string chars so ascii works
-static LspDocument offsetIn(content): String line: JsonValue? character: JsonValue? -> Int? = [
-  lineDouble = LspJson doubleOf: line
-  charDouble = LspJson doubleOf: character
-  | lineDouble
-  | null => null
-  |=> [
-      | charDouble
-      | null => null
-      |=> [
-          lineIndex = LspPosition intOf: lineDouble
-          charIndex = LspPosition intOf: charDouble
-          lines = content split: "\n"
-          linesCount = lines count
-          linesCount == 0 ifTrue: [0] ifFalse: [
-              lineIndex <= 0 ifTrue: [
-                  firstLen = (lines at: 0) count
-                  charIndex <= 0 ifTrue: [0] ifFalse: [
-                      charIndex < firstLen ifTrue: [charIndex] ifFalse: [firstLen]
-                    ]
-                ] ifFalse: [
-                    target = lineIndex >= linesCount ifTrue: [linesCount - 1] ifFalse: [lineIndex]
-                    offset = LspDocument offsetBefore: lines lineIndex: target index: 0 acc: 0
-                    lineLen = (lines at: target) count
-                    charIndex < lineLen ifTrue: [offset + charIndex] ifFalse: [offset + lineLen]
-                  ]
-            ]
-        ]
-    ]
-]
-
-
-// start offset of a line is the sum of previous line lengths plus newlines
-static LspDocument offsetBefore(lines): List(String) lineIndex: Int index: Int acc: Int -> Int =
-  index >= lineIndex
-    ifTrue: [acc]
-    ifFalse: [
-        LspDocument offsetBefore: lines lineIndex: lineIndex index: (index + 1)
-          acc: (acc + ((lines at: index) count) + 1)
-      ]
-
+type LspNavigationCacheSlot
+  entries: mut List(LspNavigationCache)
 
 type LspWorkspace
   rootFile: String
@@ -165,6 +113,8 @@ type LspWorkspace
   session: CompilerSession
   requestVersion: Int
   verbose: Bool
+  navigationCache: LspNavigationCacheSlot
+  diagnosticCache: LspDiagnosticCache
 
 constructor LspWorkspace fresh(rootFile): String withIO(io): IO_Container verbose: Bool -> LspWorkspace = [
   rootPath = rootFile toPath
@@ -180,6 +130,8 @@ constructor LspWorkspace fresh(rootFile): String withIO(io): IO_Container verbos
     config: (CompilerConfigFingerprint compilerVersion: "nin-lsp" irSchema: "nir/v0"
       backend: lspBackend target: "jvm" abiOptions: "" hotReload: false coreAbiHash: "")
     docs: #{} session: (CompilerSession empty) requestVersion: 0 :verbose
+    navigationCache: (LspNavigationCacheSlot entries: {}!)
+    diagnosticCache: (LspDiagnosticCache empty)
 ]
 
 LspWorkspace logEvent(text): String -> Unit = [
@@ -195,6 +147,8 @@ LspWorkspace withDocument(doc): LspDocument -> LspWorkspace = [
   nextDocs::mut Map(String, LspDocument) = docs toMutableMap
   nextDocs at: (this absolutePath: doc path) put: doc
   ^ LspWorkspace :rootFile :io :entryPoint :config docs: nextDocs :session :requestVersion :verbose
+    navigationCache: (LspNavigationCacheSlot entries: {}!)
+    :diagnosticCache
 ]
 
 LspWorkspace withoutDocument(path): String -> LspWorkspace = [
@@ -203,23 +157,35 @@ LspWorkspace withoutDocument(path): String -> LspWorkspace = [
   docs forEach: [key, doc -> (key != target) ifTrue: [nextDocs at: key put: doc] ifFalse: [()]]
   ^ LspWorkspace :rootFile :io :entryPoint :config
     docs: nextDocs :session :requestVersion :verbose
+    navigationCache: (LspNavigationCacheSlot entries: {}!)
+    :diagnosticCache
 ]
 
 type LspCompileReport
   workspace: LspWorkspace
-  notice: LspDiagnosticNotice
+  notices: List(LspDiagnosticNotice)
 
-LspWorkspace compileAndReport(path): String -> LspCompileReport = [
-  (io exists path: rootFile) ifFalse: [
-    ^ LspCompileReport workspace: this notice: (LspDiagnosticNotice clear: (this absolutePath: path))
-  ]
+LspWorkspace bindingManifestText -> String = [
+  manifestPath = (io getParent path: rootFile) + "/niva.bindings"
+  (io exists path: manifestPath)
+    ifTrue: [io readFile path: manifestPath]
+    ifFalse: [""]
+]
+
+LspWorkspace sourceSnapshot -> LspSourceSnapshot? = [
+  (io exists path: rootFile) ifFalse: [^ null]
   sources = NivaBuildSystem findAllFilesFrom: rootFile withIO: io backend: (config backend)
-  sources isEmpty ifTrue: [
-    ^ LspCompileReport workspace: this notice: (LspDiagnosticNotice clear: (this absolutePath: path))
-  ]
+  sources isEmpty ifTrue: [^ null]
+  workspace = this
+  fileIo = io
+  docsMap = docs
+  projectRoot = rootFile
   versions::mut Map(String, Int) = #{}!
-  overlaySources = sources map: [source ->
-    docMaybe = docs at: (this absolutePath: source path)
+  sourcePaths::mut Set(String) = #()!
+  sources forEach: [source -> sourcePaths add: (workspace absolutePath: source path)]
+  overlaySources::mut List(NivaSourceInput) = {}!
+  overlaySources addAll: (sources map: [source ->
+    docMaybe = docsMap at: (workspace absolutePath: source path)
     | docMaybe
     | null => source
     |=> [
@@ -228,41 +194,192 @@ LspWorkspace compileAndReport(path): String -> LspCompileReport = [
         NivaSourceInput moduleId: source moduleId relativePath: source relativePath
           path: source path content: docMaybe content
       ]
+  ])
+  docsMap forEach: [docPath, doc ->
+    docRootMaybe = LspDocument nearestRootFor: (doc path) io: fileIo
+    | docRootMaybe
+    | null => []
+    |=> [
+        docRoot = docRootMaybe
+        sameProject = ((docRoot lspRealPath) == projectRoot)
+        alreadyOnDisk = sourcePaths contains: docPath
+        relativePath = docPath substringAfter: ((docRoot substringBeforeLast: "/") + "/")
+        allowedSource = (relativePath isHiddenPath not) &&
+          ((relativePath isTestSource not) && (relativePath nivaCommonSource))
+        shouldAdd = (alreadyOnDisk not && sameProject) && allowedSource
+        shouldAdd ifTrue: [
+          moduleId = relativePath nivaModuleIdFromRelativePath
+          versionInt = (doc version toString substringBefore: ".") toInt
+          versions at: moduleId put: versionInt
+          overlaySources add: (NivaSourceInput moduleId: moduleId relativePath: relativePath
+            path: docPath content: doc content)
+          ()
+        ] ifFalse: [()]
+      ]
   ]
-  newVersion = requestVersion + 1
-  snapshot = WorkspaceSnapshot fromSources: overlaySources revision: newVersion
-    :entryPoint documentVersions: versions
-  this logEvent: ("compile start version " + (newVersion toString) + " documents " + ((versions count) toString))
-  mut panicMaybe::String? = null
-  mut resultMaybe::CompilerCompilationResult? = null
-  caught = JvmReloadHost captureError: [
-      resultMaybe <- session compileSnapshot: snapshot config: config
-        requestVersion: newVersion cancelled: false incremental: true
-      ""
+  ^ LspSourceSnapshot sources: (overlaySources toList) versions: (versions toMap)
+    bindings: (this bindingManifestText)
+]
+LspWorkspace navigationCacheKey(snapshot): LspSourceSnapshot -> String = [
+  sourceParts::mut List(String) = {}!
+  snapshot sources forEach: [source ->
+    sourceParts add: (source moduleId + "\u0000" + source relativePath + "\u0000" +
+      source path + "\u0000" + source content)
+  ]
+  configKey = ((config compilerVersion) + "\u0000" + (config irSchema) + "\u0000" +
+    (config backend) + "\u0000" + (config target) + "\u0000" + (config abiOptions) +
+    "\u0000" + ((config hotReload) toString) + "\u0000" + (config coreAbiHash))
+  ^ rootFile + "\u0000" + entryPoint + "\u0000" + configKey + "\u0000" +
+    snapshot bindings + "\u0001" +
+    (sourceParts joinWith: "\u0002" transform: [it])
+]
+
+LspWorkspace documentVersion(path): String -> Int? = [
+  docMaybe = docs at: (this absolutePath: path)
+  | docMaybe
+  | null => null
+  |=> (((docMaybe version) toString) substringBefore: ".") toInt
+]
+
+LspWorkspace noticeFor(path): String items: List(LspDiagnosticItem) -> LspDiagnosticNotice =
+  LspDiagnosticNotice :path :items version: (this documentVersion: path)
+
+LspWorkspace diagnosticGroups(diagnostics): List(CompilerDiagnostic)
+    -> Map(String, mut List::LspDiagnosticItem) = [
+  groups::mut Map(String, mut List::LspDiagnosticItem) = #{}!
+  diagnostics forEach: [diagnostic ->
+    target = this absolutePath: diagnostic path
+    groupMaybe = groups at: target
+    mut group::mut List(LspDiagnosticItem) = {}!
+    | groupMaybe
+    | null => ()
+    |=> group <- groupMaybe
+    contentMaybe = this sourceFor: diagnostic path
+    content = | contentMaybe
+      | null => ""
+      |=> contentMaybe
+    group add: (LspDiagnosticItem path: target line: diagnostic line
+      start: diagnostic start end: diagnostic end message: ((diagnostic message) lspStripAnsi)
+      :content)
+    groups at: target put: group
+  ]
+  ^ groups
+]
+
+LspWorkspace itemsFor(path): String groups: Map(String, mut List::LspDiagnosticItem) -> List(LspDiagnosticItem) = [
+  groupMaybe = groups at: path
+  | groupMaybe
+  | null => {}
+  |=> groupMaybe toList
+]
+
+LspWorkspace coveredPaths(snapshot): WorkspaceSnapshot diagnostics: List(CompilerDiagnostic) path: String
+    -> Set(String) = [
+  covered::mut Set(String) = #()!
+  covered add: (this absolutePath: path)
+  snapshot sources forEach: [source ->
+    covered add: (this absolutePath: source path)
+  ]
+  diagnostics forEach: [diagnostic ->
+    covered add: (this absolutePath: diagnostic path)
+  ]
+  ^ covered
+]
+
+LspWorkspace diagnosticCacheFor(covered): Set(String) groups: Map(String, mut List::LspDiagnosticItem)
+    requestVersion: Int -> LspDiagnosticCache = [
+  nextItems::mut Map(String, List(LspDiagnosticItem)) = diagnosticCache items toMutableMap
+  nextVersions::mut Map(String, Int) = diagnosticCache versions toMutableMap
+  covered toList sortedBy: [it], forEach: [coveredPath ->
+    oldVersionMaybe = diagnosticCache versions at: coveredPath
+    stale = | oldVersionMaybe
+      | null => false
+      |=> oldVersionMaybe >= requestVersion
+    stale ifFalse: [
+      nextItems at: coveredPath put: (this itemsFor: coveredPath :groups)
+      nextVersions at: coveredPath put: requestVersion
     ]
-  caught isEmpty ifFalse: [
-    panicMaybe <- caught
-  ] ifTrue: [()]
-  | panicMaybe
+  ]
+  ^ LspDiagnosticCache items: nextItems versions: nextVersions
+]
+
+LspWorkspace noticesFor(path): String covered: Set(String)
+    groups: Map(String, mut List::LspDiagnosticItem) requestVersion: Int -> List(LspDiagnosticNotice) = [
+  target = this absolutePath: path
+  notices::mut List(LspDiagnosticNotice) = {}!
+  covered toList sortedBy: [it], forEach: [coveredPath ->
+    newItems = this itemsFor: coveredPath :groups
+    oldItemsMaybe = diagnosticCache items at: coveredPath
+    oldText = | oldItemsMaybe
+      | null => ""
+      |=> oldItemsMaybe toString
+    changed = ((newItems toString) != oldText)
+    oldVersionMaybe = diagnosticCache versions at: coveredPath
+    stale = | oldVersionMaybe
+      | null => false
+      |=> oldVersionMaybe >= requestVersion
+    shouldPublish = stale not && ((coveredPath == target) || ((newItems isNotEmpty) || changed))
+    shouldPublish ifTrue: [
+      notices add: (this noticeFor: coveredPath items: newItems)
+    ]
+  ]
+  ^ notices toList
+]
+
+LspWorkspace compileAndReport(path): String -> LspCompileReport = [
+  target = this absolutePath: path
+  (io exists path: rootFile) ifFalse: [
+    ^ LspCompileReport workspace: this
+      notices: {(this noticeFor: target items: {})}
+  ]
+  snapshotMaybe = this sourceSnapshot
+  | snapshotMaybe
   | null => [
-      result = resultMaybe expect: "compile result must exist"
-      notice = LspDiagnosticNotice forPath: (this absolutePath: path)
-        compilerDiagnostics: (result diagnostics) workspace: this
-      nextWorkspace = LspWorkspace :rootFile :io :entryPoint :config
-        docs: docs session: (session commitResult: result) requestVersion: newVersion :verbose
-      this logEvent: ("compile done version " + (newVersion toString) + " diagnostics " + ((result diagnostics count) toString))
-      ^ LspCompileReport workspace: nextWorkspace :notice
+      ^ LspCompileReport workspace: this
+        notices: {(this noticeFor: target items: {})}
     ]
   |=> [
-      panic = panicMaybe
-      safePanic = panic lspSafeText
-      item = CompilerDiagnostic plain: path requestVersion: newVersion
-        message: ("compiler panic: " + safePanic)
-      result = session compilationFailure: newVersion diagnostics: {item}
-      notice = LspDiagnosticNotice forPath: (this absolutePath: path)
-        compilerDiagnostics: (result diagnostics) workspace: this
-      this logEvent: ("compile panic version " + (newVersion toString) + " text " + safePanic)
-      ^ LspCompileReport workspace: this :notice
+      sourceSnapshot = snapshotMaybe
+      overlaySources = sourceSnapshot sources
+      versions = sourceSnapshot versions
+      newVersion = requestVersion + 1
+      snapshot = WorkspaceSnapshot fromSources: overlaySources revision: newVersion
+        :entryPoint documentVersions: versions
+      this logEvent: ("compile start version " + (newVersion toString) + " documents " + ((versions count) toString))
+      mut panicMaybe::String? = null
+      mut resultMaybe::CompilerCompilationResult? = null
+      caught = JvmReloadHost captureError: [
+        resultMaybe <- session compileSnapshot: snapshot :config
+          requestVersion: newVersion cancelled: false incremental: true diagnosticsOnly: true
+        ""
+      ]
+      caught isEmpty ifFalse: [
+        panicMaybe <- caught
+      ] ifTrue: [()]
+      | panicMaybe
+      | null => [
+          result = resultMaybe expect: "compile result must exist"
+          groups = this diagnosticGroups: (result diagnostics)
+          covered = this coveredPaths: snapshot diagnostics: (result diagnostics) :path
+          notices = this noticesFor: path :covered :groups requestVersion: newVersion
+          nextDiagnostics = this diagnosticCacheFor: covered :groups requestVersion: newVersion
+          nextWorkspace = LspWorkspace :rootFile :io :entryPoint :config
+            :docs session: (session commitResult: result) requestVersion: newVersion :verbose
+            :navigationCache diagnosticCache: nextDiagnostics
+          this logEvent: ("compile done version " + (newVersion toString) + " diagnostics " + ((result diagnostics count) toString))
+          ^ LspCompileReport workspace: nextWorkspace :notices
+        ]
+      |=> [
+          panic = panicMaybe
+          safePanic = panic lspSafeText
+          item = CompilerDiagnostic plain: path requestVersion: newVersion
+            message: ("compiler panic: " + safePanic)
+          result = session compilationFailure: newVersion diagnostics: {item}
+          notice = LspDiagnosticNotice forPath: target
+            compilerDiagnostics: (result diagnostics) workspace: this
+          this logEvent: ("compile panic version " + (newVersion toString) + " text " + safePanic)
+          ^ LspCompileReport workspace: this notices: {notice}
+        ]
     ]
 ]
 
@@ -283,21 +400,44 @@ LspWorkspace sourceFor(path): String -> String? = [
 ]
 
 LspWorkspace navigationResolver -> ResolverHelper? = [
-  sources = NivaBuildSystem findAllFilesFrom: rootFile withIO: io backend: (config backend)
-  sources isEmpty ifTrue: [^ null]
-  overlaySources = sources map: [source ->
-    docMaybe = docs at: (this absolutePath: source path)
-    | docMaybe
-    | null => source
-    |=> NivaSourceInput moduleId: source moduleId relativePath: source relativePath
-      path: source path content: docMaybe content
-  ]
+  snapshotMaybe = this sourceSnapshot
+  | snapshotMaybe
+  | null => [^ null]
+  |=> [
+      snapshot = snapshotMaybe
+      key = this navigationCacheKey: snapshot
+      entries = navigationCache entries
+      entries isEmpty
+        ifTrue: [
+          ^ this resolveNavigationSnapshot: snapshot :key
+        ]
+        ifFalse: [
+          cache = entries last
+          (cache key == key)
+            ifTrue: [
+              this logEvent: "navigation resolver cache hit"
+              ^ cache resolver
+            ]
+            ifFalse: [
+              ^ this resolveNavigationSnapshot: snapshot :key
+            ]
+        ]
+    ]
+]
+
+LspWorkspace resolveNavigationSnapshot(snapshot): LspSourceSnapshot key: String -> ResolverHelper? = [
   mut resultMaybe::ResolverHelper? = null
   caught = JvmReloadHost captureError: [
-    resultMaybe <- ResolverHelper resolveSources: overlaySources entryPoint: entryPoint
+    resultMaybe <- ResolverHelper resolveSources: (snapshot sources) :entryPoint
       backend: (config backend)
     ""
   ]
+  previousCount = navigationCache entries isEmpty
+    ifTrue: [0]
+    ifFalse: [(navigationCache entries last) resolveCount]
+  navigationCache entries clear
+  navigationCache entries add: (LspNavigationCache :key resolver: resultMaybe
+    resolveCount: (previousCount + 1))
   caught isEmpty
     ifTrue: [
       this logEvent: "navigation resolver ready"

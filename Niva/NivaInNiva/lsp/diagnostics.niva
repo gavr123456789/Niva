@@ -1,13 +1,23 @@
 // compiler diagnostics become lsp publish diagnostics payloads
 
+type LspDiagnosticCache
+  items: Map(String, List(LspDiagnosticItem))
+  versions: Map(String, Int)
+
+constructor LspDiagnosticCache empty -> LspDiagnosticCache =
+  LspDiagnosticCache items: #{} versions: #{}
+
 type LspDiagnosticNotice
   path: String
   items: List(LspDiagnosticItem)
+  version: Int?
 
 LspDiagnosticNotice publishParams -> JObject = [
   itemsJson = items map: [it toValue]
   params::mut Map(String, JsonValue) = #{}
-  params at: "uri" put: (JString value: ("file://" + path))
+  params at: "uri" put: (JString value: (path lspPathToUri))
+  versionMaybe = version
+  versionMaybe ifNotNull: [value -> params at: "version" put: (JNumber value: (value toDouble))]
   params at: "diagnostics" put: (JArray list: itemsJson)
   ^ JObject map: params
 ]
@@ -22,11 +32,16 @@ static LspDiagnosticNotice forPath(path): String compilerDiagnostics: List(Compi
   absolutePath = workspace absolutePath: path
   matched = compilerDiagnostics filter: [(workspace absolutePath: it path) == absolutePath]
   items = matched map: [diagnostic ->
+    contentMaybe = workspace sourceFor: diagnostic path
+    content = | contentMaybe
+      | null => ""
+      |=> contentMaybe
     LspDiagnosticItem path: path line: diagnostic line
       start: diagnostic start end: diagnostic end message: ((diagnostic message) lspStripAnsi)
+      :content
   ]
-  ^ LspDiagnosticNotice :path items: items
+  ^ LspDiagnosticNotice :path :items version: null
 ]
 
 static LspDiagnosticNotice clear(path): String -> LspDiagnosticNotice =
-  LspDiagnosticNotice :path items: {}
+  LspDiagnosticNotice :path items: {} version: null

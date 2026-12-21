@@ -17,15 +17,13 @@ static LspNavigation tokenAt(tokens): List(Token) line: Int character: Int -> To
 static LspNavigation utf16ToCodePoint(content): String line: Int character: Int -> Int = [
   lines = content split: "\n"
   ((line < 0) || (line >= (lines count))) ifTrue: [^ 0]
-  lineText = lines at: line
-  mut utf16Count = 0
-  mut codePoint = 0
-  lineText forEach: [ch ->
-    utf16Count <- utf16Count + ((ch toString) lspUtf16Length)
-    (utf16Count <= character) ifTrue: [codePoint <- codePoint + 1] ifFalse: [()]
-  ]
-  (character > utf16Count) ifTrue: [codePoint <- codePoint + (character - utf16Count)] ifFalse: []
-  ^ codePoint
+  ^ (lines at: line) lspCodePointBeforeUtf16: character
+]
+
+static LspNavigation codePointToUtf16(content): String line: Int character: Int -> Int = [
+  lines = content split: "\n"
+  ((line < 0) || (line >= (lines count))) ifTrue: [^ 0]
+  ^ (lines at: line) lspUtf16LengthBeforeCodePoint: character
 ]
 
 static LspNavigation tokenAtExact(tokens): List(Token) line: Int character: Int
@@ -95,7 +93,8 @@ static LspNavigation hoverText(db): ResolverHelper token: Token -> String? = [
 ]
 
 static LspNavigation sameToken(a): Token b: Token -> Bool =
-  (a line == b line) &&
+  (((a file path) lspRealPath) == ((b file path) lspRealPath)) &&
+    (a line == b line) &&
     (a start == b start) &&
     (a end == b end) &&
     (a lexeme == b lexeme)
@@ -200,6 +199,15 @@ static LspNavigation typeTextWithStatics(db): TyperDB forType: NivaType -> Strin
 ]
 
 
+static LspNavigation typeInfoText(info): TypeInfo -> String = [
+  base = info t nameForInfo
+  mutText = info isMut ifTrue: [" mut"] ifFalse: [""]
+  errorsText = info listOfErrors isEmpty
+    ifTrue: [""]
+    ifFalse: [" !{" + (info listOfErrors joinWith: " " transform: [it nameForInfo]) + "}"]
+  ^ base + mutText + errorsText
+]
+
 static LspNavigation hoverTextFrom(resolver): ResolverHelper node: TypedExpr2 -> String? =
   | node
   | MessageSendT => [
@@ -218,8 +226,9 @@ static LspNavigation hoverTextFrom(resolver): ResolverHelper node: TypedExpr2 ->
     ]
   | IdentifierT => node isNameOfTheType
       ifTrue: [LspNavigation typeTextWithStatics: (resolver db) forType: (node typeInfo t)]
-      ifFalse: [node name + ": " + ((node typeInfo t) nameForInfo)]
-  |=> (node token lexeme) + ": " + ((node typeInfo t) nameForInfo)
+      ifFalse: [node name + ": " + (LspNavigation typeInfoText: node typeInfo)]
+  | VarDeclarationT => node name + ": " + (LspNavigation typeInfoText: node value typeInfo)
+  |=> (node token lexeme) + ": " + (LspNavigation typeInfoText: node typeInfo)
 
 static LspNavigation definitionTokenFrom(resolver): ResolverHelper node: TypedExpr2 -> Token? =
   | node
@@ -276,7 +285,7 @@ static LspNavigation contextFor(path): String line: Int character: Int
           null
         ]
       |=> [
-          sourceFile = SourceFile path: path
+          sourceFile = SourceFile path: (workspace absolutePath: path)
           tokens = Lexer get-tokens: contentMaybe file: sourceFile
           tokenMaybe = LspNavigation tokenAtExact: tokens :line :character content: contentMaybe
           | tokenMaybe
@@ -326,12 +335,14 @@ static LspNavigation methodTokenFor(db): ResolverHelper name: String -> Token? =
   ^ found
 ]
 
-static LspNavigation location(token): Token -> JsonValue = [
+static LspNavigation location(token): Token content: String -> JsonValue = [
+  start = LspNavigation codePointToUtf16: content line: (token line - 1) character: (token start - 1)
+  end = LspNavigation codePointToUtf16: content line: (token line - 1) character: (token end - 1)
   range::mut Map(String, JsonValue) = #{}
-  range at: "start" put: (LspJson position: (token line - 1) character: (token start - 1))
-  range at: "end" put: (LspJson position: (token line - 1) character: (token end - 1))
+  range at: "start" put: (LspJson position: (token line - 1) character: start)
+  range at: "end" put: (LspJson position: (token line - 1) character: end)
   map::mut Map(String, JsonValue) = #{}
-  map at: "uri" put: (JString value: ("file://" + token file path))
+  map at: "uri" put: (JString value: ((token file path) lspPathToUri))
   map at: "range" put: (JObject map: range)
   ^ JObject map: map
 ]
@@ -347,6 +358,13 @@ static LspNavigation definitionResult(path): String line: Int character: Int
       targetMaybe = LspNavigation definitionTokenFor: (ctx resolver) token: (ctx token) nodes: nodes
       | targetMaybe
         | null => JNull new
-        |=> LspNavigation location: targetMaybe
+        |=> [
+          target = targetMaybe
+          contentMaybe = workspace sourceFor: (target file path)
+          content = | contentMaybe
+            | null => TO DO: "definition target source must exist"
+            |=> contentMaybe
+          LspNavigation location: target :content
+        ]
     ]
 ]

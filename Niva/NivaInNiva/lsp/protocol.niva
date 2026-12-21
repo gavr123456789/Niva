@@ -167,13 +167,16 @@ type LspDiagnosticItem
   line: Int
   start: Int end: Int
   message: String
+  content: String
 
 LspDiagnosticItem toValue -> JsonValue = this toJson
 
 LspDiagnosticItem toJson -> JObject = [
   range::mut Map(String, JsonValue) = #{}
-  range at: "start" put: (LspJson position: line character: start)
-  range at: "end" put: (LspJson position: line character: end)
+  startUtf16 = LspNavigation codePointToUtf16: content :line character: start
+  endUtf16 = LspNavigation codePointToUtf16: content :line character: end
+  range at: "start" put: (LspJson position: line character: startUtf16)
+  range at: "end" put: (LspJson position: line character: endUtf16)
 
   item::mut Map(String, JsonValue) = #{}
   item at: "range" put: (JObject map: range)

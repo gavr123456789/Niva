@@ -41,6 +41,38 @@ Bind package: "java.lang" content: [
 
   @emit: "$0.length"
   String lspUtf16Length -> Int
+  @emit: """run {
+    val s = $0
+    val limit = $1
+    var utf16 = 0
+    var seen = 0
+    val points = s.codePoints().iterator()
+    while (seen < limit && points.hasNext()) {
+      utf16 += Character.charCount(points.nextInt())
+      seen++
+    }
+    if (limit > seen) utf16 += limit - seen
+    utf16
+  }"""
+  String lspUtf16LengthBeforeCodePoint(index): Int -> Int
+
+  @emit: """run {
+    val s = $0
+    val limit = $1
+    var utf16 = 0
+    var codePoints = 0
+    val points = s.codePoints().iterator()
+    while (points.hasNext()) {
+      val next = utf16 + Character.charCount(points.nextInt())
+      if (next > limit) break
+      utf16 = next
+      codePoints++
+    }
+    if (limit > utf16) codePoints += limit - utf16
+    codePoints
+  }"""
+  String lspCodePointBeforeUtf16(index): Int -> Int
+
 
   @emit: """run { val text = $0.trim(); text.startsWith("{") && text.endsWith("}") }"""
   String lspValidJson -> Bool
@@ -50,25 +82,15 @@ Bind package: "java.lang" content: [
 
   @emit: "java.io.File($0).canonicalPath"
   String lspRealPath -> String
+  @emit: """run { java.net.URI("file", "", $0, null).toString() }"""
+  String lspPathToUri -> String
 
   @emit: """run {
-    val s = $0
-    val out = StringBuilder()
-    var i = 0
-    while (i < s.length) {
-      if (s[i].code == 27 && i + 1 < s.length && s[i + 1] == '[') {
-        var j = i + 2
-        while (j < s.length && !s[j].isLetter()) { j++ }
-        if (j < s.length) { j++ }
-        i = j
-        continue
-      }
-      out.append(s[i])
-      i++
-    }
-    out.toString()
+    val uri = java.net.URI.create($0)
+    if (uri.scheme != "file" || uri.path == null) "" else uri.path
   }"""
-  String lspStripAnsi -> String
+  String lspUriToPath -> String
+
 
   @emit: """run {
     val s = $0

@@ -2,42 +2,7 @@
 // the lsp server runs only on the go backend
 
 constructor LspStdio readFrame -> String =
-  Bind imports: #("os" "strings" "strconv") emit: """(func() string {
-  readByte := func() (byte, bool) {
-    buffer := make([]byte, 1)
-    read, err := os.Stdin.Read(buffer)
-    if err != nil || read == 0 { return 0, false }
-    return buffer[0], true
-  }
-  header := make([]byte, 0, 64)
-  for {
-    b, ok := readByte()
-    if !ok { return "" }
-    header = append(header, b)
-    size := len(header)
-    if size >= 4 && header[size-4] == 13 && header[size-3] == 10 && header[size-2] == 13 && header[size-1] == 10 { break }
-    if size > 8192 { return "" }
-  }
-  contentLength := -1
-  for _, line := range strings.Split(string(header), string([]byte{10})) {
-    line = strings.TrimSpace(line)
-    if strings.HasPrefix(line, "Content-Length:") {
-      value := strings.TrimSpace(strings.TrimPrefix(line, "Content-Length:"))
-      parsed, err := strconv.Atoi(value)
-      if err == nil { contentLength = parsed }
-    }
-  }
-  if contentLength < 0 { return "" }
-  if contentLength > 8388608 { return "" }
-  payload := make([]byte, contentLength)
-  offset := 0
-  for offset < contentLength {
-    read, err := os.Stdin.Read(payload[offset:])
-    if err != nil || read == 0 { return "" }
-    offset += read
-  }
-  return string(payload)
-})()"""
+  Bind imports: #("niva_go/core") emit: "core.LspReadFrame()"
 
 constructor LspStdio writeFrame::String -> Unit =
   Bind imports: #("os") emit: "(func() core.Unit { if _, err := os.Stdout.Write([]byte($0)); err != nil { panic(err) }; return core.UnitInstance })()"
@@ -51,6 +16,37 @@ extend String [
 
   on lspUtf16Length -> Int =
     Bind imports: #("unicode/utf16") emit: "len(utf16.Encode([]rune($0)))"
+  on lspUtf16LengthBeforeCodePoint(index): Int -> Int =
+    Bind imports: #() emit: """(func() int {
+      runes := []rune($0)
+      limit := $1
+      out := 0
+      seen := 0
+      for seen < limit && seen < len(runes) {
+        if runes[seen] > 0xFFFF { out += 2 } else { out++ }
+        seen++
+      }
+      if limit > seen { out += limit - seen }
+      return out
+    })()"""
+
+  on lspCodePointBeforeUtf16(index): Int -> Int =
+    Bind imports: #() emit: """(func() int {
+      runes := []rune($0)
+      limit := $1
+      utf16 := 0
+      codePoints := 0
+      for _, r := range runes {
+        width := 1
+        if r > 0xFFFF { width = 2 }
+        next := utf16 + width
+        if next > limit { break }
+        utf16 = next
+        codePoints++
+      }
+      if limit > utf16 { codePoints += limit - utf16 }
+      return codePoints
+    })()"""
 
   on lspValidJson -> Bool =
     Bind imports: #("encoding/json") emit: "json.Valid([]byte($0))"
@@ -63,6 +59,18 @@ extend String [
   on lspRealPath -> String =
     Bind imports: #("path/filepath") emit: """(func() string { real, err := filepath.EvalSymlinks($0); if err != nil { return filepath.Clean($0) }; return real })()"""
 ]
+extend String [
+  on lspPathToUri -> String =
+    Bind imports: #("net/url") emit: """(func() string { return (&url.URL{Scheme: "file", Path: $0}).String() })()"""
+
+  on lspUriToPath -> String =
+    Bind imports: #("net/url") emit: """(func() string {
+      parsed, err := url.Parse($0)
+      if err != nil || parsed.Scheme != "file" { return "" }
+      return parsed.Path
+    })()"""
+]
+
 
 extend String [
   on lspStripAnsi -> String =

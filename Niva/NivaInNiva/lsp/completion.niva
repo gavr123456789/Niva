@@ -234,18 +234,12 @@ static LspCompletion addKeyword(method): NivaMethod receiver: NivaType rank: Str
         snippetParts add: (part + ": " + dollar + "{" + (n toString) + ":" + (argType nameForInfo) + "}")
       ]
       snippet = snippetParts joinWith: " " transform: [it]
-      LspCompletion addKeywordCandidate: selector :snippet kind: 2
-        detail: ((receiver nameForInfo) + " " + (method infoSignature))
-        rank: rank
+      LspCompletion addCandidate: selector kind: 2
+        detail: ((receiver nameForInfo) + " " + (method infoSignature)) :snippet :rank
         into: items seen: seen :prefix
       ()
     ]
 ]
-
-static LspCompletion addKeywordCandidate(selector): String snippet: String kind: Int detail: String rank: String
-    into(items): mut List(LspCompletionItem) seen: mut Set(String) prefix: String -> Unit =
-  LspCompletion addCandidate: selector :kind :detail :snippet :rank
-    into: items seen: seen :prefix
 
 // a type token may have no typed node while the user is still writing a call
 static LspCompletion itemsForTypeName(tok): Token resolver: ResolverHelper prefix: String
@@ -302,17 +296,9 @@ static LspCompletion memberItems(resolver): ResolverHelper receiverType: NivaTyp
   | null => []
   |=> [
       buckets = bucketsMaybe
-      withoutGetters = buckets allMethods filter: [it kind != MessageSendKind.Getter]
-      methods = (withoutGetters sortedBy: [it name])
-      unary::mut List(NivaMethod) = {}!
-      keyword::mut List(NivaMethod) = {}!
-      binary::mut List(NivaMethod) = {}!
-      methods forEach: [method ->
-        | method methodBucketKind
-        | MethodBucketKind.Unary => unary add: method
-        | MethodBucketKind.Binary => binary add: method
-        |=> keyword add: method
-      ]
+      unary = (buckets unary values toList filter: [it kind != MessageSendKind.Getter]) sortedBy: [it name]
+      keyword = (buckets keyword values toList filter: [it kind != MessageSendKind.Getter]) sortedBy: [it name]
+      binary = (buckets binary values toList filter: [it kind != MessageSendKind.Getter]) sortedBy: [it name]
       unary forEach: [method ->
         LspCompletion addCandidate: (method name) kind: 2
           detail: ((receiverType nameForInfo) + " " + (method infoSignature))
@@ -341,6 +327,154 @@ static LspCompletion memberItems(resolver): ResolverHelper receiverType: NivaTyp
     ()
   ]
   ^ items toList
+]
+static LspCompletion tokenIsBeforeCursor(token): Token line: Int character: Int -> Bool =
+  ((token line - 1) < line) ||
+    (((token line - 1) == line) && ((token start - 1) <= character))
+
+static LspCompletion closeIsAfterCursor(token): Token line: Int character: Int -> Bool =
+  ((token line - 1) > line) ||
+    ((((token line - 1) == line) && ((token end - 1) > character)))
+
+static LspCompletion statementNodes(statement): TypedStatement -> List(TypedExpr2) = [
+  nodes::mut List(TypedExpr2) = {}!
+  | statement
+  | MessageDeclT => statement body v forEach: [expr ->
+      LspNavigation collectNodesFrom: expr into: nodes
+      ()
+    ]
+  | ExtendDeclT => statement messages forEach: [message ->
+      message body v forEach: [expr ->
+        LspNavigation collectNodesFrom: expr into: nodes
+        ()
+      ]
+    ]
+  | TypedExpr2 => LspNavigation collectNodesFrom: statement into: nodes
+  |=> []
+  ^ nodes toList
+]
+
+static LspCompletion statementContainsCursor(statement): TypedStatement line: Int character: Int -> Bool = [
+  nodes = LspCompletion statementNodes: statement
+  mut latest = statement token
+  nodes forEach: [node ->
+    nodeToken = node token
+    laterLine = nodeToken line > latest line
+    laterOnLine = ((nodeToken line == latest line) && ((nodeToken end) > latest end))
+    (laterLine || laterOnLine) ifTrue: [latest <- nodeToken] ifFalse: []
+  ]
+  (LspCompletion tokenIsBeforeCursor: statement token :line :character) &&
+    (LspCompletion closeIsAfterCursor: latest :line :character)
+]
+
+static LspCompletion tokenIndex(tokens): List(Token) token: Token -> Int = [
+  mut found = 0 - 1
+  tokens forEachIndexed: [index, current ->
+    (found < 0) &&
+      ((current line == token line) &&
+        ((current start == token start) && ((current end == token end))))
+      ifTrue: [found <- index] ifFalse: []
+  ]
+  ^ found
+]
+
+static LspCompletion visibleInBrackets(tokens): List(Token) index: Int
+    closeForOpen: Map(Int, Int) enclosingOpen: Map(Int, Int)
+    line: Int character: Int -> Bool = [
+  openMaybe = enclosingOpen at: index
+  | openMaybe
+  | null => true
+  |=> [
+      open = openMaybe
+      closeMaybe = closeForOpen at: open
+      | closeMaybe
+      | null => true
+      |=> LspCompletion closeIsAfterCursor: (tokens at: closeMaybe) :line :character
+    ]
+]
+
+static LspCompletion collectScopedNames(nodes): List(TypedExpr2) path: String tokens: List(Token)
+    closeForOpen: Map(Int, Int) enclosingOpen: Map(Int, Int)
+    line: Int character: Int into(names): mut Set(String) -> Unit = [
+  nodes forEach: [node ->
+    nodeToken = node token
+    sameFile = ((nodeToken file path) lspRealPath) == (path lspRealPath)
+    index = LspCompletion tokenIndex: tokens token: nodeToken
+    before = sameFile && (index >= 0) &&
+      (LspCompletion tokenIsBeforeCursor: nodeToken :line :character)
+    visible = before && (LspCompletion visibleInBrackets: tokens :index
+      :closeForOpen :enclosingOpen :line :character)
+    | node
+    | VarDeclarationT => visible ifTrue: [names add: node name] ifFalse: []
+    | DestructingAssignT => visible ifTrue: [
+        node bindings forEach: [binding -> names add: binding localName]
+      ] ifFalse: []
+    | CodeBlockT => node typedArgs forEach: [arg ->
+        argToken = arg token
+        argIndex = LspCompletion tokenIndex: tokens token: argToken
+        argSameFile = ((argToken file path) lspRealPath) == (path lspRealPath)
+        argVisible = argSameFile && (argIndex >= 0) &&
+          (LspCompletion tokenIsBeforeCursor: argToken :line :character) &&
+          (LspCompletion visibleInBrackets: tokens index: argIndex
+            :closeForOpen :enclosingOpen :line :character)
+        argVisible ifTrue: [names add: arg name] ifFalse: []
+      ]
+    |=> []
+  ]
+]
+
+static LspCompletion visibleLocalNames(resolver): ResolverHelper path: String content: String
+    line: Int character: Int -> Set(String) = [
+  names::mut Set(String) = #()!
+  sourceFile = SourceFile :path
+  tokens = Lexer get-tokens: content file: sourceFile
+  mut openStack::mut List(Int) = {}!
+  closeForOpen::mut Map(Int, Int) = #{}!
+  enclosingOpen::mut Map(Int, Int) = #{}!
+  tokens forEachIndexed: [index, token ->
+    (openStack isNotEmpty) ifTrue: [enclosingOpen at: index put: openStack last] ifFalse: []
+    | token kind
+    | TokenType.OpenParen | TokenType.OpenBracket | TokenType.OpenBrace => [
+        openStack add: index
+        ()
+      ]
+    | TokenType.CloseParen | TokenType.CloseBracket | TokenType.CloseBrace => [
+        (openStack isNotEmpty) ifTrue: [
+          open = openStack last
+          closeForOpen at: open put: index
+          openStack <- ((openStack dropLast: 1) toMutableList)
+        ] ifFalse: []
+      ]
+    |=> []
+  ]
+
+  resolver fileToStatements forEach: [ignored, statements ->
+    statements forEach: [statement ->
+      statementToken = statement token
+      sameFile = ((statementToken file path) lspRealPath) == (path lspRealPath)
+      sameFile ifFalse: [] ifTrue: [
+        | statement
+        | VarDeclarationT => [
+            (LspCompletion tokenIsBeforeCursor: statementToken :line :character)
+              ifTrue: [names add: statement name] ifFalse: []
+          ]
+        | DestructingAssignT => [
+            (LspCompletion tokenIsBeforeCursor: statementToken :line :character)
+              ifTrue: [
+                statement bindings forEach: [binding -> names add: binding localName]
+              ] ifFalse: []
+          ]
+        |=> []
+        (LspCompletion statementContainsCursor: statement :line :character) ifTrue: [
+          nodes = LspCompletion statementNodes: statement
+          LspCompletion collectScopedNames: nodes :path :tokens
+            :closeForOpen :enclosingOpen
+            :line :character into: names
+        ] ifFalse: []
+      ]
+    ]
+  ]
+  ^ names
 ]
 
 // every var name declared in the file including method bodies and block args
@@ -434,42 +568,43 @@ static LspCompletion nodeItemsOrAll(node): TypedExpr2 resolver: ResolverHelper p
   |=> LspCompletion itemsForNode: node resolver: resolver prefix: ""
 ]
 
-static LspCompletion itemsFor(content): String line: Int character: Int
+static LspCompletion itemsFor(path): String content: String line: Int character: Int
     resolver: ResolverHelper -> List(LspCompletionItem) = [
-  sourceFile = SourceFile path: "completion.niva"
+  sourceFile = SourceFile :path
   tokens = Lexer get-tokens: content file: sourceFile
   codePoint = LspCompletion utf16ToCodePoint: content :line :character
   tokMaybe = LspCompletion tokenAtCursor: tokens :line character: codePoint
   nodes = LspNavigation typedNodes: resolver
   | tokMaybe
-  | null => LspCompletion itemsAfterGap: tokens :line :character nodes: nodes resolver: resolver
+  | null => LspCompletion itemsAfterGap: tokens :line character: codePoint :nodes :resolver
   |=> [
       tok = tokMaybe
       prefix = LspCompletion prefixFor: tok
-      | true
-      | tok lexeme == "." => LspCompletion memberItemsBefore: tokens tok: tok :prefix
-          nodes: nodes resolver: resolver
-      |=> [
-          nodeMaybe = LspNavigation typedNodeAt: nodes token: tok
-          | nodeMaybe
-            | null => [
-                kwMaybe = LspCompletion keywordNodeAt: nodes token: tok
-                | kwMaybe
-                  | null => LspCompletion itemsForChainedSelector: tokens tok: tok :prefix
-                    nodes: nodes resolver: resolver
-                  |=> LspCompletion memberItems: resolver
-                    receiverType: (LspCompletion receiverTypeOf: kwMaybe) :prefix
-              ]
+      result = | true
+        | tok lexeme == "." => LspCompletion memberItemsBefore: tokens :tok :prefix
+            :nodes :resolver
+        |=> [
+            nodeMaybe = LspNavigation typedNodeAt: nodes token: tok
+            | nodeMaybe
+            | null => LspCompletion itemsForChainedSelector: tokens :tok :prefix
+              :nodes :resolver
             |=> [
-              completionPrefix = | nodeMaybe
-                | IdentifierT => nodeMaybe isNameOfTheType
-                  ifTrue: [""]
-                  ifFalse: [prefix]
-                |=> prefix
-              LspCompletion nodeItemsOrAll: nodeMaybe resolver: resolver prefix: completionPrefix
-                atEnd: (codePoint == (tok end - 1))
-            ]
-        ]
+                completionPrefix = | nodeMaybe
+                  | IdentifierT => nodeMaybe isNameOfTheType
+                    ifTrue: [""]
+                    ifFalse: [prefix]
+                  |=> prefix
+                LspCompletion nodeItemsOrAll: nodeMaybe :resolver prefix: completionPrefix
+                  atEnd: (codePoint == (tok end - 1))
+              ]
+          ]
+      visibleLocals = LspCompletion visibleLocalNames: resolver :path :content
+        :line character: codePoint
+      result filter: [item ->
+        | item kind
+        | 6 => visibleLocals contains: item label
+        |=> true
+      ]
     ]
 ]
 
@@ -489,7 +624,7 @@ static LspCompletion completionResult(path): String line: Int character: Int
           JNull new
         ]
       |=> [
-          items = LspCompletion itemsFor: contentMaybe :line :character resolver: resolverMaybe
+          items = LspCompletion itemsFor: path content: contentMaybe :line :character resolver: resolverMaybe
           list::mut Map(String, JsonValue) = #{}
           list at: "isIncomplete" put: (JBool value: false)
           list at: "items" put: (JArray list: (items map: [it toValue]))
