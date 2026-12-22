@@ -885,7 +885,7 @@ Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: N
               keyTypes isEmpty ifTrue: [
                 expectedMapMaybe = expectedMap
                 | expectedMapMaybe
-                | null => keyTypes first
+                | null => db dtc nothing
                 |=> expectedMapMaybe k
               ] ifFalse: [keyTypes first]
             ]
@@ -895,7 +895,7 @@ Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: N
                valueTypes isEmpty ifTrue: [
                  expectedMapMaybe = expectedMap
                  | expectedMapMaybe
-                 | null => valueTypes first
+                 | null => db dtc nothing
                  |=> expectedMapMaybe v
                ] ifFalse: [valueTypes first]
              ]
@@ -927,7 +927,7 @@ Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: N
     MapLiteralT
       :token
       elements: typedBody
-      typeInfo: (TypeInfo t: mapType isMut: isMutable listOfErrors: {})
+      typeInfo: (TypeInfo t: mapType isMut: isMutable listOfErrors: typedBody listOfErrors)
   ]
   | CollectionLiteral => [
     this elements unTypedBody isEmpty ifTrue: [
@@ -1002,7 +1002,7 @@ Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: N
           typesOfElems isEmpty ifTrue: [
             expectedElemMaybe = expectedElem
             | expectedElemMaybe
-            | null => typesOfElems first
+            | null => db dtc nothing
             |=> expectedElemMaybe
           ] ifFalse: [typesOfElems first]
         ]
@@ -1020,11 +1020,11 @@ Expr toTypedExprFromDb2Full(db): TyperDB withContext(c): Context expectedType: N
     astType = token kind == TokenType.OpenParenHash
       ifTrue: [
         newType = db addCollectionInstantiationIfAbsent: (SetT t: itemType)
-        SetLiteralT :token elements: typedBody typeInfo: (TypeInfo t: newType isMut: isMutable listOfErrors: {})
+        SetLiteralT :token elements: typedBody typeInfo: (TypeInfo t: newType isMut: isMutable listOfErrors: typedBody listOfErrors)
       ]
       ifFalse: [
         newType = db addCollectionInstantiationIfAbsent: (ListT t: itemType)
-        ListLiteralT :token elements: typedBody typeInfo: (TypeInfo t: newType isMut: isMutable listOfErrors: {})
+        ListLiteralT :token elements: typedBody typeInfo: (TypeInfo t: newType isMut: isMutable listOfErrors: typedBody listOfErrors)
       ]
 
     astType

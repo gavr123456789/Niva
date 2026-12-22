@@ -142,7 +142,9 @@ Test errorEffectsDeclared = [
   Assert that: db listOfErrors count equals: 0
 
   statementsMaybe = result fileToStatements at: "main"
-  statements = statementsMaybe expect: "Missing main statements"
+  statements = | statementsMaybe
+    | null => TO DO: "Missing main statements"
+    |=> statementsMaybe
   msgDecl = statements at: 0, asMessageDeclT
   Assert that: msgDecl returnType listOfErrors count equals: 1
   Assert that: msgDecl body listOfErrors count equals: 1
@@ -163,7 +165,9 @@ Test errorEffectsInferFromBang = [
   Assert that: db listOfErrors count equals: 0
 
   statementsMaybe = result fileToStatements at: "main"
-  statements = statementsMaybe expect: "Missing main statements"
+  statements = | statementsMaybe
+    | null => TO DO: "Missing main statements"
+    |=> statementsMaybe
   msgDecl = statements at: 0, asMessageDeclT
   Assert that: msgDecl returnType listOfErrors count equals: 1
   Assert that: msgDecl returnType listOfErrors first name equals: "Error"
@@ -190,7 +194,7 @@ Test inlineBindDeclarationAllowsDeclaredErrorEffect = [
     String readFile -> String!Error =
       Bind imports: #() emit: "(slurp $0)"
   """
-  fileMain = "x = \"hi\" readFile"
+  fileMain = "x = (\"hi\" readFile) orPANIC"
 
   result = ResolverHelper resolve: #{"main" fileMain "main.bind" bindFile} entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
@@ -234,7 +238,9 @@ Test tryRethrowsIntoEnclosingFunctionAndUnwrapsVariable = [
   Assert that: result db listOfErrors count equals: 0
 
   statementsMaybe = result fileToStatements at: "main"
-  statements = statementsMaybe expect: "Missing main statements"
+  statements = | statementsMaybe
+    | null => TO DO: "Missing main statements"
+    |=> statementsMaybe
   sus = statements at: 1, asMessageDeclT
   Assert that: sus body listOfErrors count equals: 1
   Assert that: sus body listOfErrors first name equals: "Error"
@@ -286,9 +292,11 @@ Test errorableReceiverOnlyAllowsAnyMethods = [
       ^ "text"
     ]
 
-    text = () readFile
-    text echo
-    text + " new text!"
+    Unit check -> Unit!Error = [
+      text = () readFile
+      text echo
+      text + " new text!"
+    ]
   """
 
   result = fileMain testResolveMain
@@ -307,114 +315,139 @@ Test tryRequiresErrorableOrNullableReceiver = [
   Assert that: (err msg contains: "try can only be used on errorable or nullable values") equals: true
 ]
 
-Test errorDomainDeclaredErrors = [
+Test collectionLiteralPropagatesElementErrors = [
   fileMain = """
+    errordomain Bad =
+    | BadValue message: String
+
+    Unit make -> Int!{BadValue} = [
+      (BadValue message: "bad") throw
+      ^ 1
+    ]
+
+    Unit keep -> List(Int)!{BadValue} = [
+      values = {(() make) 1}
+      ^ values
+    ]
+  """
+
+  result = fileMain testResolveMain
+  Assert that: result db listOfErrors count equals: 0
+  statementsMaybe = result fileToStatements at: "main"
+  statements = | statementsMaybe
+    | null => TO DO: "Missing main statements"
+    |=> statementsMaybe
+  keepStatements = statements filter: [stmt ->
+    | stmt
+    | MessageDeclT => (stmt asMessageDeclT name) == "keep"
+    |=> false
+  ]
+  keep = keepStatements first asMessageDeclT
+  valuesDecl = keep body v first asVarDeclarationT
+  collection = valuesDecl value
+  collectionErrors = collection typeInfo listOfErrors
+  Assert that: collectionErrors count equals: 1
+  Assert that: collectionErrors first name equals: "BadValue"
+]
+
+Test collectionElementErrorsRejectPureFunction = [
+  fileMain = """
+    errordomain Bad =
+    | BadValue message: String
+
+    Unit make -> Int!{BadValue} = [
+      (BadValue message: "bad") throw
+      ^ 1
+    ]
+
+    Unit pure -> List(Int) = [
+      values = {(() make) 1}
+      ^ values
+    ]
+  """
+
+  result = fileMain testResolveMain
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "error effects mismatch", assertTrue
+]
+
+Test topLevelErrorRequiresHandling = [
+  fileMain = """
+    errordomain Bad =
+    | BadValue message: String
+
+    Unit make -> Int!{BadValue} = [
+      (BadValue message: "bad") throw
+      ^ 1
+    ]
+
+    x = () make
+  """
+
+  result = fileMain testResolveMain
+  errors = result db listOfErrors
+  Assert that: errors count equals: 1
+  errors first msg contains: "top level expression can produce an error", assertTrue
+]
+
+Test topLevelHandledErrorIsAllowed = [
+  fileMain = """
+    errordomain Bad =
+    | BadValue message: String
+
+    Unit make -> Int!{BadValue} = [
+      (BadValue message: "bad") throw
+      ^ 1
+    ]
+
+    x = (() make) orPANIC
+  """
+
+  result = fileMain testResolveMain
+  Assert that: result db listOfErrors count equals: 0
+]
+
+String errorDomainProgram(effect): String -> String = [
+  ^ """
     errordomain MyError =
     | Error1 text: String
     | Error2 code: Int
 
-    Unit foo -> Int!{Error1 Error2} = [
+    Unit foo -> Int!$effect = [
       (Error2 code: 404) throw
       (Error1 text: "something went wrong") throw
       ^ 42
     ]
   """
-
-  result = fileMain testResolveMain
-  db = result db
-
-  Assert that: db listOfErrors count equals: 0
 ]
 
-Test errorDomainDeclaredRoot = [
-  fileMain = """
-    errordomain MyError =
-    | Error1 text: String
-    | Error2 code: Int
-
-    Unit foo -> Int!MyError = [
-      (Error2 code: 404) throw
-      (Error1 text: "something went wrong") throw
-      ^ 42
-    ]
-  """
-
-  result = fileMain testResolveMain
-  db = result db
-
-  Assert that: db listOfErrors count equals: 0
-]
-
-Test errorDomainDeclaredCoreError = [
-  fileMain = """
-    errordomain MyError =
-    | Error1 text: String
-    | Error2 code: Int
-
-    Unit foo -> Int!Error = [
-      (Error2 code: 404) throw
-      (Error1 text: "something went wrong") throw
-      ^ 42
-    ]
-  """
-
-  result = fileMain testResolveMain
-  db = result db
-
-  Assert that: db listOfErrors count equals: 0
-]
-
-Test errorDomainMatch = [
-  fileMain = """
-    errordomain MyError =
-    | Error1 text: String
-    | Error2 code: Int
-
-    Unit foo -> Int!{Error1 Error2} = [
-      (Error2 code: 404) throw
-      (Error1 text: "something went wrong") throw
-      ^ 42
-    ]
-
+String errorDomainMatchProgram(branches): String -> String = [
+  ^ ("" errorDomainProgram: "{Error1 Error2}") + """
     Unit bar -> Int = [
       default = | () foo
-                | Error1 => [0]
-                | Error2 => [1]
+                $branches
                 |=> [it]
       ^ default
     ]
   """
-
-  result = fileMain testResolveMain
-  db = result db
-
-  Assert that: db listOfErrors count equals: 0
 ]
 
-Test errorDomainMatchByCoreError = [
-  fileMain = """
-    errordomain MyError =
-    | Error1 text: String
-    | Error2 code: Int
+Test errorDomainSignaturesResolve = [
+  {"{Error1 Error2}" "MyError" "Error"} forEach: [effect ->
+    result = ("" errorDomainProgram: effect) testResolveMain
+    Assert that: result db listOfErrors count equals: 0 andSay: effect
+  ]
+]
 
-    Unit foo -> Int!{Error1 Error2} = [
-      (Error2 code: 404) throw
-      (Error1 text: "something went wrong") throw
-      ^ 42
-    ]
-
-    Unit bar -> Int = [
-      default = | () foo
-                | Error => [0]
-                |=> [it]
-      ^ default
-    ]
-  """
-
-  result = fileMain testResolveMain
-  db = result db
-
-  Assert that: db listOfErrors count equals: 0
+Test errorDomainMatchesResolve = [
+  {
+    "| Error1 => [0]\n                | Error2 => [1]"
+    "| Error => [0]"
+  } forEach: [branches ->
+    result = ("" errorDomainMatchProgram: branches) testResolveMain
+    Assert that: result db listOfErrors count equals: 0 andSay: branches
+  ]
 ]
 
 Test findingGenericRoot = [
@@ -446,7 +479,9 @@ Test ifTrueIfFalseEmptyListInfer = [
   Assert that: db listOfErrors count equals: 0
 
   typedStmtsMaybe = result fileToStatements at: "main"
-  typedStmts = typedStmtsMaybe expect: "Missing main statements"
+  typedStmts = | typedStmtsMaybe
+    | null => TO DO: "Missing main statements"
+    |=> typedStmtsMaybe
   msgDecl = typedStmts at: 0, asMessageDeclT
   rt = msgDecl returnType t asListT
   Assert that: rt t name equals: "Int"
@@ -1029,6 +1064,11 @@ Test returnWithExprInBracketsKeepsDeclaredReturnType = [
 Test codeblockReturnType = [
   fileMain = """
     [
+      a = 0
+      [
+        b = 1
+        a inc
+      ]
       "sas"
       1 inc
     ]
@@ -1085,29 +1125,11 @@ Test wrongArgTypeError = [
   result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
-  typedAst = typedAstMaybe expect: "Missing main statements"
+  typedAst = | typedAstMaybe
+    | null => TO DO: "Missing main statements"
+    |=> typedAstMaybe
 
   Assert that: db listOfErrors count equals: 3
-]
-
-Test scopeVariables = [
-  fileMain = """
-    a = 0
-    block = [
-      b = 1
-      b inc
-      block2 = [
-        c = 2
-        a inc
-      ]
-    ]
-  """
-
-
-  result = fileMain testResolveMain
-  db = result db
-  typedAstMaybe = result fileToStatements at: "main"
-  typedAst = typedAstMaybe expect: "Missing main statements"
 ]
 
 Test destructAssignDefinesVars = [
@@ -1162,7 +1184,9 @@ Test constructorCall = [
   result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
-  typedAst = typedAstMaybe expect: "Missing main statements"
+  typedAst = | typedAstMaybe
+    | null => TO DO: "Missing main statements"
+    |=> typedAstMaybe
   msgDecl = typedAst at: 1, asMessageDeclT
   varDecl = msgDecl body v at: 0, asVarDeclarationT
   kwMsg = varDecl value asKeywordMsgT
@@ -1180,7 +1204,9 @@ Test constructorOnCoreType = [
 
   result = fileMain testResolveMain
   typedAstMaybe = result fileToStatements at: "main"
-  typedAst = typedAstMaybe expect: "Missing main statements"
+  typedAst = | typedAstMaybe
+    | null => TO DO: "Missing main statements"
+    |=> typedAstMaybe
   msgDecl = typedAst at: 1, asMessageDeclT
   varDecl = msgDecl body v at: 0, asVarDeclarationT
   msg = varDecl value asUnaryMsgT
@@ -1203,7 +1229,9 @@ Test getter = [
   result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
-  typedAst = typedAstMaybe expect: "Missing main statements"
+  typedAst = | typedAstMaybe
+    | null => TO DO: "Missing main statements"
+    |=> typedAstMaybe
   msgDecl = typedAst at: 1, asMessageDeclT
   ast = msgDecl body v at: 0, asUnaryMsgT
   Assert that: ast kind equals: MessageSendKind.Getter
@@ -1236,18 +1264,28 @@ Test resolveAFewDeclarations = [
 
   typesWereRegistered = [
     mainPkgMaybe = db packages at: "main"
-    mainPkg = mainPkgMaybe expect: "Missing main package"
+    mainPkg = | mainPkgMaybe
+      | null => TO DO: "Missing main package"
+      |=> mainPkgMaybe
     personTypeMaybe = mainPkg types at: "Person"
-    personType = personTypeMaybe expect: "Missing Person type"
+    personType = | personTypeMaybe
+      | null => TO DO: "Missing Person type"
+      |=> personTypeMaybe
     walletTypeMaybe = mainPkg types at: "Wallet"
-    walletType = walletTypeMaybe expect: "Missing Wallet type"
+    walletType = | walletTypeMaybe
+      | null => TO DO: "Missing Wallet type"
+      |=> walletTypeMaybe
   ] do
 
   msgListMaybe = msgDecls at: "main"
-  msgList = msgListMaybe expect: "Missing main message list"
+  msgList = | msgListMaybe
+    | null => TO DO: "Missing main message list"
+    |=> msgListMaybe
   makeSas = msgList at: 0
   typedBodyMaybe = db typedBodiesCache at: (makeSas messageDeclKey)
-  typedBody = typedBodyMaybe expect: "Missing typed body"
+  typedBody = | typedBodyMaybe
+    | null => TO DO: "Missing typed body"
+    |=> typedBodyMaybe
   checkExpressionsTypes = [
     Assert
       that: typedBody v count
@@ -1459,7 +1497,9 @@ Test shadowCopyKind = [
   result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
-  typedAst = typedAstMaybe expect: "Missing main statements"
+  typedAst = | typedAstMaybe
+    | null => TO DO: "Missing main statements"
+    |=> typedAstMaybe
 
   Assert that: db listOfErrors count equals: 0
 
@@ -1498,7 +1538,9 @@ Test immutableNestedCopyUpdateLowersToShadowCopies = [
   result = fileMain testResolveMain
   db = result db
   typedAstMaybe = result fileToStatements at: "main"
-  typedAst = typedAstMaybe expect: "Missing main statements"
+  typedAst = | typedAstMaybe
+    | null => TO DO: "Missing main statements"
+    |=> typedAstMaybe
 
   Assert that: db listOfErrors count equals: 0
   updatedDecl = typedAst last asVarDeclarationT
@@ -1775,6 +1817,15 @@ Test unknownTypeSuggestsClosestName = [
   errors = result db listOfErrors
   Assert that: errors count equals: 1
   errors first msg contains: "did you mean Person", assertTrue
+]
+
+Test unknownConstructorReceiverIsRecorded = [
+  source = "constructor Nope make -> Nope = [ ^ Nope ]"
+
+  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
+  errors = result db listOfErrors
+  unknowns = errors filter: [it msg contains: "Unknown type"]
+  Assert that: (unknowns count > 0) equals: true
 ]
 
 Test unknownErrorDomainIsRecorded = [

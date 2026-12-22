@@ -31,6 +31,23 @@ constructor TestParse expression::String -> Expr = [
       |=> [TO DO: "It should be Expr, but it " + expr toString]
 ]
 
+constructor TestParse literalFrom(content): String -> Expr = [
+  tokens = Lexer get-tokens: content
+  statements::mut List::Statement = {}!
+  parser::mut Parser = Parser tokens: tokens current: 0 :statements
+  exprMaybe = parser literalExprFrom: tokens first
+  ^ | exprMaybe
+    | null => TO DO: "Missing literal expression"
+    |=> exprMaybe
+]
+
+constructor TestParse astTypeFrom(content): String -> AstType = [
+  tokens = Lexer get-tokens: content
+  statements::mut List::Statement = {}!
+  parser::mut Parser = Parser tokens: tokens current: 0 :statements
+  ^ (parser parseType) asAstType
+]
+
 Test parserPeekAtOutOfBoundsReturnsEof = [
   tokens = Lexer get-tokens: "1"
   parser::mut Parser = Parser :tokens current: 0 statements: {}!
@@ -47,7 +64,10 @@ Test varDeclarationWithAstType  = [
   """
   statements = TestParse withInput: input expectedCount: 1
   vardecl = statements at: 0, asVarDeclaration
-  astType = (vardecl astType) expect: "Missing variable type"
+  astTypeMaybe = vardecl astType
+  astType = | astTypeMaybe
+    | null => TO DO: "Missing variable type"
+    |=> astTypeMaybe
   Assert that: astType name equals: "Int"
   Assert that: vardecl name equals: "x"
 ]
@@ -77,94 +97,43 @@ Test comments = [
 
 
 Test parseNumber = [
-  input = """
-  123
-  """ trimIndent
-
-  tokens = Lexer get-tokens: input
-  statements::mut List::Statement = {}!
-  parser:: mut Parser = Parser :tokens current: 0 :statements
-  intExprMaybe = parser literalExprFrom: tokens first
-  intExpr = (intExprMaybe expect: "Missing integer expression") asIntExpr
+  intExpr = (TestParse literalFrom: "123") asIntExpr
   Assert that: intExpr num equals: 123
 ]
 
 Test parseNumberWithUnderscore = [
-  input = """
-  1_000_000
-  """ trimIndent
-
-  tokens = Lexer get-tokens: input
-  statements::mut List::Statement = {}!
-  parser:: mut Parser = Parser :tokens current: 0 :statements
-  intExprMaybe = parser literalExprFrom: tokens first
-  intExpr = (intExprMaybe expect: "Missing integer expression") asIntExpr
+  intExpr = (TestParse literalFrom: "1_000_000") asIntExpr
   Assert that: intExpr num equals: 1000000
 ]
 
 Test parseString = [
-  tokens = Lexer get-tokens: """ "sas" """
-  statements::mut List::Statement = {}!
-  parser:: mut Parser = Parser :tokens current: 0 :statements
-  stringExprMaybe = parser literalExprFrom: tokens first
-  stringExpr = (stringExprMaybe expect: "Missing string expression") asStringExpr
+  stringExpr = (TestParse literalFrom: """ "sas" """) asStringExpr
   Assert that: stringExpr token lexeme equals: "\"sas\""
 ]
 
-
-
-
 Test parseAstTypeList = [
-  input = """
-    List(List(Int))
-  """ trimIndent
-
-  tokens = Lexer get-tokens: input
-  statements::mut List::Statement = {}!
-  parser:: mut Parser = Parser :tokens current: 0 :statements
-  astType = (parser parseType) asAstType
+  astType = TestParse astTypeFrom: "List(List(Int))"
   Assert that: astType genericParams count equals: 1
   list = (astType genericParams at: 0) asAstType
   Assert that: list name equals: "List"
 ]
 
 Test parseAstTypeMap = [
-  input = """
-    Map(Int, String)
-  """ trimIndent
-
-  tokens = Lexer get-tokens: input
-  statements::mut List::Statement = {}!
-  parser:: mut Parser = Parser :tokens current: 0 :statements
-  astType = (parser parseType) asAstType
+  astType = TestParse astTypeFrom: "Map(Int, String)"
   Assert that: astType genericParams count equals: 2
   Assert that: ((astType genericParams at: 0) asAstType) name equals: "Int"
   Assert that: ((astType genericParams at: 1) asAstType) name equals: "String"
 ]
 
 Test parseAstTypeErrorAny = [
-  input = """
-    Int!
-  """ trimIndent
-
-  tokens = Lexer get-tokens: input
-  statements::mut List::Statement = {}!
-  parser:: mut Parser = Parser :tokens current: 0 :statements
-  astType = (parser parseType) asAstType
+  astType = TestParse astTypeFrom: "Int!"
   errors = (astType errors) expect: "Missing type errors"
   Assert that: errors kind equals: AstTypeErrorsKind.Any
   Assert that: errors names count equals: 0
 ]
 
 Test parseAstTypeErrorSingle = [
-  input = """
-    Int!OutOfMemory
-  """ trimIndent
-
-  tokens = Lexer get-tokens: input
-  statements::mut List::Statement = {}!
-  parser:: mut Parser = Parser :tokens current: 0 :statements
-  astType = (parser parseType) asAstType
+  astType = TestParse astTypeFrom: "Int!OutOfMemory"
   errors = (astType errors) expect: "Missing type errors"
   Assert that: errors kind equals: AstTypeErrorsKind.Single
   Assert that: errors names count equals: 1
@@ -172,14 +141,7 @@ Test parseAstTypeErrorSingle = [
 ]
 
 Test parseAstTypeErrorList = [
-  input = """
-    Int!{Error1 Error2 Error3}
-  """ trimIndent
-
-  tokens = Lexer get-tokens: input
-  statements::mut List::Statement = {}!
-  parser:: mut Parser = Parser :tokens current: 0 :statements
-  astType = (parser parseType) asAstType
+  astType = TestParse astTypeFrom: "Int!{Error1 Error2 Error3}"
   errors = (astType errors) expect: "Missing type errors"
   Assert that: errors kind equals: AstTypeErrorsKind.List
   Assert that: errors names count equals: 3

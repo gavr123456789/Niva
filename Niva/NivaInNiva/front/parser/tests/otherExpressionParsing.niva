@@ -4,7 +4,10 @@ Test expressionWithDots -> Unit = [
   """ trimIndent
   statements = TestParse withInput: input expectedCount: 1
   ident = statements at: 0, asIdentifier
-  path = (ident path) expect: "Missing identifier path"
+  pathMaybe = ident path
+  path = | pathMaybe
+    | null => TO DO: "Missing identifier path"
+    |=> pathMaybe
   Assert that: path count equals: 3
 ]
 
@@ -16,21 +19,6 @@ Test varDeclarationExpr -> Unit = [
     ]
   """ trimIndent
   statements = TestParse withInput: input expectedCount: 2
-]
-
-Test destructuringAssignAliases -> Unit = [
-  input = """
-    {n = name a = age} = p
-  """ trimIndent
-  statements = TestParse withInput: input expectedCount: 1
-  expr = statements first asDestructingAssign
-  Assert that: expr bindings count equals: 2
-  first = expr bindings at: 0
-  second = expr bindings at: 1
-  Assert that: first localName equals: "n"
-  Assert that: first fieldName equals: "name"
-  Assert that: second localName equals: "a"
-  Assert that: second fieldName equals: "age"
 ]
 
 Test destructuringAssignAliasesInProgram -> Unit = [
@@ -167,7 +155,10 @@ Test returnStatementWithExprInBrackets -> Unit = [
   Assert that: body count equals: 1
 
   ret = body last asReturnStatement
-  value = (ret value) expect: "return value is missing"
+  valueMaybe = ret value
+  value = | valueMaybe
+    | null => TO DO: "return value is missing"
+    |=> valueMaybe
   binary = value asBinaryMsg
   Assert that: binary args count equals: 1
   inner = (binary receiver asExprInBrackets) value asUnaryMsg
