@@ -187,6 +187,83 @@ Test buildLoaderUsesBindingManifest = [
   io deleteRecursively path: root
 ]
 
+Test buildLoaderUsesOneWalkAndOneManifestRead = [
+  base = IO_Container new
+  root = ".niva_go/binding-loader-io-tests"
+  base deleteRecursively path: root
+  base createDirectories path: root
+  base writeFile file: root + "/main.niva" content: "1 echo"
+  base writeFile file: root + "/shared.niva" content: "type Shared value: String"
+  base writeFile file: root + "/provider.go.bind.niva"
+    content: "String trimAll -> String = Bind imports: #(\"strings\") emit: \"strings.TrimSpace($0)\""
+  base writeFile file: root + "/provider.kotlin.bind.niva"
+    content: "String trimAll -> String = Bind imports: #() emit: \"$0.trim()\""
+  base writeFile file: root + "/niva.bindings"
+    content: "go|provider.bind|provider.go.bind.niva\nkotlin|provider.bind|provider.kotlin.bind.niva\n"
+
+  mut walkCount = 0
+  mut readCount = 0
+  mut manifestReadCount = 0
+  io = IO_Container
+    readFile: [path ->
+      readCount <- readCount inc
+      (path endsWith: "/niva.bindings") ifTrue: [
+        manifestReadCount <- manifestReadCount inc
+      ] ifFalse: []
+      base readFile :path
+    ]
+    writeFile: [path, content -> base writeFile file: path :content]
+    exists: [path -> base exists :path]
+    walkDir: [path ->
+      walkCount <- walkCount inc
+      base walkDir :path
+    ]
+    getParent: [path -> base getParent :path]
+    createDirectories: [path -> base createDirectories :path]
+    delete: [path -> base delete :path]
+    deleteRecursively: [path -> base deleteRecursively :path]
+    moveFrom: [from, to -> base moveFrom :from :to]
+    currentDir: (base currentDir)
+    runProgram: [args -> base runProgram :args]
+    runProgramFromPath: [path, args -> base runProgramFromPath :path :args]
+
+
+  sources = NivaBuildSystem collectFilesFrom: (root + "/main.niva")
+    withIO: io backend: "go" includeTests: false
+  Assert that: walkCount equals: 1
+  Assert that: manifestReadCount equals: 1
+  Assert that: readCount equals: 5
+  Assert that: (sources count) equals: 3
+  Assert that: (sources any: [it moduleId == "provider.bind"]) equals: true
+  base deleteRecursively path: root
+]
+
+Test buildLoaderDetectsBindingInterfaceMismatch = [
+  io = IO_Container new
+  root = ".niva_go/binding-mismatch-tests"
+  io deleteRecursively path: root
+  io createDirectories path: root
+  io writeFile file: root + "/main.niva" content: "1 echo"
+  io writeFile file: root + "/go.bind.niva"
+    content: "String trimAll -> String = Bind imports: #() emit: \"$0\""
+  io writeFile file: root + "/kotlin.bind.niva"
+    content: "Int trimAll -> Int = Bind imports: #() emit: \"$0\""
+  io writeFile file: root + "/niva.bindings"
+    content: "go|demo.bind|go.bind.niva\nkotlin|demo.bind|kotlin.bind.niva\n"
+  providers = (io readFile path: root + "/niva.bindings") parseNivaBindingManifest
+  allFiles = io walkDir path: root
+  files = (allFiles filter: [it -> (it relativePath) endsWith: ".niva"])
+    sortedBy: [it relativePath]
+  contents::mut Map(String, String) = #{}!
+  mismatch = NivaBuildSystem bindingInterfaceMismatch: providers :files
+    :contents withIO: io
+  Assert that: (mismatch != null) equals: true
+  mismatch ifNotNull: [value ->
+    Assert that: (value contains: "binding interface mismatch") equals: true
+  ]
+  io deleteRecursively path: root
+]
+
 Test ioMovesAndDeletesFiles = [
   io = IO_Container new
   root = ".niva_go/io-tests"
@@ -221,7 +298,7 @@ Test goRuntimeRepresentationIsStable = [
   source = GoRuntimeSources coreSource
 
   Assert that: (source contains: "type Unit struct{}") equals: true
-  Assert that: (source contains: "func NewNullable[T any](value T) *T") equals: true
+  Assert that: (source contains: "func NewNullable[T any](value T) *T") equals: false
   Assert that: (source contains: "type Option[T any] struct") equals: true
   Assert that: (source contains: "HasValue bool") equals: true
   Assert that: (source contains: "func List__toMutableList[T any](s []T) []T { return List__toList(s) }") equals: true
@@ -261,6 +338,54 @@ constructor CompilerConfigFingerprint incrementalTest -> CompilerConfigFingerpri
 Map(String, String) incrementalTestSnapshot(revision): Int -> WorkspaceSnapshot =
   WorkspaceSnapshot fromSources: (this toNivaSourceInputs) :revision
 
+String incrementalChainSources -> Map(String, String) = [
+  ^ #{
+    "model" this
+    "service" "type View person: Person"
+    "main" "type App view: View"
+  }
+]
+
+String incrementalPersonSources -> Map(String, String) = [
+  ^ #{
+    "person" this
+    "main" "alice = Person name: \"Ada\"\nalice greet"
+  }
+]
+
+Map(String, String) incrementalResolverSession -> CompilerSession = [
+  resolver = ResolverHelper resolve: this entryPoint: "main"
+  candidate = CompilerSession empty prepareCandidate: (this incrementalTestSnapshot: 1)
+    resolver: resolver config: CompilerConfigFingerprint incrementalTest
+  ^ CompilerSession empty commit: candidate
+]
+
+Map(String, String) incrementalInterfaceSession -> CompilerSession = [
+  interfaceSnapshot = ResolverInterfaceSnapshot
+    collectSources: this toNivaSourceInputs entryPoint: "main" backend: "clj"
+  candidate = CompilerSession empty prepareCandidate: (this incrementalTestSnapshot: 1)
+    interfaceSnapshot: interfaceSnapshot config: CompilerConfigFingerprint incrementalTest
+  ^ CompilerSession empty commit: candidate
+]
+
+CompilerSession incrementalResolverCandidate(sources): Map(String, String) revision: Int -> CompilerCandidate = [
+  resolver = ResolverHelper resolve: sources entryPoint: "main"
+  ^ this prepareCandidate: (sources incrementalTestSnapshot: revision)
+    resolver: resolver config: CompilerConfigFingerprint incrementalTest
+]
+
+CompilerSession incrementalInterfaceCandidate(sources): Map(String, String) revision: Int -> CompilerCandidate = [
+  interfaceSnapshot = ResolverInterfaceSnapshot
+    collectSources: sources toNivaSourceInputs entryPoint: "main" backend: "clj"
+  ^ this prepareCandidate: (sources incrementalTestSnapshot: revision)
+    interfaceSnapshot: interfaceSnapshot config: CompilerConfigFingerprint incrementalTest
+]
+
+Map(String, String) incrementalCleanClj -> String = [
+  resolver = ResolverHelper resolve: this entryPoint: "main" backend: "clj"
+  ^ CljBackend fullFromIrModule: resolver toIrModule
+]
+
 Test sha256BindingIsDeterministic = [
   Assert that: (Sha256 digest: "abc") equals:
     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -280,32 +405,12 @@ Test apiHashExcludesFunctionBodies = [
 ]
 
 Test incrementalBodyChangeDoesNotInvalidateDependants = [
-  initialSources = #{
-    "model" """
-      type Person name: String
-      Person label -> String = [^ name]
-    """
-    "service" "type View person: Person"
-    "main" "type App view: View"
-  }
-  changedSources = #{
-    "model" """
-      type Person name: String
-      Person label -> String = [^ name + name]
-    """
-    "service" "type View person: Person"
-    "main" "type App view: View"
-  }
-
-  initialResolver = ResolverHelper resolve: initialSources entryPoint: "main"
-  empty = CompilerSession empty
-  firstCandidate = empty prepareCandidate: (initialSources incrementalTestSnapshot: 1)
-    resolver: initialResolver config: CompilerConfigFingerprint incrementalTest
-  committed = empty commit: firstCandidate
-
-  changedResolver = ResolverHelper resolve: changedSources entryPoint: "main"
-  candidate = committed prepareCandidate: (changedSources incrementalTestSnapshot: 2)
-    resolver: changedResolver config: CompilerConfigFingerprint incrementalTest
+  initialModel = "type Person name: String\nPerson label -> String = [^ name]"
+  changedModel = "type Person name: String\nPerson label -> String = [^ name + name]"
+  initialSources = initialModel incrementalChainSources
+  changedSources = changedModel incrementalChainSources
+  committed = initialSources incrementalResolverSession
+  candidate = committed incrementalResolverCandidate: changedSources revision: 2
 
   Assert that: candidate sourceInvalidated equals: #( "model" )
   Assert that: candidate interfaceInvalidated count equals: 0
@@ -315,26 +420,12 @@ Test incrementalBodyChangeDoesNotInvalidateDependants = [
 ]
 
 Test incrementalApiChangeInvalidatesTransitiveDependants = [
-  initialSources = #{
-    "model" "type Person name: String"
-    "service" "type View person: Person"
-    "main" "type App view: View"
-  }
-  changedSources = #{
-    "model" "type Person name: String age: Int"
-    "service" "type View person: Person"
-    "main" "type App view: View"
-  }
-
-  empty = CompilerSession empty
-  firstResolver = ResolverHelper resolve: initialSources entryPoint: "main"
-  first = empty prepareCandidate: (initialSources incrementalTestSnapshot: 1)
-    resolver: firstResolver config: CompilerConfigFingerprint incrementalTest
-  committed = empty commit: first
-
-  changedResolver = ResolverHelper resolve: changedSources entryPoint: "main"
-  candidate = committed prepareCandidate: (changedSources incrementalTestSnapshot: 2)
-    resolver: changedResolver config: CompilerConfigFingerprint incrementalTest
+  initialModel = "type Person name: String\nPerson label -> String = [^ name]"
+  changedModel = "type Person name: String age: Int\nPerson label -> String = [^ name]"
+  initialSources = initialModel incrementalChainSources
+  changedSources = changedModel incrementalChainSources
+  committed = initialSources incrementalResolverSession
+  candidate = committed incrementalResolverCandidate: changedSources revision: 2
 
   Assert that: candidate interfaceInvalidated equals: #( "model" )
   Assert that: candidate bodyInvalidated equals: #( "main" "model" "service" )
@@ -362,12 +453,18 @@ Test staleIncrementalCandidateCannotCommit = [
   afterStaleCommit = newest commit: staleCandidate
   Assert that: afterStaleCommit revision equals: newest revision
   snapshotMaybe = afterStaleCommit committedSnapshot
-  finalSnapshot = snapshotMaybe expect: "Missing committed snapshot"
+  finalSnapshot = | snapshotMaybe
+    | null => TO DO: "Missing committed snapshot"
+    |=> snapshotMaybe
   Assert that: finalSnapshot revision equals: 2
   newestMainMaybe = newest modules at: "main"
-  newestMain = newestMainMaybe expect: "Missing newest main module"
+  newestMain = | newestMainMaybe
+    | null => TO DO: "Missing newest main module"
+    |=> newestMainMaybe
   finalMainMaybe = afterStaleCommit modules at: "main"
-  finalMain = finalMainMaybe expect: "Missing final main module"
+  finalMain = | finalMainMaybe
+    | null => TO DO: "Missing final main module"
+    |=> finalMainMaybe
   Assert that: finalMain sourceHash equals: newestMain sourceHash
 ]
 
@@ -395,30 +492,21 @@ Test specializationUseIndexTracksContributingModule = [
 ]
 
 Test incrementalRemovalUpdatesBothGraphDirections = [
-  initialSources = #{
-    "model" "type Person name: String"
-    "service" "type View person: Person"
-    "main" "type App view: View"
-  }
+  initialModel = "type Person name: String\nPerson label -> String = [^ name]"
+  initialSources = initialModel incrementalChainSources
   removedSources = #{
-    "model" "type Person name: String"
+    "model" initialModel
     "main" "type App name: String"
   }
-
-  empty = CompilerSession empty
-  initialResolver = ResolverHelper resolve: initialSources entryPoint: "main"
-  initial = empty prepareCandidate: (initialSources incrementalTestSnapshot: 1)
-    resolver: initialResolver config: CompilerConfigFingerprint incrementalTest
-  committed = empty commit: initial
-
-  removedResolver = ResolverHelper resolve: removedSources entryPoint: "main"
-  candidate = committed prepareCandidate: (removedSources incrementalTestSnapshot: 2)
-    resolver: removedResolver config: CompilerConfigFingerprint incrementalTest
+  committed = initialSources incrementalResolverSession
+  candidate = committed incrementalResolverCandidate: removedSources revision: 2
 
   Assert that: (candidate modules at: "service") equals: null
   Assert that: (candidate dependencies at: "service") equals: null
   modelDependantsMaybe = candidate reverseDependencies at: "model"
-  modelDependants = modelDependantsMaybe expect: "Missing model dependants"
+  modelDependants = | modelDependantsMaybe
+    | null => TO DO: "Missing model dependants"
+    |=> modelDependantsMaybe
   Assert that: modelDependants values count equals: 0
 ]
 
@@ -475,35 +563,16 @@ Test interfaceApiHashIsAvailableBeforeBodyResolution = [
 ]
 
 Test sessionResolvesOnlyInvalidatedBodyFrontier = [
-  initialSources = #{
-    "model" "type Person name: String\nPerson label -> String = [^ name]"
-    "service" "type View person: Person"
-    "main" "type App view: View"
-  }
-  changedSources = #{
-    "model" "type Person name: String\nPerson label -> String = [^ name + name]"
-    "service" "type View person: Person"
-    "main" "type App view: View"
-  }
-  config = CompilerConfigFingerprint incrementalTest
-
-  firstInterface = ResolverInterfaceSnapshot
-    collectSources: initialSources toNivaSourceInputs entryPoint: "main" backend: "clj"
-  empty = CompilerSession empty
-  initial = empty prepareCandidate: (initialSources incrementalTestSnapshot: 1)
-    interfaceSnapshot: firstInterface :config
-  committed = empty commit: initial
-
-  changedInterface = ResolverInterfaceSnapshot
-    collectSources: changedSources toNivaSourceInputs entryPoint: "main" backend: "clj"
-  candidate = committed prepareCandidate: (changedSources incrementalTestSnapshot: 2)
-    interfaceSnapshot: changedInterface :config
+  initialModel = "type Person name: String\nPerson label -> String = [^ name]"
+  changedModel = "type Person name: String\nPerson label -> String = [^ name + name]"
+  initialSources = initialModel incrementalChainSources
+  changedSources = changedModel incrementalChainSources
+  committed = initialSources incrementalInterfaceSession
+  candidate = committed incrementalInterfaceCandidate: changedSources revision: 2
 
   Assert that: candidate sourceInvalidated equals: #( "model" )
   Assert that: candidate interfaceInvalidated count equals: 0
   Assert that: candidate bodyInvalidated equals: #( "model" )
-  // The cached dependant is present, but it was not rebuilt by the selected
-  // body pass.
   Assert that: (candidate modules at: "service") != null equals: true
 ]
 
@@ -522,7 +591,9 @@ Test compilationResultVersionsDiagnosticsAndCancellation = [
   Assert that: good cancelled equals: false
   Assert that: good diagnostics count equals: 0
   candidateMaybe = good candidate
-  goodCandidate = candidateMaybe expect: "Missing good candidate"
+  goodCandidate = | candidateMaybe
+    | null => TO DO: "Missing good candidate"
+    |=> candidateMaybe
   committed = empty commit: goodCandidate
 
   failed = committed compileCandidate: (badSources incrementalTestSnapshot: 2)
@@ -565,8 +636,39 @@ Test incompatibleReloadShapeRequiresHardRestart = [
   Assert that: (diagnostic message contains: "hard restart required") equals: true
   Assert that: (diagnostic message contains: "automatic state migration is not supported") equals: true
   manifestMaybe = committed cljManifest
-  manifest = manifestMaybe expect: "Missing clojure manifest"
+  manifest = | manifestMaybe
+    | null => TO DO: "Missing clojure manifest"
+    |=> manifestMaybe
   Assert that: (manifest canonical contains: "main/main_Person") equals: true
+]
+
+Test editorAnalysisSkipsBackendArtifactAndReloadCheck = [
+  initialSources = #{"main" "type Person name: String"}
+  changedSources = #{"main" "type Person name: String age: Int"}
+  config = CompilerConfigFingerprint incrementalTest
+  initialSnapshot = WorkspaceSnapshot fromSources: (initialSources toNivaSourceInputs)
+    revision: 1 entryPoint: "main" documentVersions: #{}
+  changedSnapshot = WorkspaceSnapshot fromSources: (changedSources toNivaSourceInputs)
+    revision: 2 entryPoint: "main" documentVersions: #{}
+
+  session = CompilerSession empty
+  initial = session compileSnapshot: initialSnapshot :config
+    requestVersion: 1 cancelled: false incremental: true
+  committed = session commitResult: initial incremental: true
+  editor = committed compileSnapshot: changedSnapshot :config
+    requestVersion: 2 cancelled: false incremental: true diagnosticsOnly: true
+
+  Assert that: (editor diagnostics count) equals: 0
+  Assert that: (editor candidate != null) equals: true
+  Assert that: (editor backendArtifact == null) equals: true
+  editorSession = committed commitResult: editor incremental: true
+  Assert that: editorSession revision equals: 2
+
+  watch = committed compileSnapshot: changedSnapshot :config
+    requestVersion: 2 cancelled: false incremental: true diagnosticsOnly: false
+  Assert that: (watch candidate == null) equals: true
+  Assert that: (watch diagnostics count) equals: 1
+  Assert that: ((watch diagnostics first message) contains: "hard restart required") equals: true
 ]
 
 Test sessionCompileSnapshotIsEntryPointAwareAndTransactional = [
@@ -580,14 +682,18 @@ Test sessionCompileSnapshotIsEntryPointAwareAndTransactional = [
   Assert that: result requestVersion equals: 31
   Assert that: result diagnostics count equals: 0
   candidateMaybe = result candidate
-  candidate = candidateMaybe expect: "Missing compile candidate"
+  candidate = | candidateMaybe
+    | null => TO DO: "Missing compile candidate"
+    |=> candidateMaybe
   Assert that: candidate snapshot entryPoint equals: "app.main"
   Assert that: (candidate snapshot documentVersions at: "app.main") equals: 3
 
   committed = session commitResult: result
   Assert that: committed revision equals: 1
   committedSnapshotMaybe = committed committedSnapshot
-  committedSnapshot = committedSnapshotMaybe expect: "Missing committed snapshot"
+  committedSnapshot = | committedSnapshotMaybe
+    | null => TO DO: "Missing committed snapshot"
+    |=> committedSnapshotMaybe
   Assert that: committedSnapshot entryPoint equals: "app.main"
 
   cancelled = committed compileSnapshot: snapshot :config requestVersion: 32 cancelled: true
@@ -607,14 +713,10 @@ Test sessionCompileSnapshotIsEntryPointAwareAndTransactional = [
 ]
 
 Test compileSnapshotFlagSelectsPersistentOrCleanSession = [
-  initialSources = #{
-    "person" "type Person name: String\nPerson greet -> String = [^ name]"
-    "main" "alice = Person name: \"Ada\"\nalice greet"
-  }
-  changedSources = #{
-    "person" "type Person name: String\nPerson greet -> String = [^ name + name]"
-    "main" "alice = Person name: \"Ada\"\nalice greet"
-  }
+  initialPerson = "type Person name: String\nPerson greet -> String = [^ name]"
+  changedPerson = "type Person name: String\nPerson greet -> String = [^ name + name]"
+  initialSources = initialPerson incrementalPersonSources
+  changedSources = changedPerson incrementalPersonSources
   config = CompilerConfigFingerprint incrementalTest
   empty = CompilerSession empty
   initialSnapshot = WorkspaceSnapshot fromSources: (initialSources toNivaSourceInputs)
@@ -630,16 +732,24 @@ Test compileSnapshotFlagSelectsPersistentOrCleanSession = [
   clean = committed compileSnapshot: changedSnapshot :config
     requestVersion: 2 cancelled: false incremental: false
   incrementalCandidateMaybe = incremental candidate
-  incrementalCandidate = incrementalCandidateMaybe expect: "Missing incremental candidate"
+  incrementalCandidate = | incrementalCandidateMaybe
+    | null => TO DO: "Missing incremental candidate"
+    |=> incrementalCandidateMaybe
   cleanCandidateMaybe = clean candidate
-  cleanCandidate = cleanCandidateMaybe expect: "Missing clean candidate"
+  cleanCandidate = | cleanCandidateMaybe
+    | null => TO DO: "Missing clean candidate"
+    |=> cleanCandidateMaybe
 
   Assert that: incrementalCandidate bodyInvalidated equals: #( "person" )
   Assert that: cleanCandidate bodyInvalidated equals: #( "main" "person" )
   incrementalArtifactMaybe = incremental backendArtifact
-  incrementalArtifact = incrementalArtifactMaybe expect: "Missing incremental backend artifact"
+  incrementalArtifact = | incrementalArtifactMaybe
+    | null => TO DO: "Missing incremental backend artifact"
+    |=> incrementalArtifactMaybe
   cleanArtifactMaybe = clean backendArtifact
-  cleanArtifact = cleanArtifactMaybe expect: "Missing clean backend artifact"
+  cleanArtifact = | cleanArtifactMaybe
+    | null => TO DO: "Missing clean backend artifact"
+    |=> cleanArtifactMaybe
   Assert that: incrementalArtifact backend equals: cleanArtifact backend
   Assert that: incrementalArtifact target equals: cleanArtifact target
   Assert that: incrementalArtifact content equals: cleanArtifact content
@@ -669,57 +779,47 @@ Test incrementalReplEmitsOnlyNewExpressions = [
 ]
 
 Test incrementalBackendOutputMatchesCleanCompilation = [
-  initialSources = #{
-    "person" """
-      type Person name: String
-      Person greet -> String = [^ name]
-    """
-    "main" """
-      alice = Person name: "Ada"
-      alice greet
-    """
-  }
-  changedSources = #{
-    "person" """
-      type Person name: String
-      Person greet -> String = [^ name + name]
-    """
-    "main" """
-      alice = Person name: "Ada"
-      alice greet
-    """
-  }
+  initialPerson = "type Person name: String\nPerson greet -> String = [^ name]"
+  changedPerson = "type Person name: String\nPerson greet -> String = [^ name + name]"
+  initialSources = initialPerson incrementalPersonSources
+  changedSources = changedPerson incrementalPersonSources
   config = CompilerConfigFingerprint incrementalTest
 
-  initialClean = ResolverHelper resolve: initialSources entryPoint: "main" backend: "clj"
-  initialCleanOutput = CljBackend fullFromIrModule: initialClean toIrModule
-  initialInterface = ResolverInterfaceSnapshot
-    collectSources: initialSources toNivaSourceInputs entryPoint: "main" backend: "clj"
-  empty = CompilerSession empty
-  initialResult = empty compileCandidate: (initialSources incrementalTestSnapshot: 1)
-    interfaceSnapshot: initialInterface :config requestVersion: 1 cancelled: false
+  initialResult = CompilerSession empty compileCandidate: (initialSources incrementalTestSnapshot: 1)
+    interfaceSnapshot: (ResolverInterfaceSnapshot collectSources: initialSources toNivaSourceInputs
+      entryPoint: "main" backend: "clj")
+    :config requestVersion: 1 cancelled: false
   initialArtifactMaybe = initialResult backendArtifact
-  initialArtifact = initialArtifactMaybe expect: "Missing initial backend artifact"
-  Assert that: initialArtifact content equals: initialCleanOutput
+  initialArtifact = | initialArtifactMaybe
+    | null => TO DO: "Missing initial backend artifact"
+    |=> initialArtifactMaybe
+  Assert that: initialArtifact content equals: (initialSources incrementalCleanClj)
 
   initialCandidateMaybe = initialResult candidate
-  initialCandidate = initialCandidateMaybe expect: "Missing initial candidate"
-  committed = empty commit: initialCandidate
-  changedClean = ResolverHelper resolve: changedSources entryPoint: "main" backend: "clj"
-  changedCleanOutput = CljBackend fullFromIrModule: changedClean toIrModule
-  changedInterface = ResolverInterfaceSnapshot
-    collectSources: changedSources toNivaSourceInputs entryPoint: "main" backend: "clj"
+  initialCandidate = | initialCandidateMaybe
+    | null => TO DO: "Missing initial candidate"
+    |=> initialCandidateMaybe
+  committed = CompilerSession empty commit: initialCandidate
   changedResult = committed compileCandidate: (changedSources incrementalTestSnapshot: 2)
-    interfaceSnapshot: changedInterface :config requestVersion: 2 cancelled: false
+    interfaceSnapshot: (ResolverInterfaceSnapshot collectSources: changedSources toNivaSourceInputs
+      entryPoint: "main" backend: "clj")
+    :config requestVersion: 2 cancelled: false
   changedCandidateMaybe = changedResult candidate
-  changedCandidate = changedCandidateMaybe expect: "Missing changed candidate"
+  changedCandidate = | changedCandidateMaybe
+    | null => TO DO: "Missing changed candidate"
+    |=> changedCandidateMaybe
   changedArtifactMaybe = changedResult backendArtifact
-  changedArtifact = changedArtifactMaybe expect: "Missing changed backend artifact"
+  changedArtifact = | changedArtifactMaybe
+    | null => TO DO: "Missing changed backend artifact"
+    |=> changedArtifactMaybe
 
   Assert that: changedCandidate bodyInvalidated equals: #( "person" )
-  Assert that: changedArtifact content equals: changedCleanOutput
+  Assert that: changedArtifact content equals: (changedSources incrementalCleanClj)
   changedOutputMaybe = changedArtifact cljOutput
-  changedOutput = changedOutputMaybe expect: "Missing changed clojure output"
+  changedOutput = | changedOutputMaybe
+    | null => TO DO: "Missing changed clojure output"
+    |=> changedOutputMaybe
+  changedClean = ResolverHelper resolve: changedSources entryPoint: "main" backend: "clj"
   cleanOutput = CljBackend fullOutputFromIrModule: (changedClean toIrModule)
     debug: false mode: CljEmitMode.Program
   Assert that: changedOutput files equals: cleanOutput files
@@ -1126,9 +1226,9 @@ Test babashkaHostLoadsRecoversAndWatchesSources = [
 ]
 
 Test cljCoreSourceAvoidsMissingJoltShims = [
-  core = CompilerConstants nivaCoreSource
-  Assert that: (core contains: "Boolean/toString") equals: false
-  Assert that: (core contains: "Collections/shuffle") equals: false
+  coreSource = CompilerConstants nivaCoreSource
+  Assert that: (coreSource contains: "Boolean/toString") equals: false
+  Assert that: (coreSource contains: "Collections/shuffle") equals: false
 ]
 
 Test cljJoltDepsSourceAddsCrypto = [

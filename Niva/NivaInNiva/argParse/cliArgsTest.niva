@@ -7,7 +7,7 @@ Test cliArgs = [
 ]
 
 Test cliArgsEmptyMeansRunMain = [
-  result = ArgParser args: {String}
+  result = ArgParser args: {}
   Assert that: result option equals: CompilerOption.Run
   Assert that: result path equals: null
 ]

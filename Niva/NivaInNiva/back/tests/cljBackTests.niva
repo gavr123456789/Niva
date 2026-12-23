@@ -3,6 +3,27 @@ String assertCljContents(expected): List(String) excludes(excluded): List(String
   excluded forEach: [snippet -> Assert that: (this contains: snippet) equals: false]
 ]
 
+IO_Container prepareCljDir(root): String generatedPath: String -> Unit = [
+  command = "rm -rf " + root + " && mkdir -p " + generatedPath
+  setupExit = this runProgram args: {"sh" "-c" command}
+  Assert that: setupExit equals: 0
+]
+
+IO_Container writeCljOutputTo(root): String output: CljOutput prefix: String -> Unit = [
+  output files forEach: [relativePath, content ->
+    destination = root + prefix + "/" + relativePath
+    this writeFile file: destination :content
+  ]
+]
+
+IO_Container runCljProject(root): String args: List(String) -> Int = [
+  ^ this runProgramFromPath path: root args: args
+]
+
+IO_Container cljResultAt(root): String -> String = [
+  ^ this readFile path: root + "/result.txt"
+]
+
 constructor Assert nivaToClj: String containsAll: List(String) -> Unit = [
   Assert nivaToClj: nivaToClj containsAll: containsAll containsNone: {}
 ]
@@ -36,30 +57,21 @@ constructor Assert nivaFilesToClj: Map(String, String) containsAll: List(String)
   clj assertCljContents: containsAll excludes: containsNone
 ]
 
-Test cljTestEntryRunsAllTests = [
+Test cljTestEntryModes = [
   source = """
     Test sample = [1 echo]
     Test other = [1 echo]
   """
   result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
-  ir = result toIrModule withTestEntry: null
-  clj = CljBackend fullFromIrModule: ir
-  Assert that: (clj contains: "(main____tests__core_Test__sample nil)") equals: true
-  Assert that: (clj contains: "(main____tests__core_Test__other nil)") equals: true
-  Assert that: (clj contains: "(defn __niva_run_test") equals: true
-]
-
-Test cljTestEntryRunsOneTest = [
-  source = """
-    Test sample = [1 echo]
-    Test other = [1 echo]
-  """
-  result = ResolverHelper resolve: #{"main" source} entryPoint: "main"
-  ir = result toIrModule withTestEntry: "other"
-  clj = CljBackend fullFromIrModule: ir
-  Assert that: (clj contains: "(main____tests__core_Test__sample nil)") equals: false
-  Assert that: (clj contains: "(main____tests__core_Test__other nil)") equals: true
+  baseIr = result toIrModule
+  allClj = CljBackend fullFromIrModule: (baseIr withTestEntry: null)
+  oneClj = CljBackend fullFromIrModule: (baseIr withTestEntry: "other")
+  Assert that: (allClj contains: "(main____tests__core_Test__sample nil)") equals: true
+  Assert that: (allClj contains: "(main____tests__core_Test__other nil)") equals: true
+  Assert that: (allClj contains: "(defn __niva_run_test") equals: true
+  Assert that: (oneClj contains: "(main____tests__core_Test__sample nil)") equals: false
+  Assert that: (oneClj contains: "(main____tests__core_Test__other nil)") equals: true
 ]
 
 Test cljRecordTypes = [
@@ -150,7 +162,9 @@ Test cljPackageOutputGivesNoClassHintToOtherPackagesUnion = [
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
 
   main assertCljContents: {
     "(defn main__model_Shape__describe ^String [this]"
@@ -183,9 +197,13 @@ Test cljPackageWithDashHintsClassByJavaPackage = [
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
   geoMaybe = output files at: "niva/generated/my_geo.clj"
-  geo = geoMaybe expect: "Missing generated my-geo"
+  geo = | geoMaybe
+    | null => TO DO: "Missing generated my-geo"
+    |=> geoMaybe
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
 
   geo contains: "[^niva.generated.my_geo.my-geo_Spot this]", assertTrue
   main contains: "niva.generated.my-geo/->my-geo_Circle", assertTrue
@@ -205,17 +223,13 @@ Test cljUnionAndEnumMethodsRunOnJvm = [
     debug: false mode: CljEmitMode.Program
   io = IO_Container new
   root = ".niva_clj/jvm-hints"
-  setupExit = io runProgram args: {"sh" "-c"
-    "rm -rf .niva_clj/jvm-hints && mkdir -p .niva_clj/jvm-hints/niva/generated"}
-  Assert that: setupExit equals: 0
-  output files forEach: [relativePath, content ->
-    io writeFile file: root + "/" + relativePath :content
-  ]
+  io prepareCljDir: root generatedPath: root + "/niva/generated"
+  io writeCljOutputTo: root output: output prefix: ""
   io writeFile file: root + "/deps.edn" content: "{:paths [\".\"]}\n"
 
-  exit = io runProgramFromPath path: root args: {"sh" "-c" "clojure -M -m niva.generated.main > result.txt"}
+  exit = io runCljProject: root args: {"sh" "-c" "clojure -M -m niva.generated.main > result.txt"}
   Assert that: exit equals: 0
-  Assert that: (io readFile path: root + "/result.txt") equals: "3\n2\n"
+  Assert that: (io cljResultAt: root) equals: "3\n2\n"
   io deleteRecursively path: root
 ]
 
@@ -231,9 +245,13 @@ Test cljPackageOutputUsesStableNamespacesAndPaths = [
   Assert that: output files count equals: 2
   Assert that: output entryNamespace equals: "niva.generated.main"
   modelMaybe = output files at: "niva/generated/model.clj"
-  model = modelMaybe expect: "Missing generated model"
+  model = | modelMaybe
+    | null => TO DO: "Missing generated model"
+    |=> modelMaybe
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
   model contains: "(ns niva.generated.model)", assertTrue
   Assert that: (model contains: ":gen-class") equals: false
   main contains: "(ns niva.generated.main (:gen-class) (:require [niva.generated.model]))", assertTrue
@@ -250,24 +268,20 @@ Test cljBabashkaTargetRunsGeneratedProgram = [
   output = CljBackend fullOutputFromIrModuleForTarget: (result toIrModule)
     debug: false mode: CljEmitMode.Program target: CljTarget.Bb
   root = ".niva_clj/babashka-target"
-  setupExit = (IO_Container new) runProgram args: {"sh" "-c"
-    "rm -rf .niva_clj/babashka-target && mkdir -p .niva_clj/babashka-target/generated/niva/generated"}
-  Assert that: setupExit equals: 0
-
   io = IO_Container new
-  output files forEach: [relativePath, content ->
-    destination = root + "/generated/" + relativePath
-    io writeFile file: destination :content
-  ]
+  io prepareCljDir: root generatedPath: root + "/generated/niva/generated"
+  io writeCljOutputTo: root output: output prefix: "/generated"
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
   io writeFile file: root + "/main.clj" content: output legacyMainShim
   io writeFile file: root + "/deps.edn" content: "{:paths [\"generated\" \".\"]}\n"
 
   Assert that: output target equals: CljTarget.Bb
   Assert that: (main contains: ":gen-class") equals: false
   Assert that: (output legacyMainShim contains: ":gen-class") equals: false
-  exit = io runProgramFromPath path: root args: {"bb" "-cp" "generated:." "-m" "main"}
+  exit = io runCljProject: root args: {"bb" "-cp" "generated:." "-m" "main"}
   Assert that: exit equals: 0
 
   io deleteRecursively path: root
@@ -281,7 +295,9 @@ Test cljJoltTargetEmitsPortableProgram = [
   Assert that: output target equals: CljTarget.Jolt
   Assert that: (output legacyMainShim contains: ":gen-class") equals: false
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
   Assert that: (main contains: ":gen-class") equals: false
 ]
 
@@ -364,7 +380,9 @@ Test cljPackageOutputQualifiesUnionBranches = [
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
 
   // a constructor is a var, named with `/`, and a record's class with `.`
   main assertCljContents: {"niva.generated.model/->model_Circle" "niva.generated.model.model_Circle"}
@@ -381,9 +399,13 @@ Test cljFolderPackageNamesHaveNoDots = [
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
   shapesMaybe = output files at: "niva/generated/geo/shapes.clj"
-  shapes = shapesMaybe expect: "Missing generated geo.shapes"
+  shapes = | shapesMaybe
+    | null => TO DO: "Missing generated geo.shapes"
+    |=> shapesMaybe
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
 
   // Clojure reads a dotted name as a class, so the package's dots become `_`
   shapes assertCljContents: {
@@ -454,9 +476,13 @@ Test cljPackageOutputQualifiesErrorBranches = [
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
   modelMaybe = output files at: "niva/generated/model.clj"
-  model = modelMaybe expect: "Missing generated model"
+  model = | modelMaybe
+    | null => TO DO: "Missing generated model"
+    |=> modelMaybe
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
 
   model contains: "(->model_Missing 404 \"\")", assertTrue
   main contains: "niva.generated.model.model_Missing", assertTrue
@@ -472,7 +498,9 @@ Test cljPackageOutputQualifiesThrownBranch = [
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
 
   main contains: "niva.generated.model/->model_NotFound", assertTrue
 ]
@@ -488,9 +516,13 @@ Test cljPackageOutputKeepsBindRequirementWithQualifiedCall = [
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
   modelMaybe = output files at: "niva/generated/model.clj"
-  model = modelMaybe expect: "Missing generated model"
+  model = | modelMaybe
+    | null => TO DO: "Missing generated model"
+    |=> modelMaybe
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
 
   model contains: "(:require [clojure.string]", assertTrue
   model contains: "(clojure.string/upper-case this)", assertTrue
@@ -1029,8 +1061,8 @@ Test cljAtomIdentifierAsKeyword = [
   """ containsAll: {"color :red" "other :blue"}
 ]
 
-Test cljErrorDomainThrowCodegen = [
-  Assert nivaToClj: """
+String cljErrorDomainProgram(matchMethods): String -> String = [
+  ^ """
     errordomain MyError =
     | Error1 text: String
     | Error2 code: Int
@@ -1039,7 +1071,7 @@ Test cljErrorDomainThrowCodegen = [
       (Error2 code: 404) throw
       ^ 42
     ]
-  """ containsAll: {"(defrecord main_Error1 [text nivaMessage])" "(defrecord main_Error2 [code nivaMessage])" "(->main_Error2 404 \"\")" "(throw (ex-info (str __cljErr) {:value __cljErr}))"}
+  """ + matchMethods
 ]
 
 Test cljTailThrowInMatchBranches = [
@@ -1068,17 +1100,8 @@ Test cljTailThrowInMatchBranches = [
   } containsNone: {"niva.core/Error__throw"}
 ]
 
-Test cljErrorDomainHandledMatchCodegen = [
-  Assert nivaToClj: """
-    errordomain MyError =
-    | Error1 text: String
-    | Error2 code: Int
-
-    Unit foo -> Int!{Error1 Error2} = [
-      (Error2 code: 404) throw
-      ^ 42
-    ]
-
+Test cljErrorDomainCodegen = [
+  source = "" cljErrorDomainProgram: """
     Unit bar -> Int = [
       default = | () foo
                 | Error1 => [0]
@@ -1086,46 +1109,38 @@ Test cljErrorDomainHandledMatchCodegen = [
                 |=> [it]
       ^ default
     ]
-  """ containsAll: {"(niva.core/handling [it" "[niva.core]" "(condp instance? it" "main_Error1 0" "main_Error2 1" ":niva.core/miss"} containsNone: {":niva-ok" ":niva-done"}
-]
 
-Test cljErrorDomainMatchByCoreErrorCodegen = [
-  Assert nivaToClj: """
-    errordomain MyError =
-    | Error1 text: String
-    | Error2 code: Int
-
-    Unit foo -> Int!{Error1 Error2} = [
-      (Error2 code: 404) throw
-      ^ 42
-    ]
-
-    Unit bar -> Int = [
+    Unit barByError -> Int = [
       default = | () foo
                 | Error => [0]
                 |=> [it]
       ^ default
     ]
-  """ containsAll: {"(niva.core/handling [it" "Object 0" ":niva.core/miss"}
+  """
+  Assert nivaToClj: source containsAll: {
+    "(defrecord main_Error1 [text nivaMessage])"
+    "(defrecord main_Error2 [code nivaMessage])"
+    "(->main_Error2 404 \"\")"
+    "(throw (ex-info (str __cljErr) {:value __cljErr}))"
+    "(niva.core/handling [it"
+    "[niva.core]"
+    "(condp instance? it"
+    "main_Error1 0"
+    "main_Error2 1"
+    "Object 0"
+    ":niva.core/miss"
+  } containsNone: {":niva-ok" ":niva-done"}
 ]
 
 Test cljErrorDomainNoElseMatchCodegen = [
-  Assert nivaToClj: """
-    errordomain MyError =
-    | Error1 text: String
-    | Error2 code: Int
-
-    Unit foo -> Int!{Error1 Error2} = [
-      (Error2 code: 404) throw
-      ^ 42
-    ]
-
+  source = "" cljErrorDomainProgram: """
     Unit bar -> Int = [
       ^ | () foo
         | Error1 => [0]
         | Error2 => [1]
     ]
-  """ containsAll: {
+  """
+  Assert nivaToClj: source containsAll: {
     "(catch clojure.lang.ExceptionInfo __cljErr"
     "(:value (ex-data __cljErr))"
     "(condp instance? it"
@@ -1248,55 +1263,16 @@ Test cljStringsAreOrderedWithCompare = [
   """ containsAll: {"(< (compare a b) 0)" "(>= (compare a b) 0)" "(< 1 2)" "(str a b)"}
 ]
 
-Test cljInjectIntoCallsRuntimeFunction = [
+// generated calls use the same words as the runtime
+Test cljRuntimeCallsMatchDefinitions = [
   fileMain = """
     ({1 2 3} inject: 0 into: [acc, x -> acc + x]) echo
-  """
-
-  result = fileMain testResolveMain
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  // the call inject:into: compiles to has to be the function the runtime defines
-  clj contains: "(niva.core/List__inject__into ", assertTrue
-  Assert that: (CompilerConstants nivaCoreSource contains: "(defn List__inject__into ") equals: true
-]
-
-Test cljSortedWithCallsRuntimeFunction = [
-  fileMain = """
     ({3 1 2} sortedWith: [a, b -> a - b]) echo
-  """
-
-  result = fileMain testResolveMain
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  clj contains: "(niva.core/List__sortedWith ", assertTrue
-  Assert that: (CompilerConstants nivaCoreSource contains: "(defn List__sortedWith ") equals: true
-]
-
-// a core method on an operator calls the runtime's word for it, as on Go
-Test cljCollectionOperatorsCallRuntimeWords = [
-  fileMain = """
     ({1 2} + {3}) echo
     (#(1 2) + #(3)) echo
     (#(1 2) - #(1)) echo
     (#{1 2} + #{3 4}) echo
     (#{1 2 3 4} - 1) echo
-  """
-
-  result = fileMain testResolveMain
-  Assert that: result db listOfErrors count equals: 0
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-
-  {"List__plus" "Set__plus" "Set__minus" "Map__plus" "Map__minus"} forEach: [name ->
-    clj contains: "(niva.core/$name ", assertTrue
-    Assert that: (CompilerConstants nivaCoreSource contains: "(defn $name ") equals: true
-  ]
-]
-
-Test cljAnyCallsRuntimeFunction = [
-  fileMain = """
     ({1 2} any: [it > 1]) echo
   """
 
@@ -1304,8 +1280,19 @@ Test cljAnyCallsRuntimeFunction = [
   Assert that: result db listOfErrors count equals: 0
   clj = CljBackend fullFromIrModule: (result toIrModule)
 
-  clj contains: "(niva.core/List__any ", assertTrue
-  Assert that: (CompilerConstants nivaCoreSource contains: "(defn List__any ") equals: true
+  {
+    "List__inject__into"
+    "List__sortedWith"
+    "List__plus"
+    "Set__plus"
+    "Set__minus"
+    "Map__plus"
+    "Map__minus"
+    "List__any"
+  } forEach: [name ->
+    clj contains: "(niva.core/$name ", assertTrue
+    Assert that: (CompilerConstants nivaCoreSource contains: "(defn $name ") equals: true
+  ]
 ]
 
 Test cljCollectionOperatorsAndAnyRunOnBabashka = [
@@ -1335,14 +1322,15 @@ Test cljCollectionOperatorsAndAnyRunOnBabashka = [
   io deleteRecursively path: root
 ]
 
-Test cljBindHostErrorWrapping = [
+Test cljBindHostErrorPreservationCodegen = [
   sourceMap = #{
     "main" """
-      Unit main -> Unit = [
+      Unit readFileWrapped -> Unit = [
         | "x" readFile
         | Error => "bad" echo
         |=> it echo
       ]
+      "ready" echo
     """,
     "main.bind" """
       String readFile -> String!Error =
@@ -1350,37 +1338,20 @@ Test cljBindHostErrorWrapping = [
     """
   }
   result = ResolverHelper resolve: sourceMap entryPoint: "main"
-  clj = CljBackend fullFromIrModule: (result toIrModule)
-  clj echo
-]
-
-// the wrapper keeps the original Throwable as the ex-info cause and under :nivaHostError
-Test cljBindHostErrorPreservationCodegen = [
-  sourceMap = #{
-    "main" """
-      errordomain FsError =
-      | ReadFailed
-
-      String probe -> String!{ReadFailed} = [
-        ^ this readMissing
-      ]
-      "ready" echo
-    """,
-    "main.bind" """
-      String readMissing -> String!{ReadFailed} =
-        Bind emit: "(slurp $0)"
-    """
-  }
-  result = ResolverHelper resolve: sourceMap entryPoint: "main"
   Assert that: result db listOfErrors count equals: 0
   output = CljBackend fullOutputFromIrModule: (result toIrModule)
     debug: false mode: CljEmitMode.Program
   mainMaybe = output files at: "niva/generated/main.clj"
-  main = mainMaybe expect: "Missing generated main"
+  main = | mainMaybe
+    | null => TO DO: "Missing generated main"
+    |=> mainMaybe
   main assertCljContents: {
+    "(try (clojure.core/slurp \"x\")"
+    "(catch Throwable __cljBindError"
     ":nivaHostError __cljBindError"
-    // the caught Throwable is passed as the ex-info cause (third arg)
     ":nivaHostError __cljBindError} __cljBindError)"
+    "Object (niva.core/Any__echo \"bad\")"
+    ":niva.core/miss"
   } excludes: {}
 ]
 
@@ -1428,32 +1399,23 @@ IO_Container writeHostErrorProbeFilesTo(root): String -> Unit = [
   ()
 ]
 
-// Clojure JVM: the original Throwable, its identity, and its stack trace survive wrapping
-Test cljBindHostErrorPreservedAtBoundaryJvm = [
-  io = IO_Container new
-  root = ".niva_clj/host-error-jvm"
-  setupExit = io runProgram args: {"sh" "-c" "rm -rf .niva_clj/host-error-jvm && mkdir -p .niva_clj/host-error-jvm/niva/generated"}
-  Assert that: setupExit equals: 0
-  io writeHostErrorProbeFilesTo: root
-  exit = io runProgramFromPath path: root args: {"sh" "-c" "clojure -M harness.clj > result.txt 2>&1"}
-  out = io readFile path: root + "/result.txt"
-  Assert that: exit equals: 0
-  out assertCljContents: {"HASCAUSE=true" "HASHOSTERR=true" "SAME=true" "STACKPOS=true"} excludes: {"NOERROR"}
-  io deleteRecursively path: root
-]
-
-// Babashka: cause chain and a non-empty stack trace are preserved under SCI too
-Test cljBindHostErrorPreservedAtBoundaryBb = [
-  io = IO_Container new
-  root = ".niva_clj/host-error-bb"
-  setupExit = io runProgram args: {"sh" "-c" "rm -rf .niva_clj/host-error-bb && mkdir -p .niva_clj/host-error-bb/niva/generated"}
-  Assert that: setupExit equals: 0
-  io writeHostErrorProbeFilesTo: root
-  exit = io runProgramFromPath path: root args: {"sh" "-c" "bb -cp . harness.clj > result.txt 2>&1"}
-  out = io readFile path: root + "/result.txt"
-  Assert that: exit equals: 0
-  out assertCljContents: {"HASCAUSE=true" "HASHOSTERR=true" "SAME=true" "STACKPOS=true"} excludes: {"NOERROR"}
-  io deleteRecursively path: root
+Test cljBindHostErrorPreservedAtBoundary = [
+  runs = #{
+    "jvm" ({"sh" "-c" "clojure -M harness.clj > result.txt 2>&1"})
+    "bb" ({"sh" "-c" "bb -cp . harness.clj > result.txt 2>&1"})
+  }
+  runs forEach: [runtime, args ->
+    io = IO_Container new
+    root = ".niva_clj/host-error-" + runtime
+    io prepareCljDir: root generatedPath: root + "/niva/generated"
+    io writeHostErrorProbeFilesTo: root
+    exit = io runCljProject: root args: args
+    out = io cljResultAt: root
+    Assert that: exit equals: 0
+    out assertCljContents: {"HASCAUSE=true" "HASHOSTERR=true" "SAME=true" "STACKPOS=true"}
+      excludes: {"NOERROR"}
+    io deleteRecursively path: root
+  ]
 ]
 
 Test cljHostTypeSkipsRecordAndImportsJavaClass = [
