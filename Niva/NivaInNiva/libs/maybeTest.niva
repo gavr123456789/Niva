@@ -1,0 +1,11 @@
+Test maybeIfNotNullReturnsValue = [
+  value::String? = "abc"
+  result = value ifNotNull: [it -> it count] else: [0]
+  Assert that: result equals: 3
+]
+
+Test maybeIfNotNullUsesElseValue = [
+  value::String? = null
+  result = value ifNotNull: [it -> it count] else: [0]
+  Assert that: result equals: 0
+]

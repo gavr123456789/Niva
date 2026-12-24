@@ -17,6 +17,7 @@ JsonValue toJsonStr -> String = | this
 
 
 JArray arrToJson -> String = [
+  list isEmpty ifTrue: [^ "[]"]
 
   createArr = [
     b = StringBuilder new
@@ -31,6 +32,7 @@ JArray arrToJson -> String = [
 ]
 
 JObject objectToJson -> String = [
+  map isEmpty ifTrue: [^ "{}"]
 
   createObj = [
     b = StringBuilder new

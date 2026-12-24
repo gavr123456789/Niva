@@ -96,7 +96,10 @@ constructor IO_Container new -> IO_Container = [
 
 
 compilerTry = [
-  path = Compiler cliArgs
+  cliArgs = Compiler cliArgs
+  path = cliArgs isEmpty
+    ifTrue: [{"build" "main.niva" "--backend=go"}]
+    ifFalse: [cliArgs]
   NivaCompiler runArgs: path withIO: IO_Container new measureTime: false
 ] do
 

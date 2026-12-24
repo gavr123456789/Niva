@@ -20,3 +20,9 @@ T? ifSome(action): [T -> Bool] -> Bool =
   | this
   | null => false
   |=> action value: this
+
+T? ifNotNull(action): [T -> R] else(fallback): [ -> R] -> R = [
+  | this
+  | null => fallback do
+  |=> action value: this
+]
