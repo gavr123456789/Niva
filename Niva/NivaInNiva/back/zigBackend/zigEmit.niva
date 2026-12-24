@@ -1380,7 +1380,7 @@ IrCall toZigTryExpr(ctx): ZigContext scope: ZigScope -> String = [
   enclosingType = enclosingMaybe orElse: typeRef
 
   hasValue = hasErrors && (inputType isZigUnitErrorValue not)
-  valueIsVoid = (inputType isZigUnitErrorValue) || (inputType isZigGenericError)
+  valueIsVoid = inputType isZigUnitErrorValue
   needsLabel = (typeRef isZigUnitType) || (valueIsVoid not)
   errBase = | hasErrors
     | true => inputType isZigUnitErrorValue

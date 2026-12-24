@@ -667,7 +667,7 @@ constructor ZigRuntimeSources coreSource -> String = """
   }
 
   pub fn String__concat(a: []const u8, b: []const u8) []const u8 {
-      return std.mem.concat(alloc, u8, &.{ a, b }) catch @panic("out of memory");
+      return std.mem.concat(strAlloc(), u8, &.{ a, b }) catch @panic("out of memory");
   }
 
   pub fn String__eq(a: ?[]const u8, b: ?[]const u8) bool {
@@ -845,17 +845,17 @@ constructor ZigRuntimeSources coreSource -> String = """
           var i: usize = 0;
           while (i < s.len) {
               const l = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
-              out.append(strAlloc(), s[i..i + l]) catch @panic("out of memory");
+              out.append(elemAlloc([]const u8), s[i..i + l]) catch @panic("out of memory");
               i += l;
           }
           return out;
       }
       var start: usize = 0;
       while (std.mem.findPos(u8, s, start, d)) |pos| {
-          out.append(strAlloc(), s[start..pos]) catch @panic("out of memory");
+          out.append(elemAlloc([]const u8), s[start..pos]) catch @panic("out of memory");
           start = pos + d.len;
       }
-      out.append(strAlloc(), s[start..]) catch @panic("out of memory");
+      out.append(elemAlloc([]const u8), s[start..]) catch @panic("out of memory");
       return out;
   }
 
@@ -1228,6 +1228,21 @@ constructor ZigRuntimeSources coreSource -> String = """
       return out;
   }
 
+  pub fn List__viewFrom__to(comptime T: type, s: std.ArrayList(T), f: i64, t: i64) std.ArrayList(T) {
+      var view = std.ArrayList(T).empty;
+      const l: i64 = @intCast(s.items.len);
+      var from = f;
+      var to = t;
+      if (from < 0) from = 0;
+      if (from > l) from = l;
+      if (to < 0) to = 0;
+      if (to > l) to = l;
+      if (from > to) return view;
+      view.items = s.items[@intCast(from)..@intCast(to)];
+      view.capacity = view.items.len;
+      return view;
+  }
+
   pub fn List__chunked(comptime T: type, s: std.ArrayList(T), sz: i64) std.ArrayList(std.ArrayList(T)) {
       if (sz <= 0) @panic("sz < 0");
       var out = std.ArrayList(std.ArrayList(T)).empty;
@@ -1509,7 +1524,7 @@ constructor ZigRuntimeSources coreSource -> String = """
   }
 
   pub fn newPtr(comptime T: type, v: T) *T {
-      const p = alloc.create(T) catch @panic("out of memory");
+      const p = elemAlloc(T).create(T) catch @panic("out of memory");
       p.* = v;
       return p;
   }
@@ -1881,6 +1896,7 @@ constructor ZigRuntimeSources coreSource -> String = """
 
   pub fn List__map(comptime T: type, comptime R: type, s: std.ArrayList(T), f: anytype) std.ArrayList(R) {
       var out = std.ArrayList(R).empty;
+      out.ensureTotalCapacity(elemAlloc(R), s.items.len) catch @panic("out of memory");
       for (s.items) |it| {
           out.append(elemAlloc(R), f.run(f.ctx, it)) catch @panic("out of memory");
       }
@@ -1889,6 +1905,7 @@ constructor ZigRuntimeSources coreSource -> String = """
 
   pub fn List__mapIndexed(comptime T: type, comptime R: type, s: std.ArrayList(T), f: anytype) std.ArrayList(R) {
       var out = std.ArrayList(R).empty;
+      out.ensureTotalCapacity(elemAlloc(R), s.items.len) catch @panic("out of memory");
       for (s.items, 0..) |it, i| {
           out.append(elemAlloc(R), f.run(f.ctx, @as(i64, @intCast(i)), it)) catch @panic("out of memory");
       }

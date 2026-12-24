@@ -1350,6 +1350,35 @@ Unit main -> Unit = [
 () main
 EOF
 
+cat > "$tmp_dir/provider-gc.niva" <<'EOF'
+type Gc
+
+constructor Gc collect -> Unit =
+  Bind imports: #() emit: "gc.gcollect()"
+EOF
+
+cat > "$tmp_dir/expected.splitAfterGc" <<'EOF'
+alpha|beta|gamma
+beta
+EOF
+check_bind_case splitAfterGc "$tmp_dir/expected.splitAfterGc" provider-gc.niva "zig|gc.bind|provider-gc.niva" <<'EOF'
+Unit makeParts -> List(String) = [
+  source = "alpha" + "-beta" + "-gamma"
+  ^ source split: "-"
+]
+
+Unit main -> Unit = [
+  parts = () makeParts
+  Gc collect
+  (parts joinWith: "|") echo
+  Gc collect
+  (parts at: 1) echo
+  ()
+]
+
+() main
+EOF
+
 cat > "$tmp_dir/expected.listHelpers" <<'EOF'
 {3, 1}
 {2, 2}

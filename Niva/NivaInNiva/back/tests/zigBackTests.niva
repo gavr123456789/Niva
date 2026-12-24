@@ -76,7 +76,7 @@ Test zigWhileAndLists = [
 
     () main
   """ containsAll: {
-    "const items: *std.ArrayList(i64) = core.newList(i64, &[_]i64{});"
+    "var items: *std.ArrayList(i64) = core.newList(i64, &[_]i64{});"
     "core.List__mut_add(i64, items, 1)"
     "core.List__at(i64, (items).*, i)"
     "core.Any__echo(i64, sum)"
@@ -432,7 +432,8 @@ Test zigTypeMatchMultipleProngsWithAlias = [
 
     () main
   """ containsAll: {
-    ".niva_main_Some, .niva_main_Other => |__match_payload| {"
+    ".niva_main_Some => |__match_payload| {"
+    ".niva_main_Other => |__match_payload| {"
     "break :__niva_match (__match_payload).value;"
   }
 ]
@@ -702,7 +703,7 @@ Test zigSetBasics = [
 
     () main
   """ containsAll: {
-    "const s: *core.SetType(i64) = core.newSet(i64, &[_]i64{});"
+    "var s: *core.SetType(i64) = core.newSet(i64, &[_]i64{});"
     "core.Set__mut_add(i64, s, 2);"
     "core.Set__count(i64, (s).*)"
     "core.Set__contains(i64, (s).*, 2)"
@@ -734,7 +735,7 @@ Test zigMapBasics = [
 
     () main
   """ containsAll: {
-    "const m: *core.MapType([]const u8, i64) = core.newMap([]const u8, i64, &[_][]const u8{}, &[_]i64{});"
+    "var m: *core.MapType([]const u8, i64) = core.newMap([]const u8, i64, &[_][]const u8{}, &[_]i64{});"
     "core.Map__mut_at__put([]const u8, i64, m, \"a\", 1);"
     "core.Map__count([]const u8, i64, (m).*)"
     "core.Map__containsKey([]const u8, i64, (m).*, \"a\")"
@@ -1111,7 +1112,7 @@ Test zigMutErrorResultCell = [
     "const __letResult = niva_main__core_Unit__make({});"
     "if ((__letResult).err) |__letErr| {"
     "return __letErr;"
-    "const x: *std.ArrayList(i64) = core.boxList(i64, (__letResult).value);"
+    "var x: *std.ArrayList(i64) = core.boxList(i64, (__letResult).value);"
     "core.List__mut_add(i64, x, 2);"
     "_ = core.Any__echo(i64, core.List__count(i64, (x).*));"
   }
