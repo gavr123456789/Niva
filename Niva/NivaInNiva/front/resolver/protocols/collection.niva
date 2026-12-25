@@ -31,6 +31,10 @@ constructor NivaProtocol collectionFromDefaultTypes(dtc): DefaultTypesContainer 
   collP addMethod: (NivaMethod singleArgKw: "drop" receiverType: collectionType argT: intT returnT: collectionType )
   collP addMethod: (NivaMethod singleArgKw: "dropLast" receiverType: collectionType argT: intT returnT: collectionType )
 
+  viewArgs = {(TypeTField name: "viewFrom" typeT: intT isMut: false)
+               (TypeTField name: "to" typeT: intT isMut: false)}
+  collP addMethod: (NivaMethod manyArgKw: viewArgs receiverType: collectionType returnT: collectionType)
+
   collWithDiffferentGeneric = (dtc collection-with-different-generic: collectionType)
   itArg = TypeTField name: "it" typeT: itemType isMut: false
   foreachBlock = FuntionT

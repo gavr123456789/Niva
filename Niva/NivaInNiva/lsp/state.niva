@@ -9,8 +9,8 @@ type LspDocument
 constructor LspDocument open(params): JsonValue? -> LspDocument? = [
   textDocumentMaybe = LspJson member: params key: "textDocument"
   uriMaybe = LspJson stringOf: (LspJson member: textDocumentMaybe key: "uri")
-  // didopen sends the full text at the top level
-  textMaybe = LspJson stringOf: (LspJson member: params key: "text")
+  // didopen sends the full text inside textdocument
+  textMaybe = LspJson stringOf: (LspJson member: textDocumentMaybe key: "text")
   pathMaybe = | uriMaybe
     | null => null
     |=> LspDocument pathFromUri: uriMaybe

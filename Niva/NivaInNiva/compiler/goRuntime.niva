@@ -934,7 +934,7 @@ constructor GoRuntimeSources coreSource -> String = """
   	var zero T
   	return Option[T]{zero, false}
   }
-  func List__viewFromTo[T any](s []T, f, t int) []T {
+  func List__viewFrom__to[T any](s []T, f, t int) []T {
   	l := len(s)
   	if f < 0 {
   		f = 0

@@ -637,7 +637,7 @@ constructor CompilerConstants nivaCoreSource -> String = """
     (->Option (second entry) true)
     (->Option nil false)))
 
-(defn List__viewFromTo [s from to]
+(defn List__viewFrom__to [s from to]
   (let [length (count s)
         from (min length (max 0 from))
         to (min length (max 0 to))]

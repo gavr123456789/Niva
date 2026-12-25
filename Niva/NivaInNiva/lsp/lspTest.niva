@@ -124,7 +124,7 @@ Test lspDocumentChangesContent = [
 Test lspDidOpenPublishesClearDiagnostics = [
   state = LspServerState fresh: "lspMissing/main.niva" withIO: (IO_Container new) verbose: false
   init = state processRawMessage: """{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}"""
-  handled = (init state) processRawMessage: """{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///tmp/doc.niva", "version": 1}, "text": "1 echo"}}"""
+  handled = (init state) processRawMessage: """{"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///tmp/doc.niva", "version": 1, "text": "1 echo"}}}"""
   rawFrame = (handled frame) expect: "did open must publish"
   Assert that: (rawFrame contains: "publishDiagnostics") equals: true
 ]

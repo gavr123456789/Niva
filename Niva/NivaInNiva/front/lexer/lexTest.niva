@@ -240,6 +240,15 @@ Test strings = [
           equals: {TokenType.String TokenType.String TokenType.String}
 ]
 
+Test unicodeStringPosition = [
+  tokens = LexTest input: "\"αβγ\""
+
+  Assert that: (tokens at: 0) kind equals: TokenType.String
+  Assert that: (tokens at: 0) lexeme equals: "\"αβγ\""
+  Assert that: (tokens at: 0) start equals: 1
+  Assert that: (tokens at: 0) end equals: 6
+]
+
 Test keywords = [
   LexTest checkThat: "type union constructor enum mut errordomain true false null Unit on"
           equals: {TokenType.Type
